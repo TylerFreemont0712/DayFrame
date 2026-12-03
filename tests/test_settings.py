@@ -65,7 +65,7 @@ class SettingsTests(unittest.TestCase):
         nav = self.settings.navigation
         self.assertEqual(
             [nav.item(i).text() for i in range(nav.count())],
-            ["View", "Theme", "Local data", "Sync", "Account"],
+            ["View", "Theme", "Local data", "Sync", "Integrations", "Account"],
         )
         for i in range(nav.count() - 1):
             self.assertLess(

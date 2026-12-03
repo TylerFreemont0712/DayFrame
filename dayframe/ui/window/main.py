@@ -28,6 +28,7 @@ from .code import CodePage
 from .code_repo import CodeRepoViews
 from .tickets import TicketsPage
 from .files import FilesMixin
+from .notifications import NotificationsMixin
 
 
 class DayFrame(
@@ -45,6 +46,7 @@ class DayFrame(
     CodeRepoViews,
     CaptureMixin,
     FilesMixin,
+    NotificationsMixin,
     QMainWindow,
 ):
     def __init__(self, store):
@@ -234,6 +236,7 @@ class DayFrame(
                 pass
         self.timer.stop()
         self.sync_timer.stop()
+        self.stop_notifications()
         event.accept()
 
     def resizeEvent(self, event):

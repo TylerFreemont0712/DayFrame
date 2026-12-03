@@ -45,6 +45,12 @@ DEFAULTS = {
     "layoutRevision": 0,
     "themeColors": {},
     "customColors": {},
+    # Notifications (Settings > Integrations). Reminders still need to be turned on per item.
+    "notifyReminders": True,
+    "notifyDesktop": True,
+    "quietStart": "",
+    "quietEnd": "",
+    "allDayReminderAt": "09:00",
 }
 # Saved alongside the defaults but without a default value.
 OPTIONAL = {
@@ -58,6 +64,8 @@ OPTIONAL = {
     "activeChangesets",
     "githubApiUrl",
     "githubUser",
+    # When this device last looked for due reminders (milliseconds since the epoch).
+    "remindersCheckedAt",
 }
 MAX_PATH = 1000
 LAYOUT_REVISION = 5
@@ -134,6 +142,18 @@ def validate(patch):
             raise ValueError("Invalid world clocks.")
     if "syncEnabled" in patch and not isinstance(patch["syncEnabled"], bool):
         raise ValueError("Invalid sync switch.")
+    for key in ("notifyReminders", "notifyDesktop"):
+        if key in patch and not isinstance(patch[key], bool):
+            raise ValueError("Invalid notification switch.")
+    for key in ("quietStart", "quietEnd"):
+        if key in patch and not (patch[key] == "" or _clock(patch[key])):
+            raise ValueError("Quiet hours must be times such as 22:00.")
+    if "allDayReminderAt" in patch and not _clock(patch["allDayReminderAt"]):
+        raise ValueError("The reminder time for all-day items must be a time such as 09:00.")
+    if "remindersCheckedAt" in patch and (
+        type(patch["remindersCheckedAt"]) is not int or patch["remindersCheckedAt"] < 0
+    ):
+        raise ValueError("Invalid reminder check time.")
     for key in ("repoPaths", "activeChangesets"):
         if key in patch and not _string_map(patch[key]):
             raise ValueError("Invalid " + key + ".")
@@ -151,6 +171,15 @@ def validate(patch):
         isinstance(patch["githubUser"], str) and len(patch["githubUser"]) <= 100
     ):
         raise ValueError("Invalid GitHub user.")
+
+
+def _clock(value):
+    """True for a 24-hour time written HH:MM."""
+    if not isinstance(value, str) or len(value) != 5 or value[2] != ":":
+        return False
+    hours, minutes = value[:2], value[3:]
+    digits = (hours + minutes).isascii() and (hours + minutes).isdigit()
+    return digits and int(hours) < 24 and int(minutes) < 60
 
 
 def _string_map(value):

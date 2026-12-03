@@ -15,6 +15,7 @@ dayframe/
 │   ├── domain.py        validation, dates, password hashing, field merges, map rules, cycle checks
 │   ├── planning.py      calendar projections shared by Today and Calendar (Sunday-first weeks)
 │   ├── kinds.py         event and ticket kinds: type-specific detail fields, value checks, summaries
+│   ├── reminders.py     which event and deadline reminders are due, quiet hours, reminder labels
 │   ├── ticket_stats.py  Tickets overview numbers, daily/weekly series, breakdowns and quick views
 │   ├── palettes.py      themes, color schemes, custom/advanced color roles, contrast helpers
 │   ├── preferences.py   device preference defaults and validation (used by Store.settings)
@@ -72,6 +73,7 @@ Import direction is one way: `ui → sync → data → core`, `ui → code → c
 | capture.py | `CaptureMixin` | `quick_add` for new and existing tickets/events |
 | code.py | `CodePage` | `show_code`, `open_code`, repository connection, status and `code_load` caches, git actions, Tickets tab and changesets, GitHub tab |
 | code_repo.py | `CodeRepoViews` | Code page Working tree (stage/unstage/discard), History (commit graph and commit details) and Branches tabs |
+| notifications.py | `NotificationsMixin` | reminder checks every 30 s (`check_reminders`), the masthead bell and its menu, the tray icon and desktop toasts, test notification |
 | files.py | `FilesMixin` | files on tickets and events: `add_files` (read in the background, saved together), `open_file`, `file_paths` (local copies for dragging out), Show in folder, Save a copy, rename, role, remove with Undo |
 
 Page dispatch is by name: `refresh_page()` calls `getattr(self, "show_" + self.page.lower())()`, so a page called "Time" must provide `show_time`. The navigation rail in `shell.py` lists the pages.
@@ -126,6 +128,7 @@ All user changes go through `Store.command(method, payload)` (usually via `windo
 | `Hub` | its own threads | `ThreadingHTTPServer` in a daemon thread; `Hub.lock` (RLock) serializes database work |
 | `self.timer` (1 s) | GUI | `tick()`: utility-bar timer, today total, sync label, day rollover, Home focus panel, agenda/week strip/week repaint |
 | `self.sync_timer` (5 s) | GUI | `auto_sync()` when sync is enabled and no job is running |
+| `self.reminder_timer` (30 s) | GUI | `check_reminders()` while signed in; also once 1.5 s after sign-in for reminders missed while closed |
 | `ProjectMap.hover_timer` (50 ms) | GUI | drives the 1.5 s hold-to-confirm ghost preview |
 | `QTimer.singleShot(0, ...)` | GUI | defers rebuilds until the current mouse/paint event has finished; do not replace these with direct calls |
 
@@ -135,4 +138,4 @@ The window refuses to close or log out while `self.jobs` is non-empty, so a work
 
 ## Tests
 
-`tests/` mirrors the layers: `test_store.py`, `test_sync.py` (client and hub together), `test_palettes.py`, `test_preferences.py` (preferences, custom colors, time zones) for core/data; `test_ui.py`, `test_home.py`, `test_kanban.py`, `test_map_ui.py`, `test_calendar_map.py`, `test_dialogs.py`, `test_settings.py`, `test_capture_polish.py`, `test_code_ui.py` for the window and views; `test_code.py` for the git runner, GitHub client and code records; `test_files.py` for schema 7 records (details, reminders, related links, templates, files, device-only files, notices), their sync, local file copies and the ticket Files panel; `test_kinds.py` for the kinds registry and the details form; `test_branding.py` for stable runtime identifiers. `check_native_frame.py` is a manual Windows check, not part of discovery. Every test creates its own profile under `build/test-data/`.
+`tests/` mirrors the layers: `test_store.py`, `test_sync.py` (client and hub together), `test_palettes.py`, `test_preferences.py` (preferences, custom colors, time zones) for core/data; `test_ui.py`, `test_home.py`, `test_kanban.py`, `test_map_ui.py`, `test_calendar_map.py`, `test_dialogs.py`, `test_settings.py`, `test_capture_polish.py`, `test_code_ui.py` for the window and views; `test_code.py` for the git runner, GitHub client and code records; `test_files.py` for schema 7 records (details, reminders, related links, templates, files, device-only files, notices), their sync, local file copies and the ticket Files panel; `test_kinds.py` for the kinds registry and the details form; `test_reminders.py` for reminder rules, notification preferences, the bell and the Integrations settings; `test_branding.py` for stable runtime identifiers. `check_native_frame.py` is a manual Windows check, not part of discovery. Every test creates its own profile under `build/test-data/`.

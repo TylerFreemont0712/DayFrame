@@ -84,6 +84,7 @@ class ShellMixin:
         self.sync_label = label("Local", "muted")
         self.sync_label.setMaximumWidth(100)
         tl.addWidget(self.sync_label)
+        self.build_bell(tl)
         tl.addWidget(button("Add", lambda: self.quick_add(), "plus", True))
         self.options = button("", None, "ellipsis-h")
         self.options.setAccessibleName("Options")

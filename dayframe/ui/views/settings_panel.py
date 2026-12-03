@@ -1,6 +1,6 @@
 """Focused settings pages with a shared category menu."""
 
-from PySide6.QtCore import Qt, QSize, QUrl
+from PySide6.QtCore import Qt, QSize, QTime, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QWidget,
@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QSpinBox,
     QCheckBox,
+    QSystemTrayIcon,
+    QTimeEdit,
     QLabel,
     QComboBox,
     QGridLayout,
@@ -36,7 +38,7 @@ from ...core.palettes import (
 from ..code_dialogs import confirm
 from ..color_picker import ColorSwatchButton, PalettePreview
 from ..theme import SUGGESTED_MONO_FONTS, SUGGESTED_UI_FONTS, apply_theme, icon, installed_families
-from ..widgets import label, button, column, row, panel, scroll, combo
+from ..widgets import label, button, column, row, panel, scroll, combo, fit_text_width
 from ..zone_picker import ZonePicker
 
 WINDOW_SIZES = ((1280, 800), (1440, 900), (1600, 1000))
@@ -80,6 +82,10 @@ def font_combo(suggested, current):
 def read_field(widget):
     if isinstance(widget, ZonePicker):
         return widget.zone()
+    if isinstance(widget, QCheckBox):
+        return widget.isChecked()
+    if isinstance(widget, QTimeEdit):
+        return widget.time().toString("HH:mm")
     if isinstance(widget, QComboBox):
         return widget.currentData()
     if isinstance(widget, QSpinBox):
@@ -92,6 +98,10 @@ def write_field(widget, value):
         return
     if isinstance(widget, ZonePicker):
         widget.set_zone(value)
+    elif isinstance(widget, QCheckBox):
+        widget.setChecked(bool(value))
+    elif isinstance(widget, QTimeEdit):
+        widget.setTime(QTime.fromString(value, "HH:mm"))
     elif isinstance(widget, QComboBox):
         index = widget.findData(value)
         if index >= 0:
@@ -117,6 +127,12 @@ class SettingsPanel(QWidget):
             "Sync",
             "sync-alt",
             "Connect this device to your private LAN hub, review conflicts and connect GitHub.",
+        ),
+        (
+            "integrations",
+            "Integrations",
+            "plug",
+            "Notifications and reminders. Connections to other programs will appear here as they are added.",
         ),
         ("account", "Account", "user", "Manage your local password and sign-in."),
     )
@@ -745,6 +761,61 @@ class SettingsPanel(QWidget):
             lambda: self.window.sync.publish(params) if publish else self.window.sync.connect(params),
             self.window.sync_finished,
         )
+
+    # Integrations ---------------------------------------------------------------------------
+
+    def time_field(self, form, title, key, value):
+        edit = self.field(form, title, key, QTimeEdit(QTime.fromString(value or "00:00", "HH:mm")))
+        edit.setDisplayFormat("HH:mm")
+        fit_text_width(edit, "88:88", 36)
+        return edit
+
+    def build_integrations(self, body):
+        settings = self.window.data["settings"]
+        layout, form = self.form(body, "Notifications")
+        reminders = self.field(form, "", "notifyReminders", QCheckBox("Remind me about events and deadlines"))
+        reminders.setChecked(settings["notifyReminders"])
+        desktop = self.field(form, "", "notifyDesktop", QCheckBox("Show desktop notifications"))
+        desktop.setChecked(settings["notifyDesktop"])
+        self.time_field(form, "All-day items", "allDayReminderAt", settings["allDayReminderAt"])
+        quiet = self.field(form, "", "quietHours", QCheckBox("Quiet hours: no desktop notifications"))
+        quiet.setChecked(bool(settings["quietStart"] and settings["quietEnd"]))
+        start = self.time_field(form, "From", "quietStart", settings["quietStart"] or "22:00")
+        end = self.time_field(form, "To", "quietEnd", settings["quietEnd"] or "07:00")
+        for widget in (start, end):
+            widget.setEnabled(quiet.isChecked())
+            quiet.toggled.connect(widget.setEnabled)
+        notes = [
+            "Reminders are off for every event and deadline until you choose Remind me on it. "
+            "All-day events and deadlines remind at the time above. Reminders missed while DayFrame "
+            "was closed show once when it opens, for up to a day.",
+            "During quiet hours reminders still collect under the bell. Notification history stays on "
+            "this device and is never synced.",
+        ]
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            notes.append("This desktop has no notification area, so reminders appear under the bell only.")
+        for text in notes:
+            layout.addWidget(label(text, "muted"))
+        body.addWidget(
+            row(
+                button("Apply notification settings", self.apply_notifications, "check", True),
+                button("Send a test notification", self.window.send_test_notification, "bell"),
+                None,
+            )
+        )
+
+    def apply_notifications(self):
+        quiet = self.fields["quietHours"].isChecked()
+        self.save_preferences(
+            {
+                "notifyReminders": self.fields["notifyReminders"].isChecked(),
+                "notifyDesktop": self.fields["notifyDesktop"].isChecked(),
+                "allDayReminderAt": read_field(self.fields["allDayReminderAt"]),
+                "quietStart": read_field(self.fields["quietStart"]) if quiet else "",
+                "quietEnd": read_field(self.fields["quietEnd"]) if quiet else "",
+            }
+        )
+        self.window.update_tray()
 
     def build_account(self, body):
         card, layout = panel("Local account")
