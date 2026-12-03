@@ -1017,6 +1017,29 @@ class Store:
                         },
                     )
                 return section
+            if method == "ticket.relate_many":
+                # Several children for one parent: one confirmation, one transaction, one Undo.
+                children = list(dict.fromkeys(p["child_ids"]))
+                if not children or p["parent_id"] in children:
+                    raise ValueError("Choose a parent that is not one of the selected tickets.")
+                return [
+                    self.command("ticket.relate", {"parent_id": p["parent_id"], "child_id": child})
+                    for child in children
+                ]
+            if method == "placement.move_many":
+                return [
+                    self.command(
+                        "placement.save",
+                        {
+                            "ticket_id": item["ticket_id"],
+                            "section_id": p["section_id"],
+                            "manual": 1,
+                            "x": item["x"],
+                            "y": item["y"],
+                        },
+                    )
+                    for item in p["items"]
+                ]
             if method == "map.restore":
                 for record in p["records"]:
                     self._save(record["kind"], record["data"])

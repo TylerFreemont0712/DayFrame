@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Select several Map cards with a Shift- or Ctrl-drag band, Ctrl+click or Ctrl+A, then drag them together: onto a ticket's right edge to make them all its children with one confirmation and one Undo, or into a section.
 - Collapse Map sections to a strip that shows ticket counts per stage and blocked tickets, focus on one section, collapse finished ones, or hide a section into the Unsorted tray. Links to cards in a collapsed section end on its strip with a count. These view choices are kept per project on this device.
 - Make Map sections quicker to work with: double-click empty canvas to name a new section in place, double-click a header (or press F2) to rename it, give sections a color, and use Group into new section on selected cards. Remove section… returns its cards to automatic placement and moves nested sections up a level, with Undo. The database moves to schema 9 for section colors and removal; update the hub before syncing.
 - Move and resize Map sections. Drag a section header onto empty canvas, or around inside its parent, to put it there; drag the corner handle to resize it. Moves snap to an 8 px grid (Alt turns this off) and never cover another section. Tidy layout (Map Layout menu or a section's menu) and Fit to contents go back to the automatic layout. Each change is one Undo step.

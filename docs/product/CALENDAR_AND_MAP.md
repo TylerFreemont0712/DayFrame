@@ -38,6 +38,8 @@ Hold in one target zone for 1.5 seconds. A ghost shows progress and the proposed
 | Section | Target left edge | Dragged section comes before target |
 | Ticket | Target ticket right edge | Dragged ticket becomes target's child |
 | Ticket | Target ticket left edge | Dragged ticket becomes target's parent |
+| Selected tickets | Target ticket right edge | Every selected ticket becomes the target's child (one confirmation, one Undo) |
+| Selected tickets | Section center | All placed inside; apply rules (inside their own section they move at once) |
 
 Position changes within the same section save manual coordinates without a classification hold and support Undo.
 
@@ -48,6 +50,10 @@ Parentage is separate from dependencies and does not change status/blocking. The
 Solid accent lines show parent → child; dashed amber lines show prerequisites; dotted purple lines show section sequence. A link starts at a dot on its source and ends in an arrowhead on its target, meeting both at a right angle; links that share a side of a card are spread along it. Routes are smooth curves where the way is clear and rounded steps along the channels between columns and rows where a card is in the way. Borders show containment. Parent and sequence cycles/cross-project links are rejected locally and on the Python hub.
 
 Ticket context actions: Open, Start timer, Schedule, Create child, Complete, Remove parent. Section context actions: Rename, Rules…, Add subsection, Color, Tidy section, Fit to contents, Move to root, Clear sequence, Remove section…. Card context actions add Group into new section. Double-click empty canvas (or the empty part of a section) to name a new section in place; double-click a header or press F2 after clicking it to rename. Enter saves the name, Escape cancels. The inspector exposes parent and child navigation.
+
+## Selecting several tickets
+
+Shift- or Ctrl-drag on empty canvas draws a selection band, Ctrl+click toggles a card, Ctrl+A selects all and Escape clears. A plain canvas drag pans. Dragging a selected card carries the selection; the confirmation lists every ticket it changes. A selection cannot be dropped on a ticket's left edge, since that would give one ticket several parents.
 
 ## Collapsing and hiding
 

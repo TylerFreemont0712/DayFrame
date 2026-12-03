@@ -457,6 +457,7 @@ class TicketNode(QGraphicsObject):
         self.origin = QPointF(self.pos())
         self.view.begin_hover("ticket", self.ticket["id"])
         super().mousePressEvent(event)
+        self.view.begin_drag(self)
         self.view.set_current_section(None)
         self.view.window.select_ticket(self.ticket["id"], rebuild=False)
         self.update()
@@ -491,6 +492,7 @@ class TicketNode(QGraphicsObject):
         super().mouseReleaseEvent(event)
         if (self.pos() - self.origin).manhattanLength() < 4:
             self.view.clear_hover()
+            self.view.reset_drag()
             return
         self.view.finish_hover("ticket", self.ticket["id"], event.scenePos(), self)
 
@@ -565,6 +567,10 @@ class ProjectMap(QGraphicsView):
         self.hover_timer.timeout.connect(self.advance_hover)
         self.current_section = None
         self.name_editor = None
+        # Cards dragged together (the selection when a selected card is dragged).
+        self.drag_set = []
+        self.drag_origins = {}
+        self.scene().selectionChanged.connect(self.selection_hint)
         self.tickets = [
             t for t in window.data["ticket"] if t["project_id"] == project_id and not t["archived"]
         ]
@@ -1055,7 +1061,7 @@ class ProjectMap(QGraphicsView):
     def target_at(self, kind, source, pos):
         if kind == "ticket":
             for tid, node in self.nodes.items():
-                if tid == source:
+                if tid == source or tid in self.dragged(source):
                     continue
                 rect = node.sceneBoundingRect().adjusted(-14, 0, 14, 0)
                 if rect.contains(pos):
@@ -1103,8 +1109,17 @@ class ProjectMap(QGraphicsView):
     def ghost_text(self):
         kind, source = self.hover_source
         target_kind, target, zone, rect = self.hover_target
+        many = len(self.dragged(source)) if kind == "ticket" else 1
+        if target_kind == "ticket" and many > 1:
+            return (
+                "Make " + str(many) + " dragged tickets CHILDREN"
+                if zone == "right"
+                else "A ticket has one parent: use the right edge"
+            )
         if target_kind == "ticket":
             return "Make dragged ticket a CHILD" if zone == "right" else "Make dragged ticket the PARENT"
+        if kind == "ticket" and many > 1:
+            return "Place " + str(many) + " tickets INSIDE section · apply rules"
         if kind == "ticket":
             return "Place ticket INSIDE section · apply rules"
         return (
@@ -1671,13 +1686,126 @@ class ProjectMap(QGraphicsView):
         records.extend(self.remember("placement", p) for p in self.placements.values())
         self.apply_confirmed("section.save", {"id": section["id"], **patch}, records, message)
 
+    def dragged(self, source):
+        """The cards moving with source: the selection when source is part of it."""
+        return self.drag_set if source in self.drag_set else [source]
+
+    def begin_drag(self, node):
+        selected = self.selected_ids()
+        tid = node.ticket["id"]
+        self.drag_set = selected if node.isSelected() and len(selected) > 1 else [tid]
+        self.drag_origins = {t: QPointF(self.nodes[t].pos()) for t in self.drag_set if t in self.nodes}
+
+    def reset_drag(self):
+        """Put every dragged card back; a confirmed change redraws the map anyway."""
+        self.carrying = True
+        for tid, origin in self.drag_origins.items():
+            if tid in self.nodes:
+                self.nodes[tid].setPos(origin)
+        self.carrying = False
+        self.redraw_edges()
+
+    def selection_hint(self):
+        count = len(self.selected_ids())
+        if count > 1:
+            self.say(
+                str(count) + " tickets selected · drag one onto a ticket's right edge to make them its "
+                "children, or into a section"
+            )
+
+    def finish_group(self, source, ids, target, armed, pos):
+        """A dragged selection was released over a section or a ticket."""
+        target_kind, target_id, zone, rect = target
+        tickets = {t["id"]: t for t in self.tickets}
+        chosen = [tickets[i] for i in ids if i in tickets]
+        if target_kind == "section":
+            same = all(self.placements.get(t["id"], {}).get("section_id") == target_id for t in chosen)
+            if not same and not armed:
+                self.say("Hold over the target for 1.5 seconds, then release to confirm.")
+                return
+            lead = pos - QPointF(
+                rect.x() + CONTENT_X + CARD_WIDTH / 2, rect.y() + CONTENT_Y + CARD_HEIGHT / 2
+            )
+            start = self.drag_origins.get(source, QPointF())
+            items = []
+            for t in chosen:
+                offset = self.drag_origins.get(t["id"], start) - start
+                items.append(
+                    {
+                        "ticket_id": t["id"],
+                        "x": max(0, lead.x() + offset.x()),
+                        "y": max(0, lead.y() + offset.y()),
+                    }
+                )
+            originals = [
+                ("placement", self.placements[t["id"]]) for t in chosen if t["id"] in self.placements
+            ]
+            payload = {"section_id": target_id, "items": items}
+            if same:
+                QTimer.singleShot(0, lambda: self.remember_then("placement.move_many", payload, originals))
+                return
+            changes = []
+            for t in chosen:
+                patch = D.section_classification(self.sections, target_id, t)
+                if patch:
+                    changes.append(t["title"] + ": " + ", ".join(k + " " + str(v) for k, v in patch.items()))
+            name = next(s["name"] for s in self.sections if s["id"] == target_id)
+            message = "Move " + str(len(chosen)) + " tickets into " + name + "\n"
+            message += (
+                "\n".join(changes[:8]) + ("\n…" if len(changes) > 8 else "")
+                if changes
+                else "No tag or field changes."
+            )
+            records = [self.remember(kind, record) for kind, record in originals]
+            records += [self.remember("ticket", t) for t in chosen]
+            self.apply_confirmed("placement.move_many", payload, records, message)
+            return
+        if not armed:
+            self.say("Hold over the target for 1.5 seconds, then release to confirm.")
+            return
+        if zone != "right":
+            self.say(
+                "A ticket has one parent. Drop on a ticket's right edge to make the selection its children."
+            )
+            return
+        parent = tickets[target_id]
+        lines = [
+            "• "
+            + t["title"]
+            + (" (replaces its current parent)" if t.get("parent_id") not in ("", None, parent["id"]) else "")
+            for t in chosen
+        ]
+        message = (
+            parent["title"]
+            + " becomes the parent of "
+            + str(len(chosen))
+            + " tickets:\n"
+            + "\n".join(lines[:12])
+            + ("\n…" if len(lines) > 12 else "")
+            + "\nEach child inherits the parent's tags and empty component/milestone fields."
+        )
+        records = [self.remember("ticket", t) for t in chosen]
+        records += [
+            self.remember("placement", self.placements[t["id"]]) for t in chosen if t["id"] in self.placements
+        ]
+        self.apply_confirmed(
+            "ticket.relate_many",
+            {"parent_id": parent["id"], "child_ids": [t["id"] for t in chosen]},
+            records,
+            message,
+        )
+
     def finish_hover(self, kind, source, pos, node=None):
         target = self.hover_target
         armed = self.hover_armed
+        group = self.dragged(source) if kind == "ticket" else [source]
         if node:
-            node.setPos(node.origin)
+            self.reset_drag()
         self.clear_hover()
         if not target:
+            return
+        if len(group) > 1:
+            self.finish_group(source, group, target, armed, pos)
             return
         target_kind, target_id, zone, rect = target
         if kind == "ticket":
@@ -1776,6 +1904,8 @@ class ProjectMap(QGraphicsView):
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasFormat(TICKET_MIME):
+            # A card from the Unsorted tray moves on its own.
+            self.drag_set, self.drag_origins = [], {}
             event.acceptProposedAction()
         else:
             super().dragEnterEvent(event)
@@ -1845,7 +1975,29 @@ class ProjectMap(QGraphicsView):
         else:
             super().wheelEvent(event)
 
+    def mousePressEvent(self, event):
+        """Shift- or Ctrl-drag on empty canvas draws a selection band; a plain drag pans."""
+        if event.button() == Qt.LeftButton and event.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier):
+            item = self.itemAt(event.position().toPoint())
+            if item is None or item in self.region_items.values():
+                self.setDragMode(QGraphicsView.RubberBandDrag)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if self.dragMode() == QGraphicsView.RubberBandDrag:
+            self.setDragMode(QGraphicsView.ScrollHandDrag)
+
     def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape and self.selected_ids():
+            self.scene().clearSelection()
+            event.accept()
+            return
+        if event.key() == Qt.Key_A and event.modifiers() & Qt.ControlModifier:
+            for node in self.nodes.values():
+                node.setSelected(True)
+            event.accept()
+            return
         if event.key() == Qt.Key_F2 and self.current_section:
             section = next((s for s in self.sections if s["id"] == self.current_section), None)
             if section:

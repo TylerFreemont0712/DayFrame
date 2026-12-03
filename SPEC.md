@@ -198,6 +198,10 @@ Double-clicking empty canvas, or the empty part of a section, creates a section 
 
 The arrow on a section header collapses it to a strip with its name, ticket count, the number of cards at each stage (with the stage symbols) and how many are blocked; nested sections and cards are folded into it. Links to cards inside a collapsed section end on the strip, and links that share both ends are drawn once with a count. The Layout menu has Collapse all, Expand all and Collapse finished sections (every ticket complete); a section's menu has Focus on this section (collapse everything except it, what it holds and the sections around it) and Hide section. Hidden sections leave the map and are listed, with their ticket counts, in the Unsorted tray, where clicking one shows it again. Collapse and hide are view choices kept per project on this device; they are not synchronized and change no ticket.
 
+### MAP-12: working with several tickets
+
+Shift- or Ctrl-drag on empty canvas draws a selection band; Ctrl+click adds or removes one card; Ctrl+A selects every card on the map and Escape clears the selection. A plain drag on the canvas still pans. Dragging any selected card drags the whole selection. Over a ticket's right edge, after the 1.5-second hold, release asks once, listing every ticket, and makes all of them that ticket's children in one transaction with one Undo; the left edge is refused because a ticket has one parent. Into another section the selection is placed after the hold and one confirmation; inside its own section it moves at once. Group into new section works on the selection too.
+
 ## 8. Calendar, events, and routines
 
 Store date-only deadlines as dates, not arbitrary UTC midnight instants. Store actual event/work-session instants with timezone context. Support ticket work blocks independently of deadlines and allow several blocks for one ticket.

@@ -279,6 +279,45 @@ class SectionStoreTests(unittest.TestCase):
             )
         self.assertEqual(len(self.s.list("section")), sections)
 
+    def test_several_children_for_one_parent_in_one_step(self):
+        parent = self.ticket(title="Parent", labels=["release"])
+        kids = [self.ticket(title=name) for name in ("One", "Two", "Three")]
+        self.s.command(
+            "ticket.relate_many", {"parent_id": parent["id"], "child_ids": [k["id"] for k in kids]}
+        )
+        for kid in kids:
+            saved = self.s.read("ticket", kid["id"])
+            self.assertEqual(saved["parent_id"], parent["id"])
+            self.assertIn("release", saved["labels"])
+        # A cycle anywhere rolls the whole step back.
+        grand = self.ticket(title="Grand")
+        self.s.command("ticket.relate", {"parent_id": grand["id"], "child_id": parent["id"]})
+        fresh = self.ticket(title="Fresh")
+        with self.assertRaises(ValueError):
+            self.s.command(
+                "ticket.relate_many", {"parent_id": kids[0]["id"], "child_ids": [fresh["id"], grand["id"]]}
+            )
+        self.assertEqual(self.s.read("ticket", fresh["id"])["parent_id"], "")
+        with self.assertRaises(ValueError):
+            self.s.command("ticket.relate_many", {"parent_id": parent["id"], "child_ids": [parent["id"]]})
+
+    def test_several_cards_move_into_a_section_together(self):
+        target = self.section(name="UI", rule_field="component", rule_value="UI")
+        cards = [self.ticket(title=name) for name in "AB"]
+        self.s.command(
+            "placement.move_many",
+            {
+                "section_id": target["id"],
+                "items": [{"ticket_id": c["id"], "x": 8, "y": 84 * n} for n, c in enumerate(cards)],
+            },
+        )
+        for n, card in enumerate(cards):
+            placement = self.s.read("placement", card["id"])
+            self.assertEqual(
+                (placement["section_id"], placement["manual"], placement["y"]), (target["id"], 1, 84 * n)
+            )
+            self.assertEqual(self.s.read("ticket", card["id"])["component"], "UI")
+
     def test_schema_8_profiles_gain_section_color_and_removal(self):
         section = self.section(color="blue")
         root = self.s.root

@@ -537,6 +537,107 @@ class MapUiTests(unittest.TestCase):
         settle()
         self.assertEqual(self.window.actions[-1][1], {"mapHidden": {}})
 
+    def drag(self, view, start, end, modifiers=Qt.NoModifier):
+        """Press, move and release on the viewport, as a real drag does."""
+        QTest.mousePress(view.viewport(), Qt.LeftButton, modifiers, start)
+        for at in (start + (end - start) / 2, end):
+            move = QMouseEvent(
+                QEvent.MouseMove,
+                QPointF(at),
+                QPointF(view.viewport().mapToGlobal(at)),
+                Qt.NoButton,
+                Qt.LeftButton,
+                modifiers,
+            )
+            APP.sendEvent(view.viewport(), move)
+        QTest.mouseRelease(view.viewport(), Qt.LeftButton, modifiers, end)
+        APP.processEvents()
+
+    def test_selection_band_ctrl_click_escape_and_select_all(self):
+        view = self.show_map()
+        cards = view.nodes["a"].sceneBoundingRect().united(view.nodes["b"].sceneBoundingRect())
+        # From the empty strip below the cards to just under Frontend's header.
+        start = view.mapFromScene(cards.bottomLeft() + QPointF(-6, 6))
+        end = view.mapFromScene(cards.topRight() + QPointF(6, -3))
+        # A plain drag on the canvas pans and selects nothing.
+        self.drag(view, start, end)
+        self.assertEqual(view.selected_ids(), [])
+        self.drag(view, start, end, Qt.ShiftModifier)
+        self.assertEqual(view.selected_ids(), ["a", "b"])
+        self.assertEqual(view.dragMode(), view.DragMode.ScrollHandDrag)
+        at = view.mapFromScene(view.nodes["a"].sceneBoundingRect().center())
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.ControlModifier, at)
+        self.assertEqual(view.selected_ids(), ["b"])
+        QTest.keyClick(view, Qt.Key_Escape)
+        self.assertEqual(view.selected_ids(), [])
+        QTest.keyClick(view, Qt.Key_A, Qt.ControlModifier)
+        self.assertEqual(view.selected_ids(), ["a", "b"])
+
+    def arm(self, view, source, point):
+        view.begin_drag(view.nodes[source])
+        view.begin_hover("ticket", source)
+        view.consider_hover("ticket", source, point)
+        view.hover_armed = True  # as after holding 1.5 seconds
+
+    def test_a_dragged_selection_becomes_children_of_one_ticket(self):
+        data = self.window.data
+        data["placement"][2]["section_id"] = "release"
+        view = self.show_map()
+        view.nodes["a"].setSelected(True)
+        view.nodes["b"].setSelected(True)
+        target = view.nodes["c"].sceneBoundingRect()
+        right = QPointF(target.right() + 5, target.center().y())
+        self.arm(view, "b", right)
+        self.assertEqual(view.hover_target[:3], ("ticket", "c", "right"))
+        self.assertEqual(view.ghost_text(), "Make 2 dragged tickets CHILDREN")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as asked:
+            view.finish_hover("ticket", "b", right, view.nodes["b"])
+        message = asked.call_args[0][2]
+        self.assertIn("becomes the parent of 2 tickets", message)
+        self.assertIn("• Ticket a", message)
+        settle()
+        self.assertEqual(
+            self.window.actions[-1], ("ticket.relate_many", {"parent_id": "c", "child_ids": ["a", "b"]})
+        )
+        self.window.undo_action()
+        kinds = [r["kind"] for r in self.window.actions[-1][1]["records"]]
+        self.assertEqual(kinds, ["ticket", "ticket", "placement", "placement"])
+        # The left edge would give one ticket several parents, so nothing happens.
+        count = len(self.window.actions)
+        left = QPointF(target.left() - 5, target.center().y())
+        self.arm(view, "b", left)
+        self.assertEqual(view.ghost_text(), "A ticket has one parent: use the right edge")
+        view.finish_hover("ticket", "b", left, view.nodes["b"])
+        settle()
+        self.assertEqual(len(self.window.actions), count)
+        # Every dragged card went back to where it was.
+        self.assertEqual(view.nodes["a"].pos(), view.drag_origins["a"])
+
+    def test_a_dragged_selection_moves_inside_its_section_or_into_another(self):
+        view = self.show_map()
+        view.nodes["a"].setSelected(True)
+        view.nodes["b"].setSelected(True)
+        front = view.region_rect("front")
+        inside = QPointF(front.center().x(), front.bottom() - 30)
+        view.begin_drag(view.nodes["a"])
+        view.begin_hover("ticket", "a")
+        view.consider_hover("ticket", "a", inside)
+        view.finish_hover("ticket", "a", inside, view.nodes["a"])
+        settle()
+        method, payload = self.window.actions[-1]
+        self.assertEqual((method, payload["section_id"]), ("placement.move_many", "front"))
+        first, second = payload["items"]
+        # The cards keep their distance from each other.
+        self.assertEqual(second["y"] - first["y"], ML.CARD_HEIGHT + ML.CARD_GAP)
+        release = view.region_rect("release")
+        self.arm(view, "a", release.center())
+        self.assertEqual(view.ghost_text(), "Place 2 tickets INSIDE section · apply rules")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as asked:
+            view.finish_hover("ticket", "a", release.center(), view.nodes["a"])
+        self.assertIn("Move 2 tickets into Release", asked.call_args[0][2])
+        settle()
+        self.assertEqual(self.window.actions[-1][1]["section_id"], "release")
+
 
 if __name__ == "__main__":
     unittest.main()
