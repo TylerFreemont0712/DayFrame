@@ -49,6 +49,10 @@ Solid accent lines show parent → child; dashed amber lines show prerequisites;
 
 Ticket context actions: Open, Start timer, Schedule, Create child, Complete, Remove parent. Section context actions: Rename, Rules…, Add subsection, Color, Tidy section, Fit to contents, Move to root, Clear sequence, Remove section…. Card context actions add Group into new section. Double-click empty canvas (or the empty part of a section) to name a new section in place; double-click a header or press F2 after clicking it to rename. Enter saves the name, Escape cancels. The inspector exposes parent and child navigation.
 
+## Collapsing and hiding
+
+The header arrow collapses a section to a strip: name, ticket count, cards per stage and blocked count. Links to its cards end on the strip, grouped with a count. Layout menu: Collapse all, Expand all, Collapse finished sections, Show hidden sections. Section menu: Collapse/Expand, Focus on this section, Hide section. Hidden sections are listed in the Unsorted tray (the tray button shows how many). These are device-local view preferences per project (`mapCollapsed`, `mapHidden`), like panel widths, and are not synchronized.
+
 ## Unsorted and compatibility
 
 Unsorted is a collapsible 220px project tray. Its button has a red nonzero count, otherwise muted (0). Select tickets or drag them onto the map using the same guarded gesture.

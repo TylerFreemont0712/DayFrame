@@ -108,9 +108,14 @@ class SectionHeader(QGraphicsObject):
         self.setFlag(QGraphicsItem.ItemIsMovable, bool(section["id"]))
         self.setFlag(QGraphicsItem.ItemSendsGeometryChanges, True)
         self.origin = QPointF()
+        self.collapsed = view.boxes.get(section["id"], {}).get("collapsed", False)
+        self.toggling = False
 
     def boundingRect(self):
-        return QRectF(0, 0, self.width, 48)
+        return QRectF(0, 0, self.width, ML.STRIP_HEIGHT if self.collapsed else ML.HEADER_HEIGHT)
+
+    def chevron(self):
+        return QRectF(self.width - 24, 6, 18, 18)
 
     def paint(self, p, option, widget=None):
         p.setClipRect(self.boundingRect())
@@ -126,13 +131,15 @@ class SectionHeader(QGraphicsObject):
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
             p.drawRect(self.boundingRect().adjusted(1.5, 1.5, -1.5, -1.5))
+        if self.section["id"]:
+            self.paint_chevron(p)
         p.setPen(QColor(C["text"]))
         p.setFont(text_font(1.0, True))
         title = self.section["name"] + "  ·  " + str(self.count)
         p.drawText(
-            QRectF(12, 7, self.width - 24, 19),
+            QRectF(12, 7, self.width - 42, 19),
             Qt.AlignVCenter,
-            QFontMetricsF(p.font()).elidedText(title, Qt.ElideRight, self.width - 24),
+            QFontMetricsF(p.font()).elidedText(title, Qt.ElideRight, self.width - 42),
         )
         rule = (
             (self.section["rule_field"] + ": " + self.section["rule_value"])
@@ -146,8 +153,52 @@ class SectionHeader(QGraphicsObject):
             Qt.AlignVCenter,
             QFontMetricsF(p.font()).elidedText(rule, Qt.ElideRight, self.width - 24),
         )
+        if self.collapsed:
+            self.paint_summary(p)
+
+    def paint_chevron(self, p):
+        box = self.chevron()
+        c = box.center()
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(C["muted"]))
+        if self.collapsed:
+            points = [c + QPointF(-2.5, -4.5), c + QPointF(3.5, 0), c + QPointF(-2.5, 4.5)]
+        else:
+            points = [c + QPointF(-4.5, -2.5), c + QPointF(4.5, -2.5), c + QPointF(0, 3.5)]
+        p.drawPolygon(QPolygonF(points))
+        p.restore()
+
+    def paint_summary(self, p):
+        """Collapsed strip: how many cards are at each stage, and how many are blocked."""
+        summary = self.view.summaries.get(self.section["id"], {})
+        p.setFont(text_font(0.88))
+        metrics = QFontMetricsF(p.font())
+        x = 12.0
+        for status in D.STATUSES:
+            count = summary.get("stages", {}).get(status, 0)
+            if not count:
+                continue
+            paint_status(p, QRectF(x, 49, 13, 13), status)
+            p.setPen(QColor(C["muted"]))
+            p.drawText(QRectF(x + 16, 47, 30, 17), Qt.AlignVCenter, str(count))
+            x += 16 + metrics.horizontalAdvance(str(count)) + 9
+        if summary.get("blocked"):
+            p.setPen(QColor(C["danger"]))
+            p.drawText(
+                QRectF(x, 47, self.width - x - 8, 17), Qt.AlignVCenter, str(summary["blocked"]) + " blocked"
+            )
+        elif not summary.get("count"):
+            p.setPen(QColor(C["muted"]))
+            p.drawText(QRectF(x, 47, self.width - x - 8, 17), Qt.AlignVCenter, "No tickets")
 
     def mousePressEvent(self, event):
+        self.toggling = False
+        if self.section["id"] and event.button() == Qt.LeftButton and self.chevron().contains(event.pos()):
+            self.toggling = True
+            event.accept()
+            return
         self.origin = QPointF(self.pos())
         self.view.set_current_section(self.section["id"])
         self.view.begin_hover("section", self.section["id"])
@@ -156,11 +207,19 @@ class SectionHeader(QGraphicsObject):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self.toggling:
+            return
         super().mouseMoveEvent(event)
         self.view.carry_to(self.pos() - self.origin)
         self.view.consider_hover("section", self.section["id"], event.scenePos())
 
     def mouseReleaseEvent(self, event):
+        if self.toggling:
+            self.toggling = False
+            if self.chevron().contains(event.pos()):
+                sid = self.section["id"]
+                QTimer.singleShot(0, lambda: self.view.toggle_collapse(sid))
+            return
         super().mouseReleaseEvent(event)
         delta = self.pos() - self.origin
         self.setPos(self.origin)
@@ -187,6 +246,12 @@ class SectionHeader(QGraphicsObject):
             action.setCheckable(True)
             action.setChecked(section.get("color", "") == name)
         menu.addSeparator()
+        menu.addAction(
+            "Expand" if box.get("collapsed") else "Collapse", lambda: view.toggle_collapse(section["id"])
+        )
+        menu.addAction("Focus on this section", lambda: view.focus_section(section["id"]))
+        menu.addAction("Hide section", lambda: view.hide_section(section["id"]))
+        menu.addSeparator()
         if box and not box["collapsed"]:
             menu.addAction("Tidy section", lambda: view.tidy(section["id"]))
             if section.get("width") or section.get("height"):
@@ -206,6 +271,9 @@ class SectionHeader(QGraphicsObject):
         menu.exec(event.screenPos())
 
     def mouseDoubleClickEvent(self, event):
+        if self.section["id"] and self.chevron().contains(event.pos()):
+            event.accept()
+            return
         if self.section["id"]:
             section = dict(self.section)
             QTimer.singleShot(0, lambda: self.view.rename_section(section))
@@ -504,13 +572,20 @@ class ProjectMap(QGraphicsView):
         self.placements = {p["ticket_id"]: p for p in window.data["placement"]}
         self.section_ids = {s["id"] for s in self.sections}
         self.grips = {}
-        self.plan = ML.layout(self.sections, self.tickets, self.placements)
+        collapsed, hidden = self.view_state()
+        self.collapsed = set(collapsed.get(project_id, [])) & self.section_ids
+        self.hidden = set(hidden.get(project_id, [])) & self.section_ids
+        self.plan = ML.layout(self.sections, self.tickets, self.placements, self.collapsed, self.hidden)
         self.boxes = self.plan["boxes"]
         self.unsorted = self.plan["unsorted"]
         by_id = {s["id"]: s for s in self.sections}
+        self.summaries = {s["id"]: self.summary(s["id"]) for s in self.sections}
         counts = {}
         for sid in self.plan["section_of"].values():
             counts[sid] = counts.get(sid, 0) + 1
+        for sid, box in self.boxes.items():
+            if box["collapsed"]:
+                counts[sid] = self.summaries[sid]["count"]
         for sid, box in self.boxes.items():
             section = by_id[sid]
             rect = QRectF(box["x"], box["y"], box["width"], box["height"])
@@ -793,7 +868,16 @@ class ProjectMap(QGraphicsView):
                 previous[index] = inside
         return items
 
-    def add_edge(self, source, target, color, style, tooltip, ends=()):
+    def link_end(self, ticket_id):
+        """Where a link to this ticket is drawn: its card, the collapsed strip it is in, or nowhere."""
+        if ticket_id in self.nodes:
+            return self.nodes[ticket_id].sceneBoundingRect(), ticket_id
+        strip = self.plan["proxy"].get(ticket_id)
+        if strip in self.headers:
+            return self.headers[strip].sceneBoundingRect(), "section:" + strip
+        return None, None
+
+    def add_edge(self, source, target, color, style, tooltip, ends=(), count=1):
         rects = self.obstacles(ends)
         route, tip, out, into, crossing = self.best_route(source, target, rects)
         pen = QPen(QColor(color), 1.3)
@@ -823,6 +907,19 @@ class ProjectMap(QGraphicsView):
         arrow.setZValue(3)
         arrow.setToolTip(tooltip)
         extra = self.portals(route, rects, color) if crossing else []
+        if count > 1:
+            badge = self.scene().addSimpleText(str(count) + " links", text_font(0.8, True))
+            badge.setBrush(QColor(color))
+            middle = route.pointAtPercent(0.5)
+            box = badge.boundingRect()
+            badge.setPos(middle - QPointF(box.width() / 2, box.height() / 2))
+            back = self.scene().addRect(
+                badge.sceneBoundingRect().adjusted(-4, -1, 4, 1), QPen(QColor(color)), QBrush(QColor(C["bg"]))
+            )
+            for item in (back, badge):
+                item.setZValue(4 + (item is badge))
+                item.setToolTip(tooltip)
+            extra += [back, badge]
         self.edges.extend([edge, arrow, *extra])
         self.edge_records.append(
             {"ends": set(ends), "path": edge, "items": [edge, arrow, *extra], "pen": QPen(pen)}
@@ -907,21 +1004,34 @@ class ProjectMap(QGraphicsView):
         self.edge_records = []
         self.lanes = {}
         self.port_use = {}
-        for node in self.nodes.values():
-            links = [(x, Qt.DashLine, "#dfae65", "Dependency") for x in node.ticket["dependencies"]]
-            if node.ticket.get("parent_id"):
-                links.append((node.ticket["parent_id"], Qt.SolidLine, C["accent"], "Parent → child"))
+        # A link to a card inside a collapsed section ends on its strip; links that share
+        # both ends and a kind are drawn once with a count.
+        grouped = {}
+        for ticket in self.tickets:
+            links = [(x, Qt.DashLine, "#dfae65", "Dependency") for x in ticket["dependencies"]]
+            if ticket.get("parent_id"):
+                links.append((ticket["parent_id"], Qt.SolidLine, C["accent"], "Parent → child"))
             for target, style, color, name in links:
-                other = self.nodes.get(target)
-                if other:
-                    self.add_edge(
-                        other.sceneBoundingRect(),
-                        node.sceneBoundingRect(),
-                        color,
-                        style,
-                        name,
-                        (target, node.ticket["id"]),
-                    )
+                start, start_key = self.link_end(target)
+                end, end_key = self.link_end(ticket["id"])
+                if start is None or end is None or start_key == end_key:
+                    continue
+                entry = grouped.setdefault(
+                    (start_key, end_key, name),
+                    {"rects": (start, end), "style": style, "color": color, "ends": set(), "count": 0},
+                )
+                entry["ends"] |= {target, ticket["id"]}
+                entry["count"] += 1
+        for (_, _, name), entry in grouped.items():
+            count = entry["count"]
+            self.add_edge(
+                *entry["rects"],
+                entry["color"],
+                entry["style"],
+                name if count == 1 else str(count) + " links · " + name,
+                tuple(entry["ends"]),
+                count,
+            )
         for section in self.sections:
             node = self.headers.get(section["id"])
             if not node:
@@ -1048,6 +1158,85 @@ class ProjectMap(QGraphicsView):
         self.hover_source = None
         self.hover_target = None
         self.hover_armed = False
+
+    def view_state(self):
+        """This device's collapsed and hidden sections, per project (copies)."""
+        settings = getattr(self.window, "data", {}).get("settings", {})
+        return (
+            {k: list(v) for k, v in settings.get("mapCollapsed", {}).items()},
+            {k: list(v) for k, v in settings.get("mapHidden", {}).items()},
+        )
+
+    def summary(self, section_id):
+        """Ticket count, cards per stage and blocked cards in a section and everything inside it."""
+        inside = ML.subtree(self.sections, section_id)
+        tickets = [t for t in self.tickets if self.plan["section_of"].get(t["id"]) in inside]
+        stages = {}
+        for t in tickets:
+            stages[t["status"]] = stages.get(t["status"], 0) + 1
+        blocked = getattr(self.window, "blocked", lambda t: False)
+        return {
+            "count": len(tickets),
+            "stages": stages,
+            "blocked": sum(1 for t in tickets if t["status"] != "done" and blocked(t)),
+            "done": bool(tickets) and all(t["status"] == "done" for t in tickets),
+        }
+
+    def save_view(self, collapsed=None, hidden=None):
+        """Store this project's collapsed or hidden sections on this device and redraw."""
+        all_collapsed, all_hidden = self.view_state()
+        patch = {}
+        for key, values, store in (
+            ("mapCollapsed", collapsed, all_collapsed),
+            ("mapHidden", hidden, all_hidden),
+        ):
+            if values is None:
+                continue
+            values = sorted(set(values) & self.section_ids)
+            if values:
+                store[self.project_id] = values
+            else:
+                store.pop(self.project_id, None)
+            patch[key] = store
+        window = self.window
+        QTimer.singleShot(0, lambda: window.execute("settings.save", patch))
+
+    def toggle_collapse(self, section_id):
+        self.save_view(collapsed=self.collapsed ^ {section_id})
+
+    def collapse_all(self):
+        self.save_view(collapsed=self.section_ids)
+
+    def expand_all(self):
+        self.save_view(collapsed=set())
+
+    def focus_section(self, section_id):
+        """Collapse everything except this section, what it contains and the sections around it."""
+        keep = ML.subtree(self.sections, section_id) | {
+            s["id"] for s in D.section_path(self.sections, section_id)
+        }
+        self.save_view(collapsed=self.section_ids - keep, hidden=self.hidden - keep)
+
+    def collapse_finished(self):
+        finished = {sid for sid, summary in self.summaries.items() if summary["done"]}
+        if not finished:
+            self.say("No section has only completed tickets.")
+            return
+        self.save_view(collapsed=self.collapsed | finished)
+
+    def hide_section(self, section_id):
+        self.say("Hidden sections are listed in the Unsorted tray.")
+        self.save_view(hidden=self.hidden | {section_id})
+
+    def show_section(self, section_id):
+        self.save_view(hidden=self.hidden - {section_id})
+
+    def show_all_sections(self):
+        self.save_view(hidden=set())
+
+    def hidden_sections(self):
+        """Hidden sections for the tray, outermost first, with their ticket counts."""
+        return [(s, self.summaries[s["id"]]["count"]) for s in self.sections if s["id"] in self.hidden]
 
     def set_current_section(self, section_id):
         """The section F2 renames: the one whose header was clicked last."""

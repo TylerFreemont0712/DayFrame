@@ -7,9 +7,10 @@ from contextlib import closing
 from pathlib import Path
 
 from PySide6.QtCore import QEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QListWidget
 
 from dayframe.core import map_layout as ML
+from dayframe.core import preferences as PREFS
 from dayframe.data.store import Store
 from dayframe.sync.client import Sync
 from dayframe.sync.hub import Hub
@@ -120,6 +121,13 @@ class LayoutRuleTests(unittest.TestCase):
         self.assertEqual(ML.subtree(sections, "a"), {"a", "b", "c"})
         gone = [*sections, section("e", archived=1), {**section("f"), "project_id": "other"}]
         self.assertEqual([s["id"] for s in ML.live_sections(gone, "p")], ["a", "b", "c", "d"])
+
+    def test_map_view_preferences_hold_section_ids_per_project(self):
+        PREFS.validate({"mapCollapsed": {"p": ["a", "b"]}, "mapHidden": {}})
+        for bad in ({"p": "a"}, {"": ["a"]}, {"p": [""]}, {"p": [1]}, ["a"], {"p": ["x" * 121]}):
+            with self.assertRaises(ValueError):
+                PREFS.validate({"mapHidden": bad})
+        self.assertEqual((PREFS.DEFAULTS["mapCollapsed"], PREFS.DEFAULTS["mapHidden"]), ({}, {}))
 
 
 class MapSaveTests(unittest.TestCase):
@@ -389,6 +397,22 @@ class MapWindowTests(unittest.TestCase):
         self.assertEqual(
             [self.s.read("placement", card["id"])["section_id"] for card in self.cards], [self.home["id"]] * 2
         )
+
+    def test_hidden_sections_are_listed_in_the_tray_and_come_back_from_it(self):
+        self.w.map.hide_section(self.home["id"])
+        settle()
+        self.assertEqual(self.s.settings()["mapHidden"], {self.project["id"]: [self.home["id"]]})
+        self.assertNotIn(self.home["id"], self.w.map.boxes)
+        shelf = self.w.findChild(QListWidget, "hiddenSections")
+        self.assertEqual(shelf.item(0).text(), "Home · 2")
+        shelf.itemClicked.emit(shelf.item(0))
+        settle()
+        self.assertEqual(self.s.settings()["mapHidden"], {})
+        self.assertIn(self.home["id"], self.w.map.boxes)
+        self.w.map.toggle_collapse(self.home["id"])
+        settle()
+        self.assertTrue(self.w.map.boxes[self.home["id"]]["collapsed"])
+        self.assertFalse(self.w.grab().isNull())
 
 
 if __name__ == "__main__":

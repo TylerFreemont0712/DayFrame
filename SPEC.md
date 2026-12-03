@@ -194,6 +194,10 @@ A section starts in the automatic layout (root sections in a row, nested section
 
 Double-clicking empty canvas, or the empty part of a section, creates a section there (nested when inside one) with its name typed in place: Enter saves, Escape cancels. The Section button does the same near the top left of the visible map. Double-clicking a header, or F2 after clicking it, renames it in place; rules stay optional and are set with Rules… in the section menu. Group into new section on a card's menu moves that card, or all selected cards, into a new section in one step, nested in their section when they share one, with the name ready to type. Sections can have one of nine colors, which tint the area and mark the header. Creating, renaming, coloring and grouping are each one Undo step.
 
+### MAP-11: collapsing and hiding sections
+
+The arrow on a section header collapses it to a strip with its name, ticket count, the number of cards at each stage (with the stage symbols) and how many are blocked; nested sections and cards are folded into it. Links to cards inside a collapsed section end on the strip, and links that share both ends are drawn once with a count. The Layout menu has Collapse all, Expand all and Collapse finished sections (every ticket complete); a section's menu has Focus on this section (collapse everything except it, what it holds and the sections around it) and Hide section. Hidden sections leave the map and are listed, with their ticket counts, in the Unsorted tray, where clicking one shows it again. Collapse and hide are view choices kept per project on this device; they are not synchronized and change no ticket.
+
 ## 8. Calendar, events, and routines
 
 Store date-only deadlines as dates, not arbitrary UTC midnight instants. Store actual event/work-session instants with timezone context. Support ticket work blocks independently of deadlines and allow several blocks for one ticket.

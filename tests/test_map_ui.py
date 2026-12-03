@@ -468,6 +468,75 @@ class MapUiTests(unittest.TestCase):
         self.assertEqual(payload["section"]["parent_id"], "front")
         self.assertEqual(payload["section"]["name"], "New section")
 
+    def test_a_collapsed_section_is_a_strip_that_stands_in_for_its_cards(self):
+        self.stack_three()
+        data = self.window.data
+        data["ticket"][2] = ticket("c", dependencies=["a", "b"])
+        data["placement"][2]["section_id"] = "release"
+        data["ticket"][0] = ticket("a", status="done")
+        data["settings"] = {"mapCollapsed": {"p": ["front"], "other": ["x"]}}
+        view = self.show_map()
+        self.assertTrue(view.boxes["front"]["collapsed"])
+        self.assertNotIn("inner", view.boxes)
+        self.assertNotIn("a", view.nodes)
+        header = view.headers["front"]
+        self.assertEqual(header.boundingRect().height(), ML.STRIP_HEIGHT)
+        self.assertEqual(header.count, 2)
+        self.assertEqual(view.summaries["front"]["stages"], {"done": 1, "ready": 1})
+        self.assertNotIn("front", view.grips)
+        # Both links from the strip to c are drawn once, with a count.
+        self.assertEqual(len(view.edge_records), 1)
+        self.assertTrue(view.edge_records[0]["path"].toolTip().startswith("2 links"))
+        self.assertEqual(view.edge_records[0]["ends"], {"a", "b", "c"})
+        self.assertFalse(view.grab().isNull())
+
+    def test_collapse_focus_and_hide_are_kept_per_project_on_this_device(self):
+        self.stack_three()
+        self.window.data["settings"] = {"mapCollapsed": {"other": ["x"]}, "mapHidden": {}}
+        view = self.show_map()
+        chevron = view.headers["release"].mapToScene(view.headers["release"].chevron().center())
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.mapFromScene(chevron))
+        settle()
+        self.assertEqual(
+            self.window.actions[-1],
+            ("settings.save", {"mapCollapsed": {"other": ["x"], "p": ["release"]}}),
+        )
+        view.focus_section("inner")
+        settle()
+        method, patch = self.window.actions[-1]
+        self.assertEqual(patch["mapCollapsed"]["p"], ["release"])  # Frontend holds Inner, so it stays open
+        self.assertNotIn("p", patch["mapHidden"])
+        count = len(self.window.actions)
+        view.collapse_finished()
+        settle()
+        self.assertEqual(len(self.window.actions), count)
+        view.hide_section("front")
+        settle()
+        self.assertEqual(self.window.actions[-1][1], {"mapHidden": {"p": ["front"]}})
+        view.collapse_all()
+        settle()
+        self.assertEqual(self.window.actions[-1][1]["mapCollapsed"]["p"], ["front", "inner", "release"])
+        view.expand_all()
+        settle()
+        self.assertEqual(self.window.actions[-1][1]["mapCollapsed"], {"other": ["x"]})
+
+    def test_hidden_sections_leave_the_map_but_keep_their_counts(self):
+        self.window.data["ticket"][0] = ticket("a", status="done")
+        self.window.data["ticket"][1] = ticket("b", status="done")
+        self.window.data["settings"] = {"mapHidden": {"p": ["front"]}}
+        view = self.show_map()
+        self.assertNotIn("front", view.boxes)
+        self.assertNotIn("a", view.nodes)
+        self.assertEqual([t["id"] for t in view.unsorted], ["c"])
+        self.assertEqual([(s["id"], n) for s, n in view.hidden_sections()], [("front", 2)])
+        self.assertTrue(view.summaries["front"]["done"])
+        view.collapse_finished()
+        settle()
+        self.assertEqual(self.window.actions[-1][1], {"mapCollapsed": {"p": ["front"]}})
+        view.show_section("front")
+        settle()
+        self.assertEqual(self.window.actions[-1][1], {"mapHidden": {}})
+
 
 if __name__ == "__main__":
     unittest.main()

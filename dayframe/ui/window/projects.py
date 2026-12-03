@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QHBoxLayout,
     QHeaderView,
+    QListWidget,
     QListWidgetItem,
     QMenu,
     QProgressBar,
@@ -138,7 +139,12 @@ class ProjectsPage:
             if hasattr(self.map, "scaleChanged"):
                 self.map.scaleChanged.connect(lambda n: zoom.setText(str(n) + "%"))
             count = len(self.map.unsorted)
-            tray_button = button("Unsorted (" + str(count) + ")", None, "inbox")
+            hidden = self.map.hidden_sections()
+            tray_button = button(
+                "Unsorted (" + str(count) + ")" + (" · " + str(len(hidden)) + " hidden" if hidden else ""),
+                None,
+                "inbox",
+            )
             tray_button.setCheckable(True)
             tray_button.setChecked(getattr(self, "map_unsorted_open", False))
             tray_button.setAccessibleName("Unsorted tickets")
@@ -185,6 +191,20 @@ class ProjectsPage:
             dl.addWidget(items, 1)
             if not count:
                 dl.addWidget(label("Everything is organized.", "muted"))
+            if hidden:
+                dl.addWidget(label("HIDDEN SECTIONS", "section"))
+                shelf = QListWidget()
+                shelf.setObjectName("hiddenSections")
+                shelf.setAccessibleName("Hidden sections")
+                shelf.setWordWrap(True)
+                for section, tickets in hidden:
+                    item = QListWidgetItem(section["name"] + " · " + str(tickets))
+                    item.setData(Qt.UserRole, section["id"])
+                    item.setToolTip("Click to show " + section["name"] + " on the map again")
+                    shelf.addItem(item)
+                shelf.setMaximumHeight(min(160, 26 * len(hidden) + 8))
+                shelf.itemClicked.connect(lambda item: self.map.show_section(item.data(Qt.UserRole)))
+                dl.addWidget(shelf)
             body_layout.addWidget(drawer)
             drawer.setVisible(getattr(self, "map_unsorted_open", False))
 
@@ -195,7 +215,7 @@ class ProjectsPage:
             tray_button.toggled.connect(toggle_tray)
             self.work_layout.addWidget(body, 1)
             legend = label(
-                "Drag a header to move a section · drop on a target, hold 1.5 s, release to confirm · solid parent/child · dashed dependency · dotted sequence · double-click empty canvas for a new section",
+                "Drag a header to move a section · hold 1.5 s over a target to nest or link · double-click canvas: new section · solid parent/child · dashed dependency · dotted sequence",
                 "muted",
             )
             legend.setWordWrap(True)
@@ -391,7 +411,14 @@ class ProjectsPage:
 
     def map_layout_menu(self):
         menu = QMenu(self)
-        menu.addAction("Tidy layout", lambda: self.map.tidy())
+        view = self.map
+        menu.addAction("Collapse all", view.collapse_all)
+        menu.addAction("Expand all", view.expand_all)
+        menu.addAction("Collapse finished sections", view.collapse_finished)
+        if view.hidden:
+            menu.addAction("Show hidden sections (" + str(len(view.hidden)) + ")", view.show_all_sections)
+        menu.addSeparator()
+        menu.addAction("Tidy layout", lambda: view.tidy())
         sender = self.sender()
         menu.exec(
             sender.mapToGlobal(sender.rect().bottomLeft())

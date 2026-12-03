@@ -59,6 +59,9 @@ DEFAULTS = {
     "receiptCategories": [],
     "receiptCopyOrder": list(DEFAULT_COPY_ORDER),
     "receiptDateSeparator": "/",
+    # Map view per project on this device: collapsed and hidden section ids.
+    "mapCollapsed": {},
+    "mapHidden": {},
 }
 # Saved alongside the defaults but without a default value.
 OPTIONAL = {
@@ -179,6 +182,9 @@ def validate(patch):
         type(patch["remindersCheckedAt"]) is not int or patch["remindersCheckedAt"] < 0
     ):
         raise ValueError("Invalid reminder check time.")
+    for key in ("mapCollapsed", "mapHidden"):
+        if key in patch and not _id_lists(patch[key]):
+            raise ValueError("Invalid map view.")
     for key in ("repoPaths", "activeChangesets"):
         if key in patch and not _string_map(patch[key]):
             raise ValueError("Invalid " + key + ".")
@@ -214,6 +220,22 @@ def _clock(value):
     hours, minutes = value[:2], value[3:]
     digits = (hours + minutes).isascii() and (hours + minutes).isdigit()
     return digits and int(hours) < 24 and int(minutes) < 60
+
+
+def _id_lists(value):
+    """Project id -> list of record ids, as kept for the Map view."""
+    return (
+        isinstance(value, dict)
+        and len(value) <= 500
+        and all(
+            isinstance(k, str)
+            and 0 < len(k) <= 120
+            and isinstance(v, list)
+            and len(v) <= 500
+            and all(isinstance(x, str) and 0 < len(x) <= 120 for x in v)
+            for k, v in value.items()
+        )
+    )
 
 
 def _string_map(value):
