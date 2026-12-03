@@ -35,6 +35,19 @@ Save a ticket's checklist, labels, estimate, component and description as a name
 
 Why: recurring kinds of work (release checklists, bug triage, weekly chores) currently need retyping. Templates would be ordinary synced records owned by the account, created through the same transactional command/outbox path as tickets, and Quick Add would prefill fields rather than bypass validation.
 
+## Owner requests, 2026-12-03
+
+**Proposed.** The phased design, the open owner decisions and the feasibility findings are in [FEATURE_PLAN.md](FEATURE_PLAN.md).
+
+- **proposed** Type-specific event fields and summaries: birth year and age for birthdays, anniversaries, trip legs and lodging, meeting links and agendas.
+- **proposed** Free-moving, resizable, collapsible and hideable Map sections; easier section creation; multi-select; blocker and related links from the Map.
+- **proposed** Attachments of any file type stored in the database and synced in chunks.
+- **proposed** Ticket templates (idea 3 above) with a Translation ticket kind.
+- **proposed** A Translate page below Code that drives LocForge through its JSON CLI.
+- **proposed** Microsoft Teams calendar layer, ping notifications and local-AI summaries, subject to the company allowing a Graph app.
+- **proposed** A device-only Receipts section: store receipt files and details, copy fields and drag files into the 楽楽精算 web page by hand. DayFrame never talks to 楽楽精算.
+- **proposed** Desktop notifications and the planned reminders (D-028) as one mechanism.
+
 ## Planned and previously requested work
 
 Collected from [SPEC.md](../../SPEC.md), [DECISIONS.md](../product/DECISIONS.md), [CURRENT_STATUS.md](CURRENT_STATUS.md) and the area documents.
