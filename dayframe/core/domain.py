@@ -37,6 +37,9 @@ RECEIPT_STATES = ("to_submit", "submitted", "reimbursed")
 RECEIPT_LINKS = ("", "ticket", "event", "project")
 # Section colors are names; each theme decides the shade.
 SECTION_COLORS = ("", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "grey")
+# blocked_by: the ticket's own dependencies; blocks: tickets that depend on it;
+# related: symmetric ticket_relations records that never block.
+LINK_KINDS = ("blocked_by", "blocks", "related")
 FILE_ROLES = ("source", "reference", "glossary", "output", "delivered", "receipt", "other")
 # Device-only parts use their own id space, so content shared with a synced file can never
 # make a device-only file reach the hub, or the other way round.
@@ -217,6 +220,53 @@ def assert_acyclic(tickets, ticket_id, dependencies):
             visit(child, path | {node})
 
     visit(ticket_id, set())
+
+
+def _reach(graph, start):
+    found, stack = set(), list(graph.get(start, ()))
+    while stack:
+        node = stack.pop()
+        if node not in found:
+            found.add(node)
+            stack.extend(graph.get(node, ()))
+    return found
+
+
+def prerequisites(tickets, ticket_id):
+    """Every ticket that ticket_id waits on, directly or through others."""
+    return _reach({t["id"]: t.get("dependencies", []) for t in tickets}, ticket_id)
+
+
+def dependents(tickets, ticket_id):
+    """Every ticket that waits on ticket_id, directly or through others."""
+    graph = {}
+    for t in tickets:
+        for dep in t.get("dependencies", []):
+            graph.setdefault(dep, []).append(t["id"])
+    return _reach(graph, ticket_id)
+
+
+def ticket_links(tickets, relations, ticket_id, kind):
+    """The ticket's blockers (blocked_by), the tickets it blocks, or its related tickets."""
+    if kind == "blocked_by":
+        ticket = next((t for t in tickets if t["id"] == ticket_id), None)
+        return list(ticket["dependencies"]) if ticket else []
+    if kind == "blocks":
+        return [t["id"] for t in tickets if ticket_id in t.get("dependencies", [])]
+    related = []
+    for r in relations:
+        if not r["archived"] and ticket_id in (r["ticket_id"], r["other_id"]):
+            related.append(r["other_id"] if r["ticket_id"] == ticket_id else r["ticket_id"])
+    return list(dict.fromkeys(related))
+
+
+def link_conflicts(tickets, ticket_id, kind):
+    """Tickets that cannot be added as this kind of link because it would close a cycle."""
+    if kind == "blocked_by":
+        return dependents(tickets, ticket_id)
+    if kind == "blocks":
+        return prerequisites(tickets, ticket_id)
+    return set()
 
 
 def validate(kind, data):

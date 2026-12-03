@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Link tickets from the Map. Drag the round handle on a card's right edge onto another card and hold for 1.5 seconds, then choose blocks, is blocked by, related, child or parent; with several cards selected the link applies to all of them, so five tickets can block one main ticket in one step. Add blockers…, Blocks… and Add related… on the card menu, and Edit links on the ticket page, open a searchable list instead. Related tickets never block; they show as grey dotted lines on the Map and under Related on the ticket page.
 - Select several Map cards with a Shift- or Ctrl-drag band, Ctrl+click or Ctrl+A, then drag them together: onto a ticket's right edge to make them all its children with one confirmation and one Undo, or into a section.
 - Collapse Map sections to a strip that shows ticket counts per stage and blocked tickets, focus on one section, collapse finished ones, or hide a section into the Unsorted tray. Links to cards in a collapsed section end on its strip with a count. These view choices are kept per project on this device.
 - Make Map sections quicker to work with: double-click empty canvas to name a new section in place, double-click a header (or press F2) to rename it, give sections a color, and use Group into new section on selected cards. Remove section… returns its cards to automatic placement and moves nested sections up a level, with Undo. The database moves to schema 9 for section colors and removal; update the hub before syncing.

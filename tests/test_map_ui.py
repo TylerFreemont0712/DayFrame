@@ -4,10 +4,11 @@ import copy
 import unittest
 from unittest.mock import patch
 from PySide6.QtCore import Qt, QEvent, QPointF
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import QColor, QMouseEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QWidget, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QWidget, QMessageBox
 from dayframe.core import map_layout as ML
+from dayframe.ui.theme import CURRENT as C
 from dayframe.ui.views.project_map import ARROW_LENGTH, ProjectMap, SectionHeader, CONTENT_X, CONTENT_Y
 
 APP = QApplication.instance() or QApplication([])
@@ -17,6 +18,32 @@ def settle():
     """Run deferred commits, which may themselves defer once more."""
     for _ in range(3):
         APP.processEvents()
+
+
+class Held:
+    """Stands in for the hover clock after the 1.5-second hold."""
+
+    def start(self):
+        pass
+
+    def isValid(self):
+        return True
+
+    def elapsed(self):
+        return 1600
+
+
+def move(view, at):
+    """A mouse move with the left button down, delivered to whatever grabbed the mouse."""
+    event = QMouseEvent(
+        QEvent.MouseMove,
+        QPointF(at),
+        QPointF(view.viewport().mapToGlobal(at)),
+        Qt.NoButton,
+        Qt.LeftButton,
+        Qt.NoModifier,
+    )
+    APP.sendEvent(view.viewport(), event)
 
 
 def ticket(record_id, **fields):
@@ -637,6 +664,157 @@ class MapUiTests(unittest.TestCase):
         self.assertIn("Move 2 tickets into Release", asked.call_args[0][2])
         settle()
         self.assertEqual(self.window.actions[-1][1]["section_id"], "release")
+
+    def link_drag(self, view, source, target, held=True):
+        """Press a card's link handle, move onto another card and, when held, wait out the hold."""
+        handle = view.nodes[source].handle
+        handle.setVisible(True)
+        start = view.mapFromScene(handle.scenePos())
+        end = view.mapFromScene(view.nodes[target].sceneBoundingRect().center())
+        QTest.mousePress(view.viewport(), Qt.LeftButton, Qt.NoModifier, start)
+        if held:
+            view.hover_elapsed = Held()
+        move(view, start + (end - start) / 2)
+        move(view, end)
+        if held:
+            view.hover_armed = True
+        return end
+
+    def test_a_link_handle_links_cards_only_after_the_hold(self):
+        self.window.data["placement"][2]["section_id"] = "release"
+        view = self.show_map()
+        a = view.nodes["a"]
+        self.assertFalse(a.handle.isVisible())
+        a.setSelected(True)
+        self.assertTrue(a.handle.isVisible())
+        origin = a.pos()
+        end = self.link_drag(view, "a", "c", held=False)
+        self.assertEqual(view.link_from, "a")
+        self.assertEqual(view.hover_target[:2], ("ticket", "c"))
+        self.assertEqual(view.ghost_text(), "T-a blocks T-c")
+        QTest.mouseRelease(view.viewport(), Qt.LeftButton, Qt.NoModifier, end)
+        settle()
+        # Released before the hold: nothing changes and the card stays where it was.
+        self.assertEqual(self.window.actions, [])
+        self.assertIsNone(view.link_from)
+        self.assertEqual(view.ghost_items, [])
+        self.assertEqual(a.pos(), origin)
+        end = self.link_drag(view, "a", "c")
+        with patch.object(ProjectMap, "ask_link", return_value="blocks") as asked:
+            QTest.mouseRelease(view.viewport(), Qt.LeftButton, Qt.NoModifier, end)
+        settle()
+        sources, target = asked.call_args[0]
+        self.assertEqual(([t["id"] for t in sources], target["id"]), (["a"], "c"))
+        self.assertEqual(
+            self.window.actions[-1],
+            ("ticket.set_links", {"ticket_id": "c", "kind": "blocked_by", "other_ids": ["a"]}),
+        )
+        self.window.undo_action()
+        self.assertEqual(
+            self.window.actions[-1],
+            ("ticket.set_links", {"ticket_id": "c", "kind": "blocked_by", "other_ids": []}),
+        )
+        self.assertEqual(a.pos(), origin)
+
+    def test_escape_cancels_a_link_drag(self):
+        self.window.data["placement"][2]["section_id"] = "release"
+        view = self.show_map()
+        end = self.link_drag(view, "a", "c")
+        QTest.keyClick(view, Qt.Key_Escape)
+        self.assertIsNone(view.link_from)
+        self.assertIsNone(view.link_line)
+        with patch.object(ProjectMap, "ask_link", return_value="blocks") as asked:
+            QTest.mouseRelease(view.viewport(), Qt.LeftButton, Qt.NoModifier, end)
+        settle()
+        asked.assert_not_called()
+        self.assertEqual(self.window.actions, [])
+
+    def test_a_selection_links_to_one_card_in_one_step(self):
+        self.window.data["placement"][2]["section_id"] = "release"
+        self.window.data["ticket"][2] = ticket("c", dependencies=["b"])
+        view = self.show_map()
+        view.nodes["a"].setSelected(True)
+        view.nodes["b"].setSelected(True)
+        end = self.link_drag(view, "a", "c")
+        self.assertEqual(view.link_set, ["a", "b"])
+        self.assertEqual(view.ghost_text(), "2 tickets block T-c")
+        with patch.object(ProjectMap, "ask_link", return_value="blocks"):
+            QTest.mouseRelease(view.viewport(), Qt.LeftButton, Qt.NoModifier, end)
+        settle()
+        # The target's existing blocker stays, and the new ones join it.
+        self.assertEqual(
+            self.window.actions[-1],
+            ("ticket.set_links", {"ticket_id": "c", "kind": "blocked_by", "other_ids": ["b", "a"]}),
+        )
+        cases = (
+            (
+                "blocked_by",
+                ("ticket.set_links", {"ticket_id": "c", "kind": "blocks", "other_ids": ["a", "b"]}),
+            ),
+            ("related", ("ticket.set_links", {"ticket_id": "c", "kind": "related", "other_ids": ["a", "b"]})),
+            ("child", ("ticket.relate_many", {"parent_id": "c", "child_ids": ["a", "b"]})),
+        )
+        for choice, expected in cases:
+            with patch.object(ProjectMap, "ask_link", return_value=choice):
+                view.link_tickets(["a", "b"], "c")
+            settle()
+            self.assertEqual(self.window.actions[-1], expected)
+        with patch.object(ProjectMap, "ask_link", return_value="parent"):
+            view.link_tickets(["a"], "c")
+        settle()
+        self.assertEqual(self.window.actions[-1], ("ticket.relate", {"parent_id": "a", "child_id": "c"}))
+        self.window.undo_action()
+        records = self.window.actions[-1][1]["records"]
+        self.assertEqual(
+            [(r["kind"], r["data"]["id"]) for r in records], [("ticket", "c"), ("placement", "c")]
+        )
+        count = len(self.window.actions)
+        with patch.object(ProjectMap, "ask_link", return_value=None):
+            view.link_tickets(["a"], "c")
+        settle()
+        self.assertEqual(len(self.window.actions), count)
+
+    def test_link_choices_that_would_loop_are_offered_disabled(self):
+        data = self.window.data
+        data["placement"][2]["section_id"] = "release"
+        data["ticket"][1] = ticket("b", parent_id="c")
+        data["ticket"][2] = ticket("c", dependencies=["a"])
+        view = self.show_map()
+        tickets = {t["id"]: t for t in view.tickets}
+        with patch("dayframe.ui.views.project_map.LinkChoiceDialog") as dialog:
+            dialog.return_value.exec.return_value = QDialog.Accepted
+            dialog.return_value.choice.return_value = "related"
+            self.assertEqual(view.ask_link([tickets["a"]], tickets["c"]), "related")
+            self.assertEqual(
+                dialog.call_args[0][1:4], (["T-a"], "T-c", {"blocked_by": "would create a dependency cycle"})
+            )
+            view.ask_link([tickets["c"]], tickets["b"])
+            self.assertEqual(dialog.call_args[0][3], {"child": "would make a ticket its own parent"})
+            view.ask_link([tickets["a"], tickets["b"]], tickets["c"])
+            unavailable = dialog.call_args[0][3]
+            self.assertEqual(set(unavailable), {"blocked_by", "parent"})
+            self.assertIn("• T-b  Ticket b", dialog.call_args[0][4])
+            dialog.return_value.exec.return_value = QDialog.Rejected
+            self.assertIsNone(view.ask_link([tickets["a"]], tickets["c"]))
+
+    def test_related_links_are_grey_dotted_lines_without_arrows(self):
+        self.window.data["relation"] = [
+            {"id": "a:b", "ticket_id": "a", "other_id": "b", "archived": 0},
+            {"id": "a:c", "ticket_id": "a", "other_id": "c", "archived": 0},
+            {"id": "b:x", "ticket_id": "b", "other_id": "x", "archived": 0},
+        ]
+        self.window.data["relation"].append({"id": "b:c", "ticket_id": "b", "other_id": "c", "archived": 1})
+        self.window.data["placement"][2]["section_id"] = "release"
+        view = self.show_map()
+        self.assertEqual([r["id"] for r in view.relations], ["a:b", "a:c"])
+        related = [r for r in view.edge_records if r["path"].toolTip() == "Related"]
+        self.assertEqual(sorted(sorted(r["ends"]) for r in related), [["a", "b"], ["a", "c"]])
+        neighbours = next(r for r in related if r["ends"] == {"a", "b"})
+        # Only the line: no arrowhead or source dot.
+        self.assertEqual(neighbours["items"], [neighbours["path"]])
+        for record in related:
+            self.assertEqual(record["pen"].color().name(), QColor(C["muted"]).name())
+            self.assertEqual(record["pen"].widthF(), 1.0)
 
 
 if __name__ == "__main__":

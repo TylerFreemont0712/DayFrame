@@ -202,6 +202,12 @@ The arrow on a section header collapses it to a strip with its name, ticket coun
 
 Shift- or Ctrl-drag on empty canvas draws a selection band; Ctrl+click adds or removes one card; Ctrl+A selects every card on the map and Escape clears the selection. A plain drag on the canvas still pans. Dragging any selected card drags the whole selection. Over a ticket's right edge, after the 1.5-second hold, release asks once, listing every ticket, and makes all of them that ticket's children in one transaction with one Undo; the left edge is refused because a ticket has one parent. Into another section the selection is placed after the hold and one confirmation; inside its own section it moves at once. Group into new section works on the selection too.
 
+### MAP-13: blockers and related tickets
+
+A round handle on the right edge of a hovered or selected card starts a link. Dragging it onto another card and holding for 1.5 seconds shows what will happen ("WEB-12 blocks WEB-7", or "3 tickets block WEB-7" when the handle belongs to one of several selected cards); releasing then opens a confirmation where the link is chosen: blocks, is blocked by, related, child or parent. A choice that would create a loop is shown disabled with the reason, and parent is not offered for several tickets because a ticket has one parent. An early release or Escape changes nothing. Each confirmed link is one transaction and one Undo step.
+
+The same links can be made without dragging: Add blockers…, Blocks… and Add related… on the card menu, and Edit links on the ticket page, open a searchable list of the project's tickets to tick or untick; tickets that would close a dependency cycle are greyed out. Related links (D-022) never block. The Map draws them as thin grey dotted lines without arrows and the ticket page lists them under Related. Cycles and links across projects are refused locally and on the hub.
+
 ## 8. Calendar, events, and routines
 
 Store date-only deadlines as dates, not arbitrary UTC midnight instants. Store actual event/work-session instants with timezone context. Support ticket work blocks independently of deadlines and allow several blocks for one ticket.

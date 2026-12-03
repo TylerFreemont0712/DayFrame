@@ -24,6 +24,7 @@ from ...core import map_layout as ML
 from ..views.kanban import card_size, project_color, TicketList
 from ..views.project_map import ProjectMap, UnsortedList
 from ..dialogs import SectionDialog
+from ..link_dialogs import TicketPickerDialog
 from ..status import add_status_icons, status_icon, status_label
 from ..theme import CURRENT as C, icon
 from ..widgets import ask_text, button, column, combo, FormDialog, label, panel, row, scroll
@@ -215,7 +216,9 @@ class ProjectsPage:
             tray_button.toggled.connect(toggle_tray)
             self.work_layout.addWidget(body, 1)
             legend = label(
-                "Drag a header to move a section · hold 1.5 s over a target to nest or link · double-click canvas: new section · solid parent/child · dashed dependency · dotted sequence",
+                "Drag a header to move a section · drag a card's round handle onto another card and hold 1.5 s "
+                "to link · double-click canvas: new section · solid parent/child · dashed dependency · purple "
+                "dots sequence · grey dots related",
                 "muted",
             )
             legend.setWordWrap(True)
@@ -352,6 +355,38 @@ class ProjectsPage:
     def new_child_ticket(self, parent):
         if self.leave_editor():
             self.quick_add("ticket", project_id=parent["project_id"], parent_id=parent["id"], more=True)
+
+    def edit_links(self, ticket, kind):
+        """Tick a ticket's blockers (blocked_by), the tickets it blocks, or its related tickets."""
+        if not self.leave_editor():
+            return
+        tickets = [
+            t for t in self.data["ticket"] if t["project_id"] == ticket["project_id"] and not t["archived"]
+        ]
+        ids = {t["id"] for t in tickets}
+        relations = self.data.get("relation", [])
+        current = [i for i in D.ticket_links(tickets, relations, ticket["id"], kind) if i in ids]
+        choices = [
+            (t["id"], self.ticket_key(t) + "  " + t["title"] + ("  ✓" if t["status"] == "done" else ""))
+            for t in tickets
+            if t["id"] != ticket["id"]
+        ]
+        dialog = TicketPickerDialog(
+            self,
+            self.ticket_key(ticket),
+            kind,
+            choices,
+            current,
+            D.link_conflicts(tickets, ticket["id"], kind),
+        )
+        if dialog.exec() != QDialog.Accepted:
+            return
+        chosen = dialog.chosen_ids()
+        if set(chosen) == set(current):
+            return
+        payload = {"ticket_id": ticket["id"], "kind": kind}
+        if self.execute("ticket.set_links", {**payload, "other_ids": chosen}):
+            self.undo_action = lambda: self.execute("ticket.set_links", {**payload, "other_ids": current})
 
     def toggle_context(self):
         self.context_collapsed = not self.context_collapsed

@@ -38,6 +38,8 @@ Hold in one target zone for 1.5 seconds. A ghost shows progress and the proposed
 | Section | Target left edge | Dragged section comes before target |
 | Ticket | Target ticket right edge | Dragged ticket becomes target's child |
 | Ticket | Target ticket left edge | Dragged ticket becomes target's parent |
+| Card link handle | Another card | Choose the link: blocks, is blocked by, related, child, parent |
+| Link handle of a selected card | Another card | The same for every selected ticket; parent is not offered |
 | Selected tickets | Target ticket right edge | Every selected ticket becomes the target's child (one confirmation, one Undo) |
 | Selected tickets | Section center | All placed inside; apply rules (inside their own section they move at once) |
 
@@ -47,9 +49,9 @@ Section layout is the same kind of change. Dropping a section header on empty ca
 
 Parentage is separate from dependencies and does not change status/blocking. The child inherits parent tags and fills empty component/milestone values; confirmation explains this. An unsorted child may be placed beside its parent so the connection is visible.
 
-Solid accent lines show parent → child; dashed amber lines show prerequisites; dotted purple lines show section sequence. A link starts at a dot on its source and ends in an arrowhead on its target, meeting both at a right angle; links that share a side of a card are spread along it. Routes are smooth curves where the way is clear and rounded steps along the channels between columns and rows where a card is in the way. Borders show containment. Parent and sequence cycles/cross-project links are rejected locally and on the Python hub.
+Solid accent lines show parent → child; dashed amber lines show prerequisites; dotted purple lines show section sequence; thin grey dotted lines without arrows show related tickets. A link starts at a dot on its source and ends in an arrowhead on its target, meeting both at a right angle; links that share a side of a card are spread along it. Routes are smooth curves where the way is clear and rounded steps along the channels between columns and rows where a card is in the way. Borders show containment. Parent and sequence cycles/cross-project links are rejected locally and on the Python hub.
 
-Ticket context actions: Open, Start timer, Schedule, Create child, Complete, Remove parent. Section context actions: Rename, Rules…, Add subsection, Color, Tidy section, Fit to contents, Move to root, Clear sequence, Remove section…. Card context actions add Group into new section. Double-click empty canvas (or the empty part of a section) to name a new section in place; double-click a header or press F2 after clicking it to rename. Enter saves the name, Escape cancels. The inspector exposes parent and child navigation.
+Ticket context actions: Open, Start timer, Schedule, Create child, Complete, Remove parent. Section context actions: Rename, Rules…, Add subsection, Color, Tidy section, Fit to contents, Move to root, Clear sequence, Remove section…. Card context actions add Group into new section, and Add blockers…, Blocks… and Add related…, which open a searchable list to tick (the ticket page's Edit links menu opens the same lists). A link saved from a list or the link handle replaces the ticket's whole list of that kind in one step (`ticket.set_links`), so Undo saves the previous list back. Double-click empty canvas (or the empty part of a section) to name a new section in place; double-click a header or press F2 after clicking it to rename. Enter saves the name, Escape cancels. The inspector exposes parent and child navigation.
 
 ## Selecting several tickets
 

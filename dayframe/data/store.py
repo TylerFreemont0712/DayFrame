@@ -1026,6 +1026,57 @@ class Store:
                     self.command("ticket.relate", {"parent_id": p["parent_id"], "child_id": child})
                     for child in children
                 ]
+            if method == "ticket.set_links":
+                # One ticket's whole list of blockers, blocked tickets or related tickets in
+                # one transaction; Undo saves the previous list the same way.
+                ticket = self.read("ticket", p["ticket_id"])
+                if not ticket or ticket["archived"]:
+                    raise ValueError("Ticket not found.")
+                kind = p["kind"]
+                if kind not in D.LINK_KINDS:
+                    raise ValueError("Choose blockers, blocked tickets or related tickets.")
+                others = list(dict.fromkeys(p["other_ids"]))
+                if ticket["id"] in others:
+                    raise ValueError("A ticket cannot be linked to itself.")
+                tickets = self.list("ticket")
+                by_id = {t["id"]: t for t in tickets}
+                for other in others:
+                    record = by_id.get(other)
+                    if not record or record["archived"] or record["project_id"] != ticket["project_id"]:
+                        raise ValueError("Link tickets in the same project.")
+                if kind == "blocked_by":
+                    # Archived blockers are not offered for editing, so they stay as they are.
+                    kept = [d for d in ticket["dependencies"] if d in by_id and by_id[d]["archived"]]
+                    self._save(
+                        "ticket", {"id": ticket["id"], "dependencies": list(dict.fromkeys(kept + others))}
+                    )
+                elif kind == "blocks":
+                    changed = [
+                        o
+                        for o in tickets
+                        if not o["archived"]
+                        and o["project_id"] == ticket["project_id"]
+                        and (o["id"] in others) != (ticket["id"] in o["dependencies"])
+                    ]
+                    # Removals first, so swapping links never looks like a cycle half way through.
+                    for other in sorted(changed, key=lambda o: o["id"] in others):
+                        deps = [d for d in other["dependencies"] if d != ticket["id"]]
+                        if other["id"] in others:
+                            deps.append(ticket["id"])
+                        self._save("ticket", {"id": other["id"], "dependencies": deps})
+                else:
+                    current = {}
+                    for r in self.list("relation"):
+                        if ticket["id"] in (r["ticket_id"], r["other_id"]):
+                            current[r["other_id"] if r["ticket_id"] == ticket["id"] else r["ticket_id"]] = r
+                    for other_id, r in current.items():
+                        wanted = 0 if other_id in others else 1
+                        if r["archived"] != wanted:
+                            self._save("relation", {"id": r["id"], "archived": wanted})
+                    for other_id in others:
+                        if other_id not in current:
+                            self.command("relation.save", {"ticket_id": ticket["id"], "other_id": other_id})
+                return {"ticket_id": ticket["id"], "kind": kind, "other_ids": others}
             if method == "placement.move_many":
                 return [
                     self.command(

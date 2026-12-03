@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QGraphicsScene,
     QGraphicsObject,
     QGraphicsItem,
+    QDialog,
     QMessageBox,
     QMenu,
     QListWidget,
@@ -32,6 +33,7 @@ from ...core import domain as D
 from ...core import map_layout as ML
 from ...core.map_layout import CARD_WIDTH, CARD_HEIGHT, CONTENT_X, CONTENT_Y, GROUP_WIDTH
 from ..labels import paint_label_pills
+from ..link_dialogs import LinkChoiceDialog
 from ..status import paint_status
 from ..dragdrop import TICKET_MIME
 from .kanban import BADGE_HEIGHT, PressAnimation, code_badge_rect, paint_code_badge
@@ -326,6 +328,62 @@ class SectionGrip(QGraphicsObject):
         self.view.resize_section(self.section, delta, not event.modifiers() & Qt.AltModifier)
 
 
+class LinkHandle(QGraphicsObject):
+    """The round handle on a card's right edge: drag it onto another card and hold to link."""
+
+    RADIUS = 7.0
+
+    def __init__(self, node):
+        super().__init__(node)
+        self.node = node
+        self.hot = False
+        self.setPos(CARD_WIDTH, CARD_HEIGHT / 2)
+        self.setCursor(Qt.CrossCursor)
+        self.setAcceptHoverEvents(True)
+        self.setToolTip("Drag onto another card and hold to link: blocks, related, child or parent")
+        self.setVisible(False)
+
+    def boundingRect(self):
+        r = self.RADIUS + 2
+        return QRectF(-r, -r, 2 * r, 2 * r)
+
+    def paint(self, p, option, widget=None):
+        p.setRenderHint(QPainter.Antialiasing)
+        ring = QPen(QColor(C["accent"]), 1.5)
+        ring.setCosmetic(True)
+        p.setPen(ring)
+        p.setBrush(QColor(C["accent"] if self.hot else C["bg"]))
+        p.drawEllipse(QPointF(0, 0), self.RADIUS, self.RADIUS)
+        arrow = QPen(QColor(C["bg"] if self.hot else C["accent"]), 1.4)
+        arrow.setCosmetic(True)
+        arrow.setCapStyle(Qt.RoundCap)
+        p.setPen(arrow)
+        p.drawLine(QPointF(-3, 0), QPointF(3, 0))
+        p.drawLine(QPointF(0.5, -2.5), QPointF(3, 0))
+        p.drawLine(QPointF(0.5, 2.5), QPointF(3, 0))
+
+    def hoverEnterEvent(self, event):
+        self.hot = True
+        self.update()
+
+    def hoverLeaveEvent(self, event):
+        self.hot = False
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.LeftButton:
+            event.ignore()
+            return
+        self.node.view.begin_link(self.node)
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        self.node.view.drag_link(event.scenePos())
+
+    def mouseReleaseEvent(self, event):
+        self.node.view.finish_link(event.scenePos())
+
+
 class TicketNode(QGraphicsObject):
     def __init__(self, view, ticket, placement):
         super().__init__()
@@ -358,6 +416,8 @@ class TicketNode(QGraphicsObject):
         self.badge_pressed = False
         self.badge_press = PressAnimation(self.update)
         self.setAcceptHoverEvents(True)
+        self.hovered = False
+        self.handle = LinkHandle(self)
 
     def boundingRect(self):
         return QRectF(0, 0, CARD_WIDTH, CARD_HEIGHT)
@@ -427,8 +487,17 @@ class TicketNode(QGraphicsObject):
     def on_badge(self, pos):
         return self.code and self.code_rect.adjusted(-2, -2, 2, 2).contains(pos)
 
+    def sync_handle(self):
+        """The link handle shows on hovered and selected cards, and while it is being dragged."""
+        if hasattr(self, "handle"):
+            self.handle.setVisible(
+                self.hovered or self.isSelected() or self.view.link_from == self.ticket["id"]
+            )
+
     def hoverEnterEvent(self, event):
         self.view.focus_links(self.ticket["id"])
+        self.hovered = True
+        self.sync_handle()
         super().hoverEnterEvent(event)
 
     def hoverMoveEvent(self, event):
@@ -441,6 +510,8 @@ class TicketNode(QGraphicsObject):
 
     def hoverLeaveEvent(self, event):
         self.view.focus_links(None)
+        self.hovered = False
+        self.sync_handle()
         if self.badge_hover:
             self.badge_hover = False
             self.setCursor(Qt.OpenHandCursor)
@@ -471,6 +542,8 @@ class TicketNode(QGraphicsObject):
         self.view.consider_hover("ticket", self.ticket["id"], event.scenePos())
 
     def itemChange(self, change, value):
+        if change == QGraphicsItem.ItemSelectedHasChanged:
+            self.sync_handle()
         if (
             change == QGraphicsItem.ItemPositionHasChanged
             and not self.view.building
@@ -514,6 +587,16 @@ class TicketNode(QGraphicsObject):
             lambda: self.view.group_tickets(chosen),
         )
         menu.addAction("Complete ticket", lambda: w.complete_ticket(t))
+        menu.addSeparator()
+        for text, kind in (
+            ("Add blockers…", "blocked_by"),
+            ("Blocks…", "blocks"),
+            ("Add related…", "related"),
+        ):
+            # Deferred: the picker saves and redraws the map, which deletes this card.
+            menu.addAction(
+                text, lambda checked=False, k=kind: QTimer.singleShot(0, lambda: w.edit_links(t, k))
+            )
         if t.get("parent_id"):
             menu.addAction(
                 "Remove parent link",
@@ -570,11 +653,21 @@ class ProjectMap(QGraphicsView):
         # Cards dragged together (the selection when a selected card is dragged).
         self.drag_set = []
         self.drag_origins = {}
+        # A link drag from a card's handle: the card it started on, the cards it links, its line.
+        self.link_from = None
+        self.link_set = []
+        self.link_line = None
         self.scene().selectionChanged.connect(self.selection_hint)
         self.tickets = [
             t for t in window.data["ticket"] if t["project_id"] == project_id and not t["archived"]
         ]
         self.sections = ML.live_sections(window.data["section"], project_id)
+        ids = {t["id"] for t in self.tickets}
+        self.relations = [
+            r
+            for r in window.data.get("relation", [])
+            if not r["archived"] and r["ticket_id"] in ids and r["other_id"] in ids
+        ]
         self.placements = {p["ticket_id"]: p for p in window.data["placement"]}
         self.section_ids = {s["id"] for s in self.sections}
         self.grips = {}
@@ -883,10 +976,10 @@ class ProjectMap(QGraphicsView):
             return self.headers[strip].sceneBoundingRect(), "section:" + strip
         return None, None
 
-    def add_edge(self, source, target, color, style, tooltip, ends=(), count=1):
+    def add_edge(self, source, target, color, style, tooltip, ends=(), count=1, arrow=True):
         rects = self.obstacles(ends)
         route, tip, out, into, crossing = self.best_route(source, target, rects)
-        pen = QPen(QColor(color), 1.3)
+        pen = QPen(QColor(color), 1.3 if arrow else 1.0)
         pen.setCosmetic(True)
         pen.setCapStyle(Qt.RoundCap)
         pen.setJoinStyle(Qt.RoundJoin)
@@ -897,6 +990,14 @@ class ProjectMap(QGraphicsView):
         edge = self.scene().addPath(route.toReversed(), pen)
         edge.setZValue(3)
         edge.setToolTip(tooltip)
+        if not arrow:
+            # A related link has no direction; the line simply runs into both cards.
+            extra = self.portals(route, rects, color) if crossing else []
+            self.edges.extend([edge, *extra])
+            self.edge_records.append(
+                {"ends": set(ends), "path": edge, "items": [edge, *extra], "pen": QPen(pen)}
+            )
+            return
         # Arrowhead and source dot share one item. The head points straight into the card
         # side it touches; the line ends inside it, so nothing pokes past the tip.
         side = QPointF(-into.y(), into.x())
@@ -1017,6 +1118,11 @@ class ProjectMap(QGraphicsView):
             links = [(x, Qt.DashLine, "#dfae65", "Dependency") for x in ticket["dependencies"]]
             if ticket.get("parent_id"):
                 links.append((ticket["parent_id"], Qt.SolidLine, C["accent"], "Parent → child"))
+            links += [
+                (r["other_id"], Qt.DotLine, C["muted"], "Related")
+                for r in self.relations
+                if r["ticket_id"] == ticket["id"]
+            ]
             for target, style, color, name in links:
                 start, start_key = self.link_end(target)
                 end, end_key = self.link_end(ticket["id"])
@@ -1037,6 +1143,7 @@ class ProjectMap(QGraphicsView):
                 name if count == 1 else str(count) + " links · " + name,
                 tuple(entry["ends"]),
                 count,
+                name != "Related",
             )
         for section in self.sections:
             node = self.headers.get(section["id"])
@@ -1059,6 +1166,11 @@ class ProjectMap(QGraphicsView):
         self.hover_timer.start()
 
     def target_at(self, kind, source, pos):
+        if kind == "link":
+            for tid, node in self.nodes.items():
+                if tid not in self.link_set and node.sceneBoundingRect().contains(pos):
+                    return ("ticket", tid, "center", node.sceneBoundingRect())
+            return None
         if kind == "ticket":
             for tid, node in self.nodes.items():
                 if tid == source or tid in self.dragged(source):
@@ -1109,6 +1221,14 @@ class ProjectMap(QGraphicsView):
     def ghost_text(self):
         kind, source = self.hover_source
         target_kind, target, zone, rect = self.hover_target
+        if kind == "link":
+            key = self.window.ticket_key
+            tickets = {t["id"]: t for t in self.tickets}
+            many = len(self.link_set) > 1
+            subject = (
+                str(len(self.link_set)) + " tickets block " if many else key(tickets[source]) + " blocks "
+            )
+            return subject + key(tickets[target])
         many = len(self.dragged(source)) if kind == "ticket" else 1
         if target_kind == "ticket" and many > 1:
             return (
@@ -1148,9 +1268,8 @@ class ProjectMap(QGraphicsView):
         ghost = self.scene().addRect(rect, QPen(color, 2, Qt.DashLine), QBrush(fill))
         ghost.setZValue(10000)
         percent = min(100, int(self.hover_elapsed.elapsed() / 15)) if self.hover_elapsed.isValid() else 0
-        text = self.ghost_text() + (
-            " · RELEASE TO CONFIRM" if self.hover_armed else " · hold " + str(percent) + "%"
-        )
+        armed = " · RELEASE TO CHOOSE THE LINK" if self.hover_source[0] == "link" else " · RELEASE TO CONFIRM"
+        text = self.ghost_text() + (armed if self.hover_armed else " · hold " + str(percent) + "%")
         caption = self.scene().addSimpleText(text, text_font(0.95, True))
         caption.setBrush(color)
         visible = self.mapToScene(self.viewport().rect()).boundingRect()
@@ -1651,6 +1770,10 @@ class ProjectMap(QGraphicsView):
             != QMessageBox.Yes
         ):
             return
+        self.apply_records(method, payload, records)
+
+    def apply_records(self, method, payload, records):
+        """Run a confirmed map change after this event; Undo restores the saved records."""
 
         def commit():
             if self.window.execute(method, payload, refresh=False):
@@ -1685,6 +1808,126 @@ class ProjectMap(QGraphicsView):
                 )
         records.extend(self.remember("placement", p) for p in self.placements.values())
         self.apply_confirmed("section.save", {"id": section["id"], **patch}, records, message)
+
+    def begin_link(self, node):
+        """Start a link drag from a card's handle; a selected card brings the whole selection."""
+        selected = self.selected_ids()
+        tid = node.ticket["id"]
+        self.link_set = selected if node.isSelected() and len(selected) > 1 else [tid]
+        self.link_from = tid
+        self.begin_hover("link", tid)
+        pen = QPen(QColor(C["accent"]), 1.6, Qt.DashLine)
+        pen.setCosmetic(True)
+        self.link_line = self.scene().addPath(QPainterPath(), pen)
+        self.link_line.setZValue(9999)
+        self.set_current_section(None)
+
+    def drag_link(self, pos):
+        if not self.link_from:
+            return
+        path = QPainterPath(self.nodes[self.link_from].handle.scenePos())
+        path.lineTo(pos)
+        self.link_line.setPath(path)
+        self.consider_hover("link", self.link_from, pos)
+
+    def end_link(self):
+        if self.link_line:
+            self.scene().removeItem(self.link_line)
+            self.link_line = None
+        source = self.nodes.get(self.link_from)
+        self.link_from = None
+        if source:
+            source.sync_handle()
+        self.clear_hover()
+
+    def finish_link(self, pos):
+        if not self.link_from:
+            return
+        ids = list(self.link_set)
+        target, armed = self.hover_target, self.hover_armed
+        self.end_link()
+        if not target:
+            return
+        if not armed:
+            self.say("Hold over the card for 1.5 seconds, then release to choose the link.")
+            return
+        self.link_tickets(ids, target[1])
+
+    def ancestors(self, ticket_id):
+        by_id = {t["id"]: t for t in self.tickets}
+        found = set()
+        parent = by_id.get(ticket_id, {}).get("parent_id")
+        while parent and parent not in found:
+            found.add(parent)
+            parent = by_id.get(parent, {}).get("parent_id")
+        return found
+
+    def ask_link(self, sources, target):
+        """The link chosen between dragged tickets and a target card, or None when cancelled."""
+        key = self.window.ticket_key
+        ids = {t["id"] for t in sources}
+        cycle = "would create a dependency cycle"
+        unavailable = {}
+        if ids & D.dependents(self.tickets, target["id"]):
+            unavailable["blocks"] = cycle
+        if ids & D.prerequisites(self.tickets, target["id"]):
+            unavailable["blocked_by"] = cycle
+        if ids & (self.ancestors(target["id"]) | {target["id"]}):
+            unavailable["child"] = "would make a ticket its own parent"
+        if len(sources) > 1:
+            unavailable["parent"] = "a ticket has one parent"
+        elif target["id"] in self.ancestors(sources[0]["id"]):
+            unavailable["parent"] = "would make a ticket its own parent"
+        details = ""
+        if len(sources) > 1:
+            lines = ["• " + key(t) + "  " + t["title"] for t in sources]
+            details = "\n".join(lines[:10]) + ("\n…" if len(lines) > 10 else "")
+        dialog = LinkChoiceDialog(self.window, [key(t) for t in sources], key(target), unavailable, details)
+        return dialog.choice() if dialog.exec() == QDialog.Accepted else None
+
+    def link_tickets(self, ids, target_id):
+        """Link the dragged tickets to the target as chosen in one step, with one Undo."""
+        tickets = {t["id"]: t for t in self.tickets}
+        sources = [tickets[i] for i in ids if i in tickets and i != target_id]
+        target = tickets.get(target_id)
+        if not sources or not target:
+            return
+        choice = self.ask_link(sources, target)
+        if not choice:
+            return
+        if choice in ("blocks", "blocked_by", "related"):
+            # Saved as the target's whole list of that kind, so Undo saves the old list back.
+            kind = {"blocks": "blocked_by", "blocked_by": "blocks", "related": "related"}[choice]
+            current = [
+                i for i in D.ticket_links(self.tickets, self.relations, target_id, kind) if i in tickets
+            ]
+            chosen = list(dict.fromkeys(current + [t["id"] for t in sources]))
+            payload = {"ticket_id": target_id, "kind": kind}
+            window = self.window
+
+            def commit():
+                if window.execute("ticket.set_links", {**payload, "other_ids": chosen}, refresh=False):
+                    window.undo_action = lambda: window.execute(
+                        "ticket.set_links", {**payload, "other_ids": current}
+                    )
+                    window.refresh()
+
+            QTimer.singleShot(0, commit)
+            return
+        children = sources if choice == "child" else [target]
+        records = [self.remember("ticket", t) for t in children]
+        records += [
+            self.remember("placement", self.placements[t["id"]])
+            for t in children
+            if t["id"] in self.placements
+        ]
+        if choice == "child":
+            payload = {"parent_id": target_id, "child_ids": [t["id"] for t in sources]}
+            self.apply_records("ticket.relate_many", payload, records)
+        else:
+            self.apply_records(
+                "ticket.relate", {"parent_id": sources[0]["id"], "child_id": target_id}, records
+            )
 
     def dragged(self, source):
         """The cards moving with source: the selection when source is part of it."""
@@ -1989,6 +2232,11 @@ class ProjectMap(QGraphicsView):
             self.setDragMode(QGraphicsView.ScrollHandDrag)
 
     def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape and self.link_from:
+            self.end_link()
+            self.say("Link cancelled.")
+            event.accept()
+            return
         if event.key() == Qt.Key_Escape and self.selected_ids():
             self.scene().clearSelection()
             event.accept()

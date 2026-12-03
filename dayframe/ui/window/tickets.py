@@ -901,12 +901,18 @@ class TicketsPage:
         children = [o for o in self.data["ticket"] if o.get("parent_id") == t["id"] and not o["archived"]]
         prerequisites = [self.find_ticket(x) for x in t["dependencies"] if self.find_ticket(x)]
         dependents = [o for o in self.data["ticket"] if t["id"] in o["dependencies"] and not o["archived"]]
+        related = [
+            self.find_ticket(x)
+            for x in D.ticket_links(self.data["ticket"], self.data.get("relation", []), t["id"], "related")
+            if self.find_ticket(x) and not self.find_ticket(x)["archived"]
+        ]
         any_link = False
         for title, records in (
             ("Parent", [parent] if parent else []),
             ("Children", children),
             ("Depends on", prerequisites),
             ("Blocks", dependents),
+            ("Related", related),
         ):
             if not records:
                 continue
@@ -924,7 +930,17 @@ class TicketsPage:
                 link.setToolTip(other["title"] + " · " + D.STATUS_NAMES[other["status"]])
                 bl.addWidget(link)
         if not any_link:
-            bl.addWidget(label("No parent, children or dependencies.", "muted"))
+            bl.addWidget(label("No parent, children, dependencies or related tickets.", "muted"))
+        links = button("Edit links")
+        menu = QMenu(links)
+        for text, kind in (("Blockers…", "blocked_by"), ("Blocks…", "blocks"), ("Related…", "related")):
+            # Deferred: saving rebuilds this page, and with it this button and menu.
+            menu.addAction(
+                text, lambda checked=False, k=kind: QTimer.singleShot(0, lambda: self.edit_links(t, k))
+            )
+        links.setMenu(menu)
+        links.setToolTip("Choose this ticket's blockers, the tickets it blocks, or related tickets")
+        bl.addWidget(links)
         side.addWidget(box)
         box, bl = panel("Schedule")
         blocks = sorted(
