@@ -14,6 +14,7 @@ dayframe/
 ├── core/                pure Python: no Qt, no SQLite
 │   ├── domain.py        validation, dates, password hashing, field merges, map rules, cycle checks
 │   ├── planning.py      calendar projections shared by Today and Calendar (Sunday-first weeks)
+│   ├── kinds.py         event and ticket kinds: type-specific detail fields, value checks, summaries
 │   ├── ticket_stats.py  Tickets overview numbers, daily/weekly series, breakdowns and quick views
 │   ├── palettes.py      themes, color schemes, custom/advanced color roles, contrast helpers
 │   ├── preferences.py   device preference defaults and validation (used by Store.settings)
@@ -37,6 +38,7 @@ dayframe/
     ├── dialogs.py       Quick Add (AddDialog), SectionDialog, ConflictDialog, ClearWorkspaceDialog
     ├── code_dialogs.py  Code page dialogs: RepoDialog, CommitDialog, SwitchDialog, GitHub forms, confirm()
     ├── ticket_editor.py TicketEditor (every editable ticket field) and TicketEditDialog
+    ├── details_form.py  DetailsForm: an editor for a kind's detail fields, built from core/kinds.py
     ├── widgets.py       label/button/row/column/panel helpers, FormDialog, ElidingLabel, error()
     ├── labels.py        LabelsEditor chip input, preset label colors, label pill painting
     ├── status.py        stage symbols: painted glyph, color and icon for each workflow status
@@ -131,4 +133,4 @@ The window refuses to close or log out while `self.jobs` is non-empty, so a work
 
 ## Tests
 
-`tests/` mirrors the layers: `test_store.py`, `test_sync.py` (client and hub together), `test_palettes.py`, `test_preferences.py` (preferences, custom colors, time zones) for core/data; `test_ui.py`, `test_home.py`, `test_kanban.py`, `test_map_ui.py`, `test_calendar_map.py`, `test_dialogs.py`, `test_settings.py`, `test_capture_polish.py`, `test_code_ui.py` for the window and views; `test_code.py` for the git runner, GitHub client and code records; `test_branding.py` for stable runtime identifiers. `check_native_frame.py` is a manual Windows check, not part of discovery. Every test creates its own profile under `build/test-data/`.
+`tests/` mirrors the layers: `test_store.py`, `test_sync.py` (client and hub together), `test_palettes.py`, `test_preferences.py` (preferences, custom colors, time zones) for core/data; `test_ui.py`, `test_home.py`, `test_kanban.py`, `test_map_ui.py`, `test_calendar_map.py`, `test_dialogs.py`, `test_settings.py`, `test_capture_polish.py`, `test_code_ui.py` for the window and views; `test_code.py` for the git runner, GitHub client and code records; `test_files.py` for schema 7 records (details, reminders, related links, templates, files, device-only files, notices) and their sync; `test_kinds.py` for the kinds registry and the details form; `test_branding.py` for stable runtime identifiers. `check_native_frame.py` is a manual Windows check, not part of discovery. Every test creates its own profile under `build/test-data/`.
