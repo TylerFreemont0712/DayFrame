@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add reminders and notifications. A bell beside Add counts unread notifications and lists recent ones, which open their event or ticket. Desktop notifications use the system tray. Settings > Integrations > Notifications has switches for reminders and desktop notifications, the reminder time for all-day items and deadlines (09:00), quiet hours and a test notification. Reminders missed while DayFrame was closed show once when it opens, for up to a day. Notification history stays on the device.
+- Add Remind me to the event form, the Quick Add deadline and the ticket editor: up to five reminders per event or deadline, from the start time to a week before. The ticket page lists a deadline's reminders.
 - Add a Files panel to the ticket page. Drop files of any type onto it or choose Add files; drag files out of it into a browser upload or a folder; open, save a copy, rename, set a role (source, reference, glossary, output, delivered, receipt) or remove them with Undo. Files can be kept on this device only so they never sync. The inspector shows the file count. Opening a program or script asks first.
 - Move the database to schema 7: type-specific details and reminders for events and tickets, free Map section layout, related links, ticket templates, files of any type stored in parts, device-only files that never sync, and this device's notification history. Update the hub before syncing from a client on schema 7.
 - Release the source under the Apache License 2.0 and rewrite the README with install steps and current screenshots.

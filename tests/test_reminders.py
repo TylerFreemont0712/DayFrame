@@ -264,5 +264,81 @@ class NotificationUiTests(unittest.TestCase):
         self.assertEqual(self.w.check_reminders(), [])
 
 
+class PickerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_choices_order_limit_and_unknown_values(self):
+        from dayframe.ui.reminder_picker import ReminderPicker
+
+        picker = ReminderPicker([7, 60])
+        self.assertEqual(picker.text(), "7 minutes before +1")
+        seen = []
+        picker.changed.connect(lambda: seen.append(1))
+        picker.fill()
+        names = [a.text() for a in picker.menu().actions() if a.isCheckable()]
+        self.assertIn("7 minutes before", names)
+        self.assertEqual(names[0], "At the start")
+        for minutes in (0, 15, 30, 1440):
+            picker.toggle(minutes, True)
+        self.assertEqual(picker.values, [7, 60, 0, 15, 30])
+        picker.fill()
+        day = next(a for a in picker.menu().actions() if a.text() == "1 day before")
+        self.assertFalse(day.isEnabled())
+        picker.toggle(7, False)
+        self.assertEqual(picker.values, [60, 0, 15, 30])
+        picker.set_all_day(True)
+        self.assertEqual(picker.text(), "On the day +3")
+        picker.clear()
+        self.assertEqual((picker.values, picker.text()), ([], "Off"))
+        self.assertTrue(seen)
+
+    def test_event_dialog_and_ticket_editor_save_reminders(self):
+        from dayframe.ui.dialogs import AddDialog
+        from dayframe.ui.ticket_editor import TicketEditor
+        from dayframe.ui.window import DayFrame
+
+        s = Store(BASE / uuid.uuid4().hex)
+        s.register("demo", "pw")
+        project = s.command("project.save", {"name": "Work", "project_key": "W"})
+        snapshot = s.snapshot()
+        dialog = AddDialog(None, snapshot, "event")
+        dialog.title.setText("Dentist")
+        dialog.timed.setChecked(True)
+        self.assertFalse(dialog.remind.all_day)
+        dialog.remind.toggle(15, True)
+        kind, payload = dialog.payload()
+        self.assertEqual((kind, payload["reminders"]), ("event", [15]))
+        dialog.timed.setChecked(False)
+        self.assertTrue(dialog.remind.all_day)
+        ticket_dialog = AddDialog(None, snapshot, "ticket", project["id"])
+        ticket_dialog.show()
+        self.app.processEvents()
+        self.assertFalse(ticket_dialog.remind.isVisible())
+        ticket_dialog.dated.setChecked(True)
+        self.assertTrue(ticket_dialog.remind.isVisible())
+        ticket_dialog.close()
+        ticket = s.command(
+            "ticket.save", {"project_id": project["id"], "title": "Invoice", "due_date": "2026-12-04"}
+        )
+        window = DayFrame(s)
+        window.sync.persist_tokens = False
+        editor = TicketEditor(window, ticket)
+        self.assertNotIn("reminders", editor.payload())
+        editor.remind.toggle(1440, True)
+        self.assertEqual(editor.payload(), {"reminders": [1440]})
+        s.command("ticket.save", {"id": ticket["id"], **editor.payload()})
+        self.assertEqual(s.read("ticket", ticket["id"])["reminders"], [1440])
+        window.close()
+        window.deleteLater()
+        dialog.deleteLater()
+        ticket_dialog.deleteLater()
+        self.app.processEvents()
+        s.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from ...core import domain as D
+from ...core import reminders as R
 from ...core import ticket_stats as S
 from ..code_dialogs import confirm
 from ..status import add_status_icons, status_icon
@@ -865,12 +866,19 @@ class TicketsPage:
                 (t["due_date"] or "—")
                 + (" · overdue" if t["due_date"] and t["due_date"] < today and t["status"] != "done" else ""),
             ),
+            (
+                "Reminders",
+                ", ".join(R.describe(m, all_day=True) for m in sorted(t.get("reminders") or []))
+                if t["due_date"]
+                else "",
+            ),
             ("Estimate", hours(t["estimate_min"] * 60000)),
             ("Tracked", hours(tracked)),
             ("Created", when(t["created_at"]) or "—"),
             ("Completed", when(t["completed_at"]) or "—"),
             ("Pinned", "Yes" if t["pinned"] else "No"),
         ]
+        rows = [(name, value) for name, value in rows if name != "Reminders" or value]
         for index, (name, value) in enumerate(rows):
             grid.addWidget(label(name, "muted"), index, 0, Qt.AlignTop)
             shown = label(value)

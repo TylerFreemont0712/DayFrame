@@ -24,6 +24,7 @@ from PySide6.QtGui import QShortcut, QKeySequence
 from .theme import CURRENT as C
 from .labels import LabelsEditor, label_choices
 from .status import add_status_icons
+from .reminder_picker import ReminderPicker
 
 
 def form_layout():
@@ -117,6 +118,8 @@ class AddDialog(FormDialog):
         self.date_row = row(self.dated, self.date, None, today, tomorrow)
         self.date_label = label("Date")
         self.form.addRow(self.date_label, self.date_row)
+        self.remind = ReminderPicker(values.get("reminders") or [])
+        self.form.addRow("Remind me", self.remind)
         self.pin_today = QCheckBox("Pin to Today")
         self.pin_today.setChecked(bool(values.get("pinned")) if kind == "ticket" else False)
         self.form.addRow("", self.pin_today)
@@ -389,6 +392,8 @@ class AddDialog(FormDialog):
         ):
             self.form.setRowVisible(w, event)
         self.form.setRowVisible(self.time_row, event and self.timed.isChecked())
+        self.form.setRowVisible(self.remind, event or self.dated.isChecked())
+        self.remind.set_all_day(not (event and self.timed.isChecked()))
         self.countdown_changed()
         self.buttons.button(QDialogButtonBox.Save).setText(
             "Save changes" if self.existing else "Add event" if event else "Add ticket"
@@ -438,6 +443,7 @@ class AddDialog(FormDialog):
                 major=int(self.major.isChecked()),
                 pinned=int(self.pin.isChecked() and self.major.isChecked()),
             )
+        p["reminders"] = list(self.remind.values)
         if self.existing:
             p["id"] = self.existing["id"]
         D.validate(kind, {k: v for k, v in p.items() if k != "id"})

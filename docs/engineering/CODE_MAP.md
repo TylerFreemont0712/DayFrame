@@ -40,6 +40,7 @@ dayframe/
     ├── code_dialogs.py  Code page dialogs: RepoDialog, CommitDialog, SwitchDialog, GitHub forms, confirm()
     ├── ticket_editor.py TicketEditor (every editable ticket field) and TicketEditDialog
     ├── details_form.py  DetailsForm: an editor for a kind's detail fields, built from core/kinds.py
+    ├── reminder_picker.py ReminderPicker: the Remind me button used by Quick Add/event details and the ticket editor
     ├── widgets.py       label/button/row/column/panel helpers, FormDialog, ElidingLabel, error()
     ├── labels.py        LabelsEditor chip input, preset label colors, label pill painting
     ├── status.py        stage symbols: painted glyph, color and icon for each workflow status

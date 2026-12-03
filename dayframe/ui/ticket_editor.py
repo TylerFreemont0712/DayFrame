@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 from ..core import domain as D
 from .labels import LabelsEditor, label_choices
+from .reminder_picker import ReminderPicker
 from .status import add_status_icons
 from .widgets import FormDialog, button, combo, error, label, row
 
@@ -57,6 +58,7 @@ class TicketEditor(QWidget):
         self.due = QLineEdit(ticket["due_date"])
         self.due.setPlaceholderText("YYYY-MM-DD")
         self.due.setAccessibleName("Due date")
+        self.remind = ReminderPicker(ticket.get("reminders") or [], all_day=True)
         self.estimate = QSpinBox()
         self.estimate.setRange(0, 100000)
         self.estimate.setSingleStep(15)
@@ -74,6 +76,7 @@ class TicketEditor(QWidget):
             ("Priority", self.priority),
             ("Parent", self.parent),
             ("Due", self.due),
+            ("Remind me", self.remind),
             ("Estimate", self.estimate),
             ("Component", self.component),
             ("Milestone", self.milestone),
@@ -163,6 +166,7 @@ class TicketEditor(QWidget):
             "component": self.component.text(),
             "milestone": self.milestone.text(),
             "due_date": self.due.text().strip(),
+            "reminders": list(self.remind.values),
             "estimate_min": self.estimate.value(),
             "pinned": int(self.pin.isChecked()),
             "checklist": [
