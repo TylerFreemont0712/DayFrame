@@ -1,6 +1,7 @@
 """Read-only lookups over the current snapshot shared by every page."""
 
 from __future__ import annotations
+from ...core import domain as D
 
 
 class RecordLookups:
@@ -16,6 +17,13 @@ class RecordLookups:
         return any(
             self.find_ticket(dep) and self.find_ticket(dep)["status"] != "done" for dep in t["dependencies"]
         )
+
+    def blockers_of(self, t):
+        """The ticket's blockers that still exist, finished or not."""
+        return [b for b in map(self.find_ticket, t["dependencies"]) if b]
+
+    def blocked_note(self, t):
+        return D.blocking_summary(self.blockers_of(t))
 
     def project_name(self, project_id):
         return next((p["name"] for p in self.data["project"] if p["id"] == project_id), "Project")

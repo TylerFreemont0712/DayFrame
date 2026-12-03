@@ -70,8 +70,9 @@ class InspectorMixin:
         project = ElidingLabel(self.project_name(t["project_id"]), "badge")
         project.setMaximumWidth(130)
         l.addWidget(row(status, priority, project, None))
-        if self.blocked(t):
-            l.addWidget(label("Blocked · unfinished prerequisites", "warning"))
+        note = self.blocked_note(t)
+        if note:
+            l.addWidget(label("Blocked · unfinished prerequisite" if note == "Blocked" else note, "warning"))
         facts = QGridLayout()
         facts.setHorizontalSpacing(8)
         facts.setVerticalSpacing(3)

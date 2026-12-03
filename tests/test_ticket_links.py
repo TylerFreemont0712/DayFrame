@@ -13,6 +13,7 @@ from dayframe.data.store import Store
 from dayframe.sync.client import Sync
 from dayframe.sync.hub import Hub
 from dayframe.ui.link_dialogs import LinkChoiceDialog, TicketPickerDialog
+from dayframe.ui.views.kanban import TicketList
 from dayframe.ui.window import DayFrame
 
 BASE = Path("build/test-data")
@@ -50,6 +51,17 @@ class LinkRuleTests(unittest.TestCase):
         self.assertEqual(D.ticket_links(tickets, relations, "a", "blocks"), ["b", "c"])
         self.assertEqual(D.ticket_links(tickets, relations, "a", "related"), ["d", "c"])
         self.assertEqual(D.ticket_links(tickets, relations, "missing", "blocked_by"), [])
+
+    def test_blocked_text_counts_open_blockers(self):
+        done = {"title": "Done", "status": "done"}
+        open_ = {"title": "Open", "status": "ready"}
+        self.assertEqual(D.blocking_summary([]), "")
+        self.assertEqual(D.blocking_summary([done]), "")
+        self.assertEqual(D.blocking_summary([open_]), "Blocked")
+        self.assertEqual(D.blocking_summary([open_, done, open_, done, done]), "Blocked · 2 of 5 open")
+        text = D.blockers_text([open_, done], lambda b: b["title"][0])
+        self.assertEqual(text, "Blockers: 1 of 2 open\n• O  Open\n✓ D  Done")
+        self.assertEqual(D.blockers_text([], str), "")
 
 
 class LinkStoreTests(unittest.TestCase):
@@ -253,6 +265,27 @@ class LinkWindowTests(unittest.TestCase):
         self.w.undo()
         settle()
         self.assertEqual(D.ticket_links([], self.s.list("relation"), a["id"], "related"), [])
+
+    def test_kanban_cards_count_open_blockers(self):
+        a, b = self.cards
+        main = self.s.command("ticket.save", {"project_id": self.project["id"], "title": "Main"})
+        self.s.command("ticket.save", {"id": b["id"], "status": "done"})
+        self.w.execute(
+            "ticket.set_links",
+            {"ticket_id": main["id"], "kind": "blocked_by", "other_ids": [a["id"], b["id"]]},
+        )
+        self.assertEqual(self.w.blocked_note(self.w.find_ticket(main["id"])), "Blocked · 1 of 2 open")
+        self.w.change_project_view("Kanban")
+        settle()
+        items = [
+            lane.item(i)
+            for lane in self.w.findChildren(TicketList)
+            if lane.isVisible()
+            for i in range(lane.count())
+        ]
+        card = next(item for item in items if item.data(Qt.UserRole) == main["id"])
+        self.assertIn("Blockers: 1 of 2 open", card.toolTip())
+        self.assertIn("✓ " + self.w.ticket_key(b), card.toolTip())
 
     def test_blockers_from_the_picker_can_be_undone(self):
         a, b = self.cards

@@ -653,8 +653,9 @@ class TicketsPage:
         status.setMenu(status_menu)
         chips = [status, label(t["priority"].title() + " priority", "count")]
         chips += [label(name, "badge") for name in t["labels"][:6]]
-        if self.blocked(t):
-            chips.append(label("Blocked by prerequisites", "warning"))
+        note = self.blocked_note(t)
+        if note:
+            chips.append(label("Blocked by a prerequisite" if note == "Blocked" else note, "warning"))
         cl.addWidget(row(*chips, None))
         meta = ["Opened by " + self.data["account"]["username"]]
         if t["created_at"]:

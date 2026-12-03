@@ -406,7 +406,13 @@ class TicketNode(QGraphicsObject):
             + ("\n" + ticket["description"] if ticket["description"] else "")
             + ("\nLabels: " + ", ".join(ticket["labels"]) if ticket["labels"] else "")
             + ("\nManual placement" if placement and placement["manual"] else "")
+            + (
+                "\n\n" + D.blockers_text(view.blockers(ticket), view.window.ticket_key)
+                if ticket["dependencies"]
+                else ""
+            )
         )
+        self.blocking = D.blocking_summary(view.blockers(ticket))
         self.setZValue(10)
         self.origin = QPointF()
         self.code = bool(view.window.code_repo(ticket["project_id"]))
@@ -469,10 +475,20 @@ class TicketNode(QGraphicsObject):
         p.setPen(QColor(C["text"]))
         p.drawText(QRectF(10, 22, CARD_WIDTH - 20, 30), Qt.AlignLeft | Qt.TextWordWrap, self.ticket["title"])
         p.setFont(text_font(0.88))
-        p.setPen(QColor(C["accent"] if selected else C["muted"]))
-        status = "Blocked" if self.view.window.blocked(self.ticket) else D.STATUS_NAMES[self.ticket["status"]]
-        footer = status + " · " + str(int(self.ticket["estimate_min"])) + "m"
-        footer_width = min(92, QFontMetricsF(p.font()).horizontalAdvance(footer))
+        p.setPen(QColor("#e1b65d" if self.blocking else C["accent"] if selected else C["muted"]))
+        several = self.blocking not in ("", "Blocked")
+        # Several blockers need the room of the estimate: "Blocked · 2 of 5 open".
+        footer = (
+            self.blocking
+            if several
+            else (self.blocking or D.STATUS_NAMES[self.ticket["status"]])
+            + " · "
+            + str(int(self.ticket["estimate_min"]))
+            + "m"
+        )
+        footer_width = min(
+            CARD_WIDTH - 40 if several else 92, QFontMetricsF(p.font()).horizontalAdvance(footer)
+        )
         p.drawText(
             QRectF(27, 55, footer_width, 15),
             Qt.AlignVCenter,
@@ -668,6 +684,7 @@ class ProjectMap(QGraphicsView):
         ]
         self.sections = ML.live_sections(window.data["section"], project_id)
         ids = {t["id"] for t in self.tickets}
+        self.ticket_index = {t["id"]: t for t in window.data["ticket"]}
         self.relations = [
             r
             for r in window.data.get("relation", [])
@@ -867,7 +884,30 @@ class ProjectMap(QGraphicsView):
             return base - away * 7
         return base + away * 7 * used
 
-    def best_route(self, source, target, rects):
+    def join_side(self, target, towards):
+        """The side of target where several links meet: one with room for the arrowhead and
+        junction outside it (a card stacked right above leaves none), facing towards if it can."""
+        depth = ARROW_LENGTH + 20
+        strips = {
+            "left": QRectF(target.left() - depth, target.top(), depth, target.height()),
+            "right": QRectF(target.right(), target.top(), depth, target.height()),
+            "top": QRectF(target.left(), target.top() - depth, target.width(), depth),
+            "bottom": QRectF(target.left(), target.bottom(), target.width(), depth),
+        }
+        others = [
+            node.sceneBoundingRect() for node in self.nodes.values() if node.sceneBoundingRect() != target
+        ]
+        d = towards - target.center()
+        length = max(1.0, math.hypot(d.x(), d.y()))
+
+        def score(side):
+            clear = not any(rect.intersects(strips[side]) for rect in others)
+            normal = NORMALS[side]
+            return (clear, (normal.x() * d.x() + normal.y() * d.y()) / length)
+
+        return max(strips, key=score)
+
+    def best_route(self, source, target, rects, join=None):
         """The clearest route from one card (or header) to another.
 
         Candidates: side-to-side and top-to-bottom curves with their middle bowed either way,
@@ -875,13 +915,20 @@ class ProjectMap(QGraphicsView):
         along the channels between columns and rows or down a gutter beside the column.
         Fewest cards crossed wins, then the shortest. Returns the line (ending inside the
         arrowhead), the arrow tip, both outward normals and how many samples still pass
-        under other cards.
+        under other cards. join fixes the target side and tip that several links share.
         """
         candidates = []
 
+        def tip_on(target_side):
+            if join:
+                return join["tip"] if target_side == join["side"] else None
+            return self.port(target, target_side)
+
         def curve(source_side, target_side, bows=(0,)):
             start = self.port(source, source_side)
-            tip = self.port(target, target_side)
+            tip = tip_on(target_side)
+            if tip is None:
+                return
             into = NORMALS[target_side]
             end = tip + into * LINE_INSET
             for bow in bows:
@@ -891,7 +938,9 @@ class ProjectMap(QGraphicsView):
         def step(source_side, target_side, bases):
             """Out of one side, along a channel at each base coordinate, and into the target."""
             start = self.port(source, source_side)
-            tip = self.port(target, target_side)
+            tip = tip_on(target_side)
+            if tip is None:
+                return
             end = tip + NORMALS[target_side] * LINE_INSET
             sideways = source_side in ("left", "right")
             away = 1 if source_side in ("right", "bottom") else -1
@@ -951,6 +1000,10 @@ class ProjectMap(QGraphicsView):
         step("right", "right", (max([source.right(), target.right()] + [r.right() for r in band]) + 16,))
         curve("left", "left")
         step("left", "left", (min([source.left(), target.left()] + [r.left() for r in band]) - 16,))
+        if join:
+            # Whatever the cards' places, some route reaches the shared side.
+            for side in ("right", "left", "bottom", "top"):
+                curve(side, join["side"], (0, -60, 60))
         # A route may not cut back through the two cards it joins either.
         own = [rect.adjusted(6, 6, -6, -6) for rect in (source, target)]
         index = min(
@@ -958,7 +1011,8 @@ class ProjectMap(QGraphicsView):
             key=lambda i: (self.crossings(candidates[i][0], rects + own), candidates[i][0].length(), i),
         )
         path, source_side, target_side, tip, lane_key = candidates[index]
-        for rect, side in ((source, source_side), (target, target_side)):
+        # A shared tip already holds its place on the target side.
+        for rect, side in ((source, source_side),) + (() if join else ((target, target_side),)):
             key = (round(rect.x()), round(rect.y()), side)
             self.port_use[key] = self.port_use.get(key, 0) + 1
         if lane_key:
@@ -1002,9 +1056,9 @@ class ProjectMap(QGraphicsView):
             return self.headers[strip].sceneBoundingRect(), "section:" + strip
         return None, None
 
-    def add_edge(self, source, target, color, style, tooltip, ends=(), count=1, arrow=True):
+    def add_edge(self, source, target, color, style, tooltip, ends=(), count=1, arrow=True, join=None):
         rects = self.obstacles(ends)
-        route, tip, out, into, crossing = self.best_route(source, target, rects)
+        route, tip, out, into, crossing = self.best_route(source, target, rects, join)
         pen = QPen(QColor(color), 1.3 if arrow else 1.0)
         pen.setCosmetic(True)
         pen.setCapStyle(Qt.RoundCap)
@@ -1026,13 +1080,8 @@ class ProjectMap(QGraphicsView):
             return
         # Arrowhead and source dot share one item. The head points straight into the card
         # side it touches; the line ends inside it, so nothing pokes past the tip.
-        side = QPointF(-into.y(), into.x())
-        back = tip + into * ARROW_LENGTH
-        marks = QPainterPath(tip)
-        marks.lineTo(back + side * ARROW_HALF)
-        marks.lineTo(tip + into * (ARROW_LENGTH * 0.72))
-        marks.lineTo(back - side * ARROW_HALF)
-        marks.closeSubpath()
+        # Joined links share one arrowhead, drawn by add_join.
+        marks = QPainterPath() if join else self.arrowhead(tip, into)
         if route.length() > 3 * ARROW_LENGTH:
             # Short hops between neighbouring cards are all arrowhead; a dot would crowd it.
             marks.addEllipse(route.pointAtPercent(0) + out * 2.6, 2.3, 2.3)
@@ -1058,6 +1107,41 @@ class ProjectMap(QGraphicsView):
             {"ends": set(ends), "path": edge, "items": [edge, arrow, *extra], "pen": QPen(pen)}
         )
 
+    @staticmethod
+    def arrowhead(tip, into):
+        side = QPointF(-into.y(), into.x())
+        back = tip + into * ARROW_LENGTH
+        marks = QPainterPath(tip)
+        marks.lineTo(back + side * ARROW_HALF)
+        marks.lineTo(tip + into * (ARROW_LENGTH * 0.72))
+        marks.lineTo(back - side * ARROW_HALF)
+        marks.closeSubpath()
+        return marks
+
+    def add_join(self, end_key, join, color):
+        """The arrowhead and junction dot where several blockers' links meet one card."""
+        into = NORMALS[join["side"]]
+        ends = set().union(*(entry["ends"] for entry in join["entries"]))
+        ticket = self.ticket_index.get(end_key)
+        tooltip = (
+            D.blockers_text(self.blockers(ticket), self.window.ticket_key)
+            if ticket
+            else str(len(join["entries"])) + " dependency links"
+        )
+        arrow = self.scene().addPath(self.arrowhead(join["tip"], into), QPen(Qt.NoPen), QBrush(QColor(color)))
+        centre = join["tip"] + into * (ARROW_LENGTH + 9)
+        dot = self.scene().addEllipse(
+            QRectF(centre.x() - 4, centre.y() - 4, 8, 8), QPen(QColor(color), 1.4), QBrush(QColor(C["bg"]))
+        )
+        for item in (arrow, dot):
+            item.setZValue(4)
+            item.setToolTip(tooltip)
+        self.edges += [arrow, dot]
+        # Static: highlighting fades or shows it but never restyles its outline.
+        self.edge_records.append(
+            {"ends": ends, "path": dot, "items": [arrow, dot], "pen": dot.pen(), "static": True}
+        )
+
     def focus_links(self, ticket_id):
         """Highlight one card's connections with marching dashes and fade the others."""
         self.focus_id = ticket_id
@@ -1069,6 +1153,8 @@ class ProjectMap(QGraphicsView):
             for item in record["items"]:
                 item.setOpacity(1.0 if ticket_id is None or related else 0.18)
                 item.setZValue(12 if related else 3 if item is record["path"] else item.zValue())
+            if record.get("static"):
+                continue
             pen = QPen(record["pen"])
             if related:
                 pen.setWidthF(2.2)
@@ -1086,7 +1172,7 @@ class ProjectMap(QGraphicsView):
         # Paths run from the arrow back to the source, so a growing offset walks toward the arrow.
         self.ant_offset = (self.ant_offset + 1) % 8
         for record in self.edge_records:
-            if self.focus_id in record["ends"]:
+            if self.focus_id in record["ends"] and not record.get("static"):
                 pen = record["path"].pen()
                 pen.setDashOffset(self.ant_offset)
                 record["path"].setPen(pen)
@@ -1165,7 +1251,22 @@ class ProjectMap(QGraphicsView):
                 )
                 entry["ends"] |= {target, ticket["id"]}
                 entry["count"] += 1
-        for (_, _, name), entry in grouped.items():
+        # Several blockers of one card share a single arrowhead on one side of it (join_side).
+        fans = {}
+        for (_, end_key, name), entry in grouped.items():
+            if name == "Dependency":
+                fans.setdefault(end_key, []).append(entry)
+        joins = {}
+        for end_key, entries in fans.items():
+            if len(entries) < 2:
+                continue
+            target = entries[0]["rects"][1]
+            centre = sum((e["rects"][0].center() for e in entries), QPointF()) / len(entries)
+            side = self.join_side(target, centre)
+            joins[end_key] = {"side": side, "tip": self.port(target, side), "entries": entries}
+            key = (round(target.x()), round(target.y()), side)
+            self.port_use[key] = self.port_use.get(key, 0) + 1
+        for (_, end_key, name), entry in grouped.items():
             count = entry["count"]
             self.add_edge(
                 *entry["rects"],
@@ -1175,7 +1276,10 @@ class ProjectMap(QGraphicsView):
                 tuple(entry["ends"]),
                 count,
                 name != "Related",
+                joins.get(end_key) if name == "Dependency" else None,
             )
+        for end_key, join in joins.items():
+            self.add_join(end_key, join, "#dfae65")
         for section in self.sections:
             node = self.headers.get(section["id"])
             if not node:
@@ -1323,6 +1427,10 @@ class ProjectMap(QGraphicsView):
         self.hover_source = None
         self.hover_target = None
         self.hover_armed = False
+
+    def blockers(self, ticket):
+        """The ticket's blockers that still exist, finished or not."""
+        return [self.ticket_index[d] for d in ticket["dependencies"] if d in self.ticket_index]
 
     def view_state(self):
         """This device's collapsed and hidden sections, per project (copies)."""

@@ -4,7 +4,7 @@ import copy
 import unittest
 from unittest.mock import patch
 from PySide6.QtCore import Qt, QEvent, QPointF, QRectF
-from PySide6.QtGui import QColor, QMouseEvent, QPainterPath
+from PySide6.QtGui import QColor, QMouseEvent, QPainterPath, QPen
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QWidget, QMessageBox
 from dayframe.core import map_layout as ML
@@ -826,6 +826,45 @@ class MapUiTests(unittest.TestCase):
         for record in related:
             self.assertEqual(record["pen"].color().name(), QColor(C["muted"]).name())
             self.assertEqual(record["pen"].widthF(), 1.0)
+
+    def test_several_blockers_share_one_arrowhead_that_lists_them(self):
+        data = self.window.data
+        data["placement"][2]["section_id"] = "release"
+        data["ticket"][1] = ticket("b", status="done")
+        data["ticket"][2] = ticket("c", dependencies=["a", "b"])
+        view = self.show_map()
+        c = view.nodes["c"]
+        self.assertEqual(c.blocking, "Blocked · 1 of 2 open")
+        self.assertIn("Blockers: 1 of 2 open\n• T-a  Ticket a\n✓ T-b  Ticket b", c.toolTip())
+        joins = [r for r in view.edge_records if r.get("static")]
+        self.assertEqual(len(joins), 1)
+        self.assertEqual(joins[0]["ends"], {"a", "b", "c"})
+        self.assertIn("Blockers: 1 of 2 open", joins[0]["path"].toolTip())
+        links = [r for r in view.edge_records if r["path"].toolTip() == "Dependency"]
+        # Both lines end at the shared tip on c's left side (paths run from the arrow back).
+        ends = {
+            (round(r["path"].path().pointAtPercent(0).x()), round(r["path"].path().pointAtPercent(0).y()))
+            for r in links
+        }
+        self.assertEqual(len(links), 2)
+        self.assertEqual(len(ends), 1)
+        tip = c.sceneBoundingRect()
+        self.assertLess(abs(next(iter(ends))[1] - tip.center().y()), 1)
+        self.assertLess(next(iter(ends))[0], tip.left())
+        # Hovering one blocker keeps the shared arrowhead in view and leaves its outline alone.
+        pen = QPen(joins[0]["path"].pen())
+        view.focus_links("a")
+        self.assertEqual([item.opacity() for item in joins[0]["items"]], [1.0, 1.0])
+        self.assertEqual(joins[0]["path"].pen(), pen)
+        view.march()
+        self.assertEqual(joins[0]["path"].pen(), pen)
+        view.focus_links(None)
+        # One blocker keeps its own arrowhead.
+        data["ticket"][2] = ticket("c", dependencies=["a"])
+        self.view.close()
+        view = self.show_map()
+        self.assertEqual([r for r in view.edge_records if r.get("static")], [])
+        self.assertEqual(view.nodes["c"].blocking, "Blocked")
 
 
 if __name__ == "__main__":

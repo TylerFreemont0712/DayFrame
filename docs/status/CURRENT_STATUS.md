@@ -8,7 +8,7 @@ Python/PySide6 Qt Widgets, SQLite and a private Python sync hub. Normal 1280×80
 - Shared Kanban/Map/Details tickets, inspector, checklist, dependencies and work blocks.
 - Month/Upcoming/Sunday-first Week calendar, event presets, detailed and multi-day events, yearly birthdays, click editing and 15-minute move/resize with Undo.
 - Nested map sections, inherited rules, parent/child tickets, sequence links and collapsible Unsorted.
-- Map 1.5-second hover ghosts, confirmation, cancellation, cycle checks and Undo.
+- Map 1.5-second hover ghosts, confirmation, cancellation, cycle checks and Undo. Unreleased: sections that move, resize, snap, collapse, hide and take colors; quick section creation and grouping; multi-select; a link handle for blockers, related tickets, children and parents; ticket pickers for blockers and related tickets; "Blocked · 2 of 5 open" with shared arrowheads.
 - Rich Quick Add and reusable preset/custom label chips; colored board/map labels.
 - Durable/manual/unassigned time, overlap review, private accounts, simple passwords and remembered login until Logout.
 - Graphite, Terminal, Paper, Midnight, Nord, Catppuccin, Editor and System themes with per-theme color schemes, a Custom scheme with color wheel and advanced element colors, font and corner choices, and independent density, text size (90% default) and heading size.
@@ -56,6 +56,10 @@ Source tests cover the schema 5 migration, repository and changeset rules, the d
 ## Tickets page verification
 
 Source tests cover lifecycle times, post and attachment rules and size limits, the schema 6 migration, syncing a comment with a screenshot through the hub, the demo workspace, the navigation order, overview charts and table (search, quick views, sorting, double-click), posting a comment with a pasted screenshot, editing and deleting comments with Undo, the unsent-comment guard, the inspector's status menu and actions, image shrinking, Map link routing, hover focus and section carrying, and the Code badge press. Layouts were checked by screenshot in the Catppuccin theme at 1280×800 on Windows only.
+
+## Flexible Map verification
+
+Unreleased. Source tests cover section layout rules, layout-only saves and their refusal of anything else, moving, resizing, snapping, overlap avoidance, Tidy and Fit with Undo, in-place creation and renaming, colors, grouping and removal with Undo, the schema 8 to 9 migration, collapsed strips and their grouped links, collapse/focus/hide preferences and the hidden list, the selection band, multi-select drags with hold, early release and confirmation, the link handle (hold, early release, Escape, every link choice, disabled choices that would loop, Undo), `ticket.set_links` (cycle refusal with nothing kept, archived blockers kept, related records reused), the pickers, the shared arrowhead and blocker lists, and syncing section layout, colors, removal, blockers and related links between two devices through the hub. Layouts were checked by offscreen screenshots in the Graphite theme at 1280×800 on Windows only; the gestures have not been tried by hand with a mouse in the running app. Not packaged and not checked on Linux Mint. A full link redraw with 300 cards and about 170 links takes about 1.3 s on the Windows development machine.
 
 ## Home, stage symbols, Map links and Clear workspace verification
 

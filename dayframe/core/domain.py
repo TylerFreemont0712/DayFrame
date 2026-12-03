@@ -260,6 +260,24 @@ def ticket_links(tickets, relations, ticket_id, kind):
     return list(dict.fromkeys(related))
 
 
+def blocking_summary(blockers):
+    """Card text for a ticket's blockers: empty when none is open, "Blocked" for a single
+    blocker, "Blocked · 2 of 5 open" when there are several."""
+    waiting = sum(1 for b in blockers if b["status"] != "done")
+    if not waiting:
+        return ""
+    return "Blocked" if len(blockers) == 1 else "Blocked · %d of %d open" % (waiting, len(blockers))
+
+
+def blockers_text(blockers, key):
+    """Tooltip lines naming every blocker; finished ones are ticked."""
+    if not blockers:
+        return ""
+    waiting = sum(1 for b in blockers if b["status"] != "done")
+    lines = [("✓ " if b["status"] == "done" else "• ") + key(b) + "  " + b["title"] for b in blockers]
+    return "Blockers: %d of %d open\n" % (waiting, len(blockers)) + "\n".join(lines)
+
+
 def link_conflicts(tickets, ticket_id, kind):
     """Tickets that cannot be added as this kind of link because it would close a cycle."""
     if kind == "blocked_by":

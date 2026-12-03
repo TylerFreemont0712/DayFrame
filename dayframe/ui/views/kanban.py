@@ -255,14 +255,17 @@ class BoardDelegate(QStyledItemDelegate):
         text = D.short_time(ticket["estimate_min"] * 60000) + (
             (" · " + D.short_time(tracked)) if tracked else ""
         )
-        if self.window.blocked(ticket):
-            text = "Blocked · " + text
-        p.setPen(QColor("#e1b65d" if self.window.blocked(ticket) else C["muted"]))
+        note = self.window.blocked_note(ticket)
+        if note:
+            text = note + " · " + text
+        p.setPen(QColor("#e1b65d" if note else C["muted"]))
         extra = 20 if ticket["labels"] else 0
         if extra:
             paint_label_pills(
                 p, QRectF(rect.left() + 8, rect.top() + 82, rect.width() - 16, 16), ticket["labels"]
             )
+        # Elided short of the stage symbol in the bottom corner.
+        text = p.fontMetrics().elidedText(text, Qt.ElideRight, int(rect.width() - 36))
         p.drawText(rect.adjusted(8, 82 + extra, -6, -6), Qt.AlignTop, text)
         if ticket["due_date"]:
             p.setPen(QColor(C["muted"]))

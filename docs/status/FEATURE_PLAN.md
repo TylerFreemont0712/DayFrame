@@ -174,6 +174,10 @@ Kind registry and summaries (ages across leap years, ordinals, trip day counts a
 
 ## Phase 2: a more flexible Map
 
+### Progress (2026-12-03, local branch `foundations`, not merged or released)
+
+Built from source and covered by tests on Windows (UI tests run offscreen): free-moving and resizable sections with snapping, overlap avoidance, Tidy and Fit (schema 7 layout fields, saved through the layout-only `map.save`); double-click and toolbar section creation with in-place naming, F2 rename, nine section colors, Group into new section and Remove section… with Undo (schema 9); collapse, focus, collapse finished and hide, kept per project on this device; multi-select with a selection band, Ctrl+click and Ctrl+A, dragging a selection into a section or onto a ticket's right edge; the link handle with the hold and a confirmation that chooses blocks, is blocked by, related, child or parent, for one card or a selection; Add blockers…, Blocks… and Add related… pickers on the card menu and the ticket page; related links drawn and listed; "Blocked · 2 of 5 open" on Map and Kanban cards with one shared arrowhead and a blocker list on hover. Decisions 2, 3 and 4 below were built with the recommended answer and wait for the owner's confirmation. Map timing with 300 cards and about 170 links: about 1.3 s for a full redraw (100 cards: 0.27 s). Not yet tried by hand with a mouse in the running app.
+
 ### Sections that move freely
 
 - Sections gain a position and size. A section starts in automatic layout (today's behavior) until it is moved; then it keeps its place (`placed`), like a manually placed ticket.
@@ -413,9 +417,9 @@ Documentation with each phase: decisions D-089 onwards, SPEC sections, [DATA_MOD
 ## Decisions needed from the owner
 
 1. Translate page: its own rail entry below Code (recommended), or a tab inside the Code page?
-2. Map collapse and hide state: per device (recommended) or synced?
-3. New blocker and related links on the Map: keep the 1.5-second hold and confirmation (recommended, matches today's rule), or allow an immediate menu?
-4. Parents: keep one parent per ticket with many blockers and related links (recommended), or allow several parents?
+2. Map collapse and hide state: per device (recommended) or synced? *Built per device; waiting for confirmation.*
+3. New blocker and related links on the Map: keep the 1.5-second hold and confirmation (recommended, matches today's rule), or allow an immediate menu? *Built with the hold; the card menu pickers need no drag. Waiting for confirmation.*
+4. Parents: keep one parent per ticket with many blockers and related links (recommended), or allow several parents? *Built with one parent; waiting for confirmation.*
 5. Teams data: this device only (recommended), or synced to the hub?
 6. File size limit per attachment (proposed 50 MB), and whether large files should sync to the hub or stay on the device that added them.
 7. Receipts: which expense categories does the company's 楽楽精算 use, so the category list can match it?

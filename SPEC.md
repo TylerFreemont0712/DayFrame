@@ -208,6 +208,8 @@ A round handle on the right edge of a hovered or selected card starts a link. Dr
 
 The same links can be made without dragging: Add blockers…, Blocks… and Add related… on the card menu, and Edit links on the ticket page, open a searchable list of the project's tickets to tick or untick; tickets that would close a dependency cycle are greyed out. Related links (D-022) never block. The Map draws them as thin grey dotted lines without arrows and the ticket page lists them under Related. Cycles and links across projects are refused locally and on the hub.
 
+A ticket with several blockers says how many are still open: "Blocked · 2 of 5 open" on its Map and Kanban cards, in the inspector and on the ticket page (one blocker still reads "Blocked"). On the Map the links from its blockers meet at one arrowhead on a side of the card with room outside it, with a junction dot where they join. Hovering the card, its Kanban card or the junction lists every blocker, finished ones ticked.
+
 ## 8. Calendar, events, and routines
 
 Store date-only deadlines as dates, not arbitrary UTC midnight instants. Store actual event/work-session instants with timezone context. Support ticket work blocks independently of deadlines and allow several blocks for one ticket.
