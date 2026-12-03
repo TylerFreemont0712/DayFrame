@@ -51,6 +51,19 @@ LocForge facts that matter here:
 
 Every later phase uses these pieces, so they come first and share one schema migration.
 
+### Progress (2026-12-03, local branch `foundations`, not merged or released)
+
+Built from source and covered by tests on Windows (UI tests run offscreen):
+
+- Schema 7 storage and the hub changes for F1 and F2.
+- F1: the Files panel on the ticket page (drop in, choose, drag out, open, save a copy, show in folder, rename, role, remove with Undo, device-only option) and the file count in the inspector. Still to do: files in the event editor, the paperclip count on Kanban and Map cards, Replace with new version and the database-size warning.
+- F2: the kinds registry and `DetailsForm`. The event dialog and ticket editor start using them in phases 1 and 3, when the kinds get their fields.
+- F3: Settings > Integrations with the Notifications panel.
+- F4: `core/reminders.py`, the masthead bell, tray notifications, quiet hours, the all-day reminder time and Remind me on events, Quick Add deadlines and the ticket editor. The window module is `ui/window/notifications.py` rather than `alerts.py`. Teams and LocForge notifications arrive with their phases.
+- F5: the subprocess runner moves to phase 4, where LocForge is its first user, so it is built and tested against real calls instead of sitting unused.
+
+Not yet tried by hand: dragging a file into a real browser upload, and tray notifications on a real Windows desktop.
+
 ### F1. File store for any file type
 
 Ticket files, translation sources and outputs, and receipts all need real files rather than screenshots.
@@ -104,8 +117,9 @@ dayframe/integrations/cache.py    device-local cache database for Teams data and
 dayframe/integrations/ai.py       local model client (Ollama / LM Studio, localhost only)
 dayframe/ui/details_form.py       form generated from a kind's fields
 dayframe/ui/views/files.py        file list, drop zone, drag-out
+dayframe/ui/window/files.py       FilesMixin: add, open, copy out, rename, role, remove
 dayframe/ui/window/translate.py   TranslatePage mixin (show_translate)
-dayframe/ui/window/alerts.py      tray icon, bell, reminder checks
+dayframe/ui/window/notifications.py  tray icon, bell, reminder checks
 ```
 
 Import direction becomes `ui → integrations → core`, like `code`. The hub still never imports any of it.
