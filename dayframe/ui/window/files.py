@@ -44,6 +44,8 @@ class FilesMixin:
 
     def add_files(self, owner_kind, owner_id, paths, device_only=False, role="other"):
         """Read and store files off the GUI thread. One drop is saved together or not at all."""
+        if owner_kind == "receipt":
+            device_only = True
         paths = [Path(p) for p in paths]
         files = [p for p in paths if p.is_file()]
         skipped = len(paths) - len(files)

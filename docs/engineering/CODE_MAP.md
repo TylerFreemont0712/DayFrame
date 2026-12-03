@@ -16,6 +16,7 @@ dayframe/
 │   ├── planning.py      calendar projections shared by Today and Calendar (Sunday-first weeks)
 │   ├── kinds.py         event and ticket kinds: type-specific detail fields, value checks, summaries
 │   ├── reminders.py     which event and deadline reminders are due, quiet hours, reminder labels
+│   ├── receipts.py      receipts for 楽楽精算: amounts, copy formatting, month groups, status names
 │   ├── ticket_stats.py  Tickets overview numbers, daily/weekly series, breakdowns and quick views
 │   ├── palettes.py      themes, color schemes, custom/advanced color roles, contrast helpers
 │   ├── preferences.py   device preference defaults and validation (used by Store.settings)
@@ -70,6 +71,7 @@ Import direction is one way: `ui → sync → data → core`, `ui → code → c
 | tickets.py | `TicketsPage` | `show_tickets`, `open_ticket_details`, quick views, overview tiles/charts/table, ticket page with comments, screenshots and in-place editing |
 | schedule.py | `CalendarPage` | `show_calendar`, opening and moving calendar items |
 | tracking.py | `TimePage` | `show_time`, manual time entry dialog |
+| receipts.py | `ReceiptsPage` | `show_receipts` (rail entry only when turned on), adding receipts with the already-stored check, saving, status, remove with Undo, copy buttons and Copy all, Open 楽楽精算 |
 | settings.py | `SettingsPage` | Settings host, backup, clear workspace, conflict review, automatic and manual sync |
 | capture.py | `CaptureMixin` | `quick_add` for new and existing tickets/events |
 | code.py | `CodePage` | `show_code`, `open_code`, repository connection, status and `code_load` caches, git actions, Tickets tab and changesets, GitHub tab |
@@ -108,7 +110,8 @@ Each widget in `ui/views/` takes the window as its first argument and stores it 
 | home.py `WeekStrip`, `CountdownTiles`, `StatChip`, event symbols | today.py, shell.py (`tick`) | `data`, `home_select_day`, `quick_add`, `open_calendar_item` |
 | charts.py `ColumnChart`, `BarList`, `stat_tile` | tickets.py | none |
 | ticket_thread.py `MarkdownView`, `Thumb`, `PasteEdit`, `prepare_image` | tickets.py | `store` (reads attachment images) |
-| files.py `FileList` | tickets.py | `data`, `add_files`, `file_paths`, `open_file`, `save_file_as`, `show_file_in_folder`, `rename_file`, `set_file_role`, `remove_files` |
+| receipts.py `ReceiptList`, `ReceiptEditor` | receipts.py | `data`, `receipt_id`, `select_receipt`, `add_receipts`, `file_paths`, `open_file`, `show_file_in_folder`, `set_receipt_state`, `remove_receipts`, `copy_receipt_field`, `toast` |
+| files.py `FileList` | tickets.py, receipts.py | `data`, `add_files`, `file_paths`, `open_file`, `save_file_as`, `show_file_in_folder`, `rename_file`, `set_file_role`, `remove_files` |
 | diff_view.py `ChangeBrowser`, `DiffCanvas`, `StatBar` | code.py, code_repo.py | none; state dict owned by the page |
 | commit_graph.py `CommitGraph` | code_repo.py | none |
 | code_cards.py `TicketCards`, `ChangesetStrip` | code.py | `data`, `code_ticket`, `code_item` |
@@ -139,4 +142,4 @@ The window refuses to close or log out while `self.jobs` is non-empty, so a work
 
 ## Tests
 
-`tests/` mirrors the layers: `test_store.py`, `test_sync.py` (client and hub together), `test_palettes.py`, `test_preferences.py` (preferences, custom colors, time zones) for core/data; `test_ui.py`, `test_home.py`, `test_kanban.py`, `test_map_ui.py`, `test_calendar_map.py`, `test_dialogs.py`, `test_settings.py`, `test_capture_polish.py`, `test_code_ui.py` for the window and views; `test_code.py` for the git runner, GitHub client and code records; `test_files.py` for schema 7 records (details, reminders, related links, templates, files, device-only files, notices), their sync, local file copies and the ticket Files panel; `test_kinds.py` for the kinds registry and the details form; `test_reminders.py` for reminder rules, notification preferences, the bell and the Integrations settings; `test_branding.py` for stable runtime identifiers. `check_native_frame.py` is a manual Windows check, not part of discovery. Every test creates its own profile under `build/test-data/`.
+`tests/` mirrors the layers: `test_store.py`, `test_sync.py` (client and hub together), `test_palettes.py`, `test_preferences.py` (preferences, custom colors, time zones) for core/data; `test_ui.py`, `test_home.py`, `test_kanban.py`, `test_map_ui.py`, `test_calendar_map.py`, `test_dialogs.py`, `test_settings.py`, `test_capture_polish.py`, `test_code_ui.py` for the window and views; `test_code.py` for the git runner, GitHub client and code records; `test_files.py` for schema 7 records (details, reminders, related links, templates, files, device-only files, notices), their sync, local file copies and the ticket Files panel; `test_kinds.py` for the kinds registry and the details form; `test_reminders.py` for reminder rules, notification preferences, the bell and the Integrations settings; `test_receipts.py` for receipt rules, device-only storage, the hub refusal and the Receipts page; `test_branding.py` for stable runtime identifiers. `check_native_frame.py` is a manual Windows check, not part of discovery. Every test creates its own profile under `build/test-data/`.

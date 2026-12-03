@@ -1,4 +1,4 @@
--- DayFrame schema version 7; older databases migrate in Store._migrate.
+-- DayFrame schema version 8; older databases migrate in Store._migrate.
 BEGIN TRANSACTION;
 CREATE TABLE accounts(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,salt TEXT NOT NULL,device_id TEXT NOT NULL);
 CREATE TABLE conflicts(id TEXT PRIMARY KEY,account_id TEXT NOT NULL,operation_id TEXT NOT NULL,kind TEXT NOT NULL,entity_id TEXT NOT NULL,remote TEXT NOT NULL,fields TEXT NOT NULL);
@@ -16,6 +16,7 @@ INSERT INTO "schema_migrations" VALUES(4);
 INSERT INTO "schema_migrations" VALUES(5);
 INSERT INTO "schema_migrations" VALUES(6);
 INSERT INTO "schema_migrations" VALUES(7);
+INSERT INTO "schema_migrations" VALUES(8);
 CREATE TABLE settings(account_id TEXT PRIMARY KEY REFERENCES accounts(id),data TEXT NOT NULL CHECK(json_valid(data)));
 CREATE TABLE sync_meta(account_id TEXT PRIMARY KEY,cursor INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE ticket_dependencies(account_id TEXT NOT NULL,ticket_id TEXT NOT NULL,prerequisite_id TEXT NOT NULL,PRIMARY KEY(account_id,ticket_id,prerequisite_id),FOREIGN KEY(account_id,ticket_id) REFERENCES tickets(account_id,id),FOREIGN KEY(account_id,prerequisite_id) REFERENCES tickets(account_id,id));
@@ -43,5 +44,7 @@ CREATE TABLE notices(account_id TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT N
 CREATE INDEX relations_ticket ON ticket_relations(account_id,ticket_id);
 CREATE INDEX files_owner ON files(account_id,owner_kind,owner_id);
 CREATE INDEX notices_time ON notices(account_id,created_at);
+CREATE TABLE receipts(account_id TEXT NOT NULL,id TEXT NOT NULL,date TEXT NOT NULL,amount REAL NOT NULL,payee TEXT NOT NULL,category TEXT NOT NULL,purpose TEXT NOT NULL,invoice_number TEXT NOT NULL,payment TEXT NOT NULL,notes TEXT NOT NULL,link_kind TEXT NOT NULL,link_id TEXT NOT NULL,state TEXT NOT NULL,slip_number TEXT NOT NULL,submitted_on TEXT NOT NULL,created_at REAL NOT NULL,device_only INTEGER NOT NULL,archived INTEGER NOT NULL,PRIMARY KEY(account_id,id));
+CREATE INDEX receipts_date ON receipts(account_id,date);
 DELETE FROM "sqlite_sequence";
 COMMIT;

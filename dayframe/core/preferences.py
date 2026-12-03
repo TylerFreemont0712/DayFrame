@@ -6,6 +6,8 @@ these defaults with the saved record and validates every patch here before writi
 
 from zoneinfo import ZoneInfo
 
+from .receipts import DEFAULT_COPY_ORDER, valid_copy_order
+
 from .palettes import (
     LEGACY_THEMES,
     THEME_IDS,
@@ -51,6 +53,12 @@ DEFAULTS = {
     "quietStart": "",
     "quietEnd": "",
     "allDayReminderAt": "09:00",
+    # Receipts for 楽楽精算 (Settings > Integrations). The page is off until turned on.
+    "receiptsEnabled": False,
+    "rakurakuUrl": "",
+    "receiptCategories": [],
+    "receiptCopyOrder": list(DEFAULT_COPY_ORDER),
+    "receiptDateSeparator": "/",
 }
 # Saved alongside the defaults but without a default value.
 OPTIONAL = {
@@ -150,6 +158,23 @@ def validate(patch):
             raise ValueError("Quiet hours must be times such as 22:00.")
     if "allDayReminderAt" in patch and not _clock(patch["allDayReminderAt"]):
         raise ValueError("The reminder time for all-day items must be a time such as 09:00.")
+    if "receiptsEnabled" in patch and not isinstance(patch["receiptsEnabled"], bool):
+        raise ValueError("Invalid receipts switch.")
+    if "rakurakuUrl" in patch and not _web_address(patch["rakurakuUrl"]):
+        raise ValueError("The 楽楽精算 address must start with https://.")
+    if "receiptCategories" in patch:
+        categories = patch["receiptCategories"]
+        if (
+            not isinstance(categories, list)
+            or len(categories) > 100
+            or len(set(categories)) != len(categories)
+            or not all(isinstance(c, str) and c.strip() == c and 0 < len(c) <= 100 for c in categories)
+        ):
+            raise ValueError("Categories must be different names of up to 100 characters.")
+    if "receiptCopyOrder" in patch and not valid_copy_order(patch["receiptCopyOrder"]):
+        raise ValueError("Choose at least one field to copy.")
+    if "receiptDateSeparator" in patch and patch["receiptDateSeparator"] not in ("/", "-"):
+        raise ValueError("Invalid date format.")
     if "remindersCheckedAt" in patch and (
         type(patch["remindersCheckedAt"]) is not int or patch["remindersCheckedAt"] < 0
     ):
@@ -171,6 +196,15 @@ def validate(patch):
         isinstance(patch["githubUser"], str) and len(patch["githubUser"]) <= 100
     ):
         raise ValueError("Invalid GitHub user.")
+
+
+def _web_address(value):
+    """Empty, or an https address with no spaces."""
+    if not isinstance(value, str) or len(value) > 500:
+        return False
+    return not value or (
+        value.startswith("https://") and len(value) > 8 and value.isprintable() and " " not in value
+    )
 
 
 def _clock(value):

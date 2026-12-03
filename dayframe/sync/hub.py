@@ -215,9 +215,10 @@ CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id
                         if op["kind"] in ("repo", "changeset", "post", "attachment"):
                             D.check_code_relations(op["kind"], data, find)
                         if op["kind"] in D.LINKED_KINDS:
-                            # Device-only files are never queued by a client; refuse one that arrives.
+                            # Device-only files and receipts are never queued by a client; refuse one
+                            # that arrives anyway.
                             if data.get("device_only"):
-                                raise ValueError("Device-only files are not synchronized.")
+                                raise ValueError("Device-only records are not synchronized.")
                             D.check_links(op["kind"], op["entity_id"], data, find)
                         if op["kind"] in ("placement", "entry", "timer", "block"):
                             target = self.db.execute(

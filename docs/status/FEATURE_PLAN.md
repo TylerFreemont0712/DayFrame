@@ -356,6 +356,10 @@ Graph client against a local fake API (as the GitHub tests do), with MSAL replac
 
 ## Phase 6: receipts for 楽楽精算
 
+### Progress (2026-12-03, local branch `foundations`, not merged or released)
+
+Built and tested from source on Windows: schema 8 with device-only `receipt` records, the Receipts page (off until turned on), one receipt per dropped or chosen file with the already-stored check, the details listed below with month groups, totals and a status filter, copy buttons, Copy all in the owner's order, drag-out of the original files, Open 楽楽精算, and the Receipts panel in Settings > Integrations (address, categories, Copy all order, date format). Not yet: suggestions from the PDF text layer (optional), and a hand test of dragging into the real 楽楽精算 upload area. The category list waits for the company's categories (owner decision 7 at the end of this plan); until then the owner types their own.
+
 ### What 楽楽精算 offers
 
 - No API a customer can use to create expense claims or upload receipts. Its API option covers journal and master data for accounting systems.

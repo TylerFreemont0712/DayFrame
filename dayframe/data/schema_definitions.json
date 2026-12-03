@@ -423,5 +423,44 @@
       "data"
     ],
     "snapshot": false
+  },
+  "receipt": {
+    "table": "receipts",
+    "fields": [
+      "date",
+      "amount",
+      "payee",
+      "category",
+      "purpose",
+      "invoice_number",
+      "payment",
+      "notes",
+      "link_kind",
+      "link_id",
+      "state",
+      "slip_number",
+      "submitted_on",
+      "created_at",
+      "device_only",
+      "archived"
+    ],
+    "defaults": {
+      "date": "",
+      "amount": 0,
+      "payee": "",
+      "category": "",
+      "purpose": "",
+      "invoice_number": "",
+      "payment": "",
+      "notes": "",
+      "link_kind": "",
+      "link_id": "",
+      "state": "to_submit",
+      "slip_number": "",
+      "submitted_on": "",
+      "created_at": 0,
+      "device_only": 1,
+      "archived": 0
+    }
   }
 }

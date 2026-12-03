@@ -91,7 +91,17 @@ SCHEMA7_TABLES = (
     "CREATE INDEX IF NOT EXISTS files_owner ON files(account_id,owner_kind,owner_id)",
     "CREATE INDEX IF NOT EXISTS notices_time ON notices(account_id,created_at)",
 )
-SCHEMA_VERSION = 7
+# Schema 8: receipts for 楽楽精算 (D-091). Receipts are device-only, so the hub needs no update.
+SCHEMA8_TABLES = (
+    "CREATE TABLE IF NOT EXISTS receipts(account_id TEXT NOT NULL,id TEXT NOT NULL,date TEXT NOT NULL,"
+    "amount REAL NOT NULL,payee TEXT NOT NULL,category TEXT NOT NULL,purpose TEXT NOT NULL,"
+    "invoice_number TEXT NOT NULL,payment TEXT NOT NULL,notes TEXT NOT NULL,link_kind TEXT NOT NULL,"
+    "link_id TEXT NOT NULL,state TEXT NOT NULL,slip_number TEXT NOT NULL,submitted_on TEXT NOT NULL,"
+    "created_at REAL NOT NULL,device_only INTEGER NOT NULL,archived INTEGER NOT NULL,"
+    "PRIMARY KEY(account_id,id))",
+    "CREATE INDEX IF NOT EXISTS receipts_date ON receipts(account_id,date)",
+)
+SCHEMA_VERSION = 8
 WINDOWS_RESERVED = {
     "CON",
     "PRN",
@@ -114,6 +124,7 @@ WORKSPACE_TABLES = (
     "notices",
     "file_parts",
     "files",
+    "receipts",
     "ticket_relations",
     "ticket_templates",
     "attachments",
@@ -230,6 +241,11 @@ class Store:
                 for statement in SCHEMA7_TABLES:
                     self.db.execute(statement)
                 self.db.execute("INSERT INTO schema_migrations VALUES(7)")
+        if version < 8:
+            with self.atomic():
+                for statement in SCHEMA8_TABLES:
+                    self.db.execute(statement)
+                self.db.execute("INSERT INTO schema_migrations VALUES(8)")
 
     def remember_session(self):
         """Remember trusted local access without storing a password or syncing it.
@@ -497,6 +513,8 @@ class Store:
                 raise ValueError("A stored file's content and owner cannot change.")
             if not queue and next_record["device_only"]:
                 raise ValueError("Device-only files never arrive through sync.")
+        if kind == "receipt" and not queue:
+            raise ValueError("Receipts never arrive through sync.")
         columns = [k for k in definition["fields"] if k not in definition.get("virtual", [])]
         values = [
             json.dumps(next_record[k], ensure_ascii=False)
@@ -820,6 +838,7 @@ class Store:
                 "attachment.save": "attachment",
                 "template.save": "template",
                 "file.save": "file",
+                "receipt.save": "receipt",
             }
             if method in direct:
                 return self._save(direct[method], p)
@@ -830,6 +849,25 @@ class Store:
                 return [self._add_file(item) for item in p["files"]]
             if method == "file.save_many":
                 return [self._save("file", item) for item in p["files"]]
+            if method == "receipt.add_many":
+                # Each file becomes one receipt; all of them are saved together or not at all.
+                now = int(time.time() * 1000)
+                created = []
+                for item in p["files"]:
+                    receipt = self._save("receipt", {"created_at": now, "device_only": 1})
+                    self._add_file(
+                        {
+                            **item,
+                            "owner_kind": "receipt",
+                            "owner_id": receipt["id"],
+                            "role": "receipt",
+                            "device_only": True,
+                        }
+                    )
+                    created.append(receipt)
+                return created
+            if method == "receipt.save_many":
+                return [self._save("receipt", item) for item in p["receipts"]]
             if method == "relation.save":
                 # A related link has no direction; one id per pair lets two devices converge.
                 if "ticket_id" in p or "other_id" in p:

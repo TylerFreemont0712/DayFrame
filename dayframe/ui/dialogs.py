@@ -598,6 +598,8 @@ class ClearWorkspaceDialog(FormDialog):
         ("repo", "repository connection", "repository connections"),
         ("changeset", "changeset", "changesets"),
         ("note", "note", "notes"),
+        ("file", "file", "files"),
+        ("receipt", "receipt", "receipts"),
     )
 
     @classmethod

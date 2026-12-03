@@ -31,7 +31,10 @@ BASE64 = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
 # which keeps one part, like one screenshot, inside a single sync operation.
 FILE_PART_BYTES = 222_000
 MAX_FILE_BYTES = 50 * 1024 * 1024
-FILE_OWNERS = ("ticket", "event")
+FILE_OWNERS = ("ticket", "event", "receipt")
+# Receipts (D-091) stay on the device that holds them: the record and its files are device-only.
+RECEIPT_STATES = ("to_submit", "submitted", "reimbursed")
+RECEIPT_LINKS = ("", "ticket", "event", "project")
 FILE_ROLES = ("source", "reference", "glossary", "output", "delivered", "receipt", "other")
 # Device-only parts use their own id space, so content shared with a synced file can never
 # make a device-only file reach the hub, or the other way round.
@@ -78,6 +81,7 @@ NUMBER_FIELDS = (
     "width",
     "height",
     "parts",
+    "amount",
     "idx",
 )
 
@@ -257,12 +261,12 @@ def validate(kind, data):
             if not isinstance(value, str) or diff_size(value) > MAX_DIFF_BYTES:
                 raise ValueError("This diff is too large to store and sync (limit about 200 KB).")
         else:
-            text(value, 100000 if key in ("body", "description") else 500)
+            text(value, 100000 if key in ("body", "description") else 10000 if key == "notes" else 500)
     if "status" in data and data["status"] not in STATUSES:
         raise ValueError("Invalid status.")
     if "priority" in data and data["priority"] not in PRIORITIES:
         raise ValueError("Invalid priority.")
-    for key in ("date", "end_date", "due_date"):
+    for key in ("date", "end_date", "due_date", "submitted_on"):
         if key in data:
             calendar_date(data[key])
     if data.get("rule_field") and data["rule_field"] not in ("label", "component", "milestone"):
@@ -328,6 +332,15 @@ def validate(kind, data):
             raise ValueError("This file is larger than the 50 MB limit.")
         if "owner_id" in data:
             text(data["owner_id"], 120, True)
+    if kind == "receipt":
+        if "device_only" in data and data["device_only"] != 1:
+            raise ValueError("Receipts are kept on this device only.")
+        if "state" in data and data["state"] not in RECEIPT_STATES:
+            raise ValueError("Invalid receipt status.")
+        if "link_kind" in data and data["link_kind"] not in RECEIPT_LINKS:
+            raise ValueError("Link a receipt to a ticket, an event or a project.")
+        if data.get("invoice_number") and not invoice_number(data["invoice_number"]):
+            raise ValueError("An invoice registration number is T followed by 13 digits.")
     if kind in ("file", "file_part") and "sha256" in data and not sha256_hex(data["sha256"]):
         raise ValueError("Invalid file hash.")
     if kind == "relation":
@@ -347,6 +360,17 @@ def validate(kind, data):
         if title_key in data:
             text(data[title_key], 500, True)
     return data
+
+
+def invoice_number(value):
+    """The shape of a qualified invoice registration number (T and 13 digits); no check digit."""
+    return (
+        isinstance(value, str)
+        and len(value) == 14
+        and value[0] == "T"
+        and value[1:].isascii()
+        and value[1:].isdigit()
+    )
 
 
 def type_name(value):
@@ -481,7 +505,7 @@ def check_code_relations(kind, data, find):
             raise ValueError("Choose a ticket from the repository's project.")
 
 
-LINKED_KINDS = ("relation", "template", "file", "file_part")
+LINKED_KINDS = ("relation", "template", "file", "file_part", "receipt")
 
 
 def check_links(kind, record_id, data, find):
@@ -495,9 +519,15 @@ def check_links(kind, record_id, data, find):
     if kind == "file":
         if not find(data["owner_kind"], data["owner_id"]):
             raise ValueError("The ticket or event for this file was not found.")
+        if data["owner_kind"] == "receipt" and not data["device_only"]:
+            raise ValueError("Receipt files are kept on this device only.")
         if data["post_id"]:
             post = find("post", data["post_id"])
             if data["owner_kind"] != "ticket" or not post or post["ticket_id"] != data["owner_id"]:
                 raise ValueError("Attach the file to a comment on the same ticket.")
+    if kind == "receipt" and bool(data["link_kind"]) != bool(data["link_id"]):
+        raise ValueError("Choose what the receipt is linked to.")
+    if kind == "receipt" and data["link_id"] and not find(data["link_kind"], data["link_id"]):
+        raise ValueError("The linked ticket, event or project was not found.")
     if kind == "file_part" and record_id != part_id(data["sha256"], int(data["idx"]), data["device_only"]):
         raise ValueError("Invalid file part.")

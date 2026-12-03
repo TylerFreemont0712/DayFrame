@@ -1,6 +1,6 @@
 # Persistent Data Model
 
-Status: complete-product logical model. The current normalized foundation schema is implemented in dayframe/data/schema.sql and dayframe/data/store.py, migration version 7. Entity families listed here include future features; [CURRENT_STATUS.md](../status/CURRENT_STATUS.md) identifies what is delivered. The hub stores validated canonical entity revisions separately from client projections.
+Status: complete-product logical model. The current normalized foundation schema is implemented in dayframe/data/schema.sql and dayframe/data/store.py, migration version 8. Entity families listed here include future features; [CURRENT_STATUS.md](../status/CURRENT_STATUS.md) identifies what is delivered. The hub stores validated canonical entity revisions separately from client projections.
 
 ## Global conventions
 
@@ -126,3 +126,9 @@ Removing a file archives its record (Undo restores it); its parts stay, like oth
 `notices` is this device's notification history (reminders and system messages). It is not a sync kind, has no outbox rows, and keeps 30 days.
 
 The hub pages `/pull` responses at about 2.5 MB, so a page of file parts and screenshots stays under the client's 4 MB response limit; a page always carries at least one change.
+
+## Receipts in schema 8
+
+`receipts` (kind `receipt`) hold receipts for 楽楽精算 (D-091): date, amount, payee, category, purpose, invoice registration number (`T` and 13 digits, shape only), payment method, notes, an optional link to a ticket, event or project (`link_kind`, `link_id`), status (`to_submit`, `submitted`, `reimbursed`), the 楽楽精算 slip number, the submitted date, `created_at`, `device_only` and an archive flag. A receipt's files are `file` records with owner kind `receipt`, role `receipt` and `device_only = 1`.
+
+Receipts are always device-only: `device_only` must be 1, they are written without outbox rows, a receipt arriving through sync is refused, and the hub refuses one pushed by hand. Files owned by a receipt must be device-only too. Removing a receipt archives it (Undo restores it); Clear workspace deletes receipts with the rest of the workspace. Version 7 profiles migrate by adding the table. Because nothing is synced, the hub needs no update for schema 8.

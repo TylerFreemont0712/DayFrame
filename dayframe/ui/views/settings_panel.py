@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QCheckBox,
     QSystemTrayIcon,
+    QPlainTextEdit,
+    QAbstractItemView,
     QTimeEdit,
     QLabel,
     QComboBox,
@@ -22,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 from ...code.github import API_URL, TOKEN_PAGE, GitHub, check_api_url
 from ...core import preferences as PREFS
+from ...core import receipts as RC
 from ...core import timezones as TZ
 from ...core.palettes import (
     ADVANCED_ROLES,
@@ -84,6 +87,8 @@ def read_field(widget):
         return widget.zone()
     if isinstance(widget, QCheckBox):
         return widget.isChecked()
+    if isinstance(widget, QPlainTextEdit):
+        return widget.toPlainText()
     if isinstance(widget, QTimeEdit):
         return widget.time().toString("HH:mm")
     if isinstance(widget, QComboBox):
@@ -100,6 +105,8 @@ def write_field(widget, value):
         widget.set_zone(value)
     elif isinstance(widget, QCheckBox):
         widget.setChecked(bool(value))
+    elif isinstance(widget, QPlainTextEdit):
+        widget.setPlainText(value)
     elif isinstance(widget, QTimeEdit):
         widget.setTime(QTime.fromString(value, "HH:mm"))
     elif isinstance(widget, QComboBox):
@@ -802,6 +809,67 @@ class SettingsPanel(QWidget):
                 button("Send a test notification", self.window.send_test_notification, "bell"),
                 None,
             )
+        )
+
+        self.build_receipts(body)
+
+    def build_receipts(self, body):
+        settings = self.window.data["settings"]
+        layout, form = self.form(body, "Receipts for 楽楽精算")
+        enabled = self.field(form, "", "receiptsEnabled", QCheckBox("Show the Receipts page"))
+        enabled.setChecked(settings["receiptsEnabled"])
+        address = self.field(form, "楽楽精算 address", "rakurakuUrl", QLineEdit(settings["rakurakuUrl"]))
+        address.setPlaceholderText("https://… (your company's 楽楽精算 sign-in page)")
+        categories = self.field(
+            form, "Categories", "receiptCategories", QPlainTextEdit("\n".join(settings["receiptCategories"]))
+        )
+        categories.setPlaceholderText("One per line, matching your company's 楽楽精算 categories")
+        categories.setFixedHeight(76)
+        self.field(
+            form,
+            "Dates copy as",
+            "receiptDateSeparator",
+            combo(RC.DATE_SEPARATORS, settings["receiptDateSeparator"]),
+        )
+        order = QListWidget()
+        order.setAccessibleName("Copy all fields")
+        order.setDragDropMode(QAbstractItemView.InternalMove)
+        chosen = settings["receiptCopyOrder"]
+        for key in chosen + [k for k, _ in RC.COPY_FIELDS if k not in chosen]:
+            item = QListWidgetItem(RC.COPY_NAMES[key])
+            item.setData(Qt.UserRole, key)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if key in chosen else Qt.Unchecked)
+            order.addItem(item)
+        order.setFixedHeight(min(9, order.count()) * (order.sizeHintForRow(0) + 2) + 6)
+        self.receipt_copy_order = order
+        form.addRow("Copy all", order)
+        for text in (
+            "Copy all puts the ticked fields on the clipboard in this order, separated by tabs. Drag to reorder.",
+            "Receipts and their files stay on this device: they are never synced, and only you remove them. "
+            "DayFrame never signs in to, fills in or reads 楽楽精算. It opens the address above in your "
+            "browser, copies text and offers files for drag and drop; you submit by hand.",
+        ):
+            layout.addWidget(label(text, "muted"))
+        body.addWidget(row(button("Apply receipt settings", self.apply_receipts, "check", True), None))
+
+    def apply_receipts(self):
+        order = self.receipt_copy_order
+        keys = [
+            order.item(i).data(Qt.UserRole)
+            for i in range(order.count())
+            if order.item(i).checkState() == Qt.Checked
+        ]
+        lines = self.fields["receiptCategories"].toPlainText().splitlines()
+        categories = list(dict.fromkeys(line.strip() for line in lines if line.strip()))
+        self.save_preferences(
+            {
+                "receiptsEnabled": self.fields["receiptsEnabled"].isChecked(),
+                "rakurakuUrl": self.fields["rakurakuUrl"].text().strip(),
+                "receiptCategories": categories,
+                "receiptDateSeparator": self.fields["receiptDateSeparator"].currentData(),
+                "receiptCopyOrder": keys,
+            }
         )
 
     def apply_notifications(self):

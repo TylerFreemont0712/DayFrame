@@ -60,7 +60,7 @@ Preserve original timestamps and device IDs. Never rely on local wall-clock orde
 
 Sync attachment metadata with domain records and transfer bytes through a bounded content-hash protocol. Partial transfers remain incomplete and retryable, not fake-success attachments.
 
-Default to synchronizing project/ticket/event/note data and selected account preferences. Keep window bounds, machine paths, checkout locations, credentials, and display-dependent sizes device-local. Appearance preference scope is configurable.
+Default to synchronizing project/ticket/event/note data and selected account preferences. Keep window bounds, machine paths, checkout locations, credentials, and display-dependent sizes device-local. Receipts, their files, files marked device-only and the notification history never leave the device; the hub refuses device-only records. Appearance preference scope is configurable.
 
 ## Failure and recovery cases
 

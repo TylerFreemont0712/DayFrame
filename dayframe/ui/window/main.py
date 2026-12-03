@@ -22,6 +22,7 @@ from .projects import ProjectsPage
 from .inspector import InspectorMixin
 from .schedule import CalendarPage
 from .tracking import TimePage
+from .receipts import ReceiptsPage
 from .settings import SettingsPage
 from .capture import CaptureMixin
 from .code import CodePage
@@ -41,6 +42,7 @@ class DayFrame(
     InspectorMixin,
     CalendarPage,
     TimePage,
+    ReceiptsPage,
     SettingsPage,
     CodePage,
     CodeRepoViews,

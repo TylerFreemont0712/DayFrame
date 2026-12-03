@@ -50,7 +50,7 @@ Desktop is the initial priority. Windows and Linux must be first-class targets. 
 
 ### NAV-01: primary navigation
 
-A compact icon rail contains Home, Projects, Tickets, Code, Calendar, Time, and Settings, in that order. Icons have labels for assistive technology, hover/focus tooltips, and a clear active state.
+A compact icon rail contains Home, Projects, Tickets, Code, Calendar, Time, and Settings, in that order. Receipts appears below Time when it is turned on in Settings > Integrations. Icons have labels for assistive technology, hover/focus tooltips, and a clear active state.
 
 ### NAV-02: contextual navigation
 
@@ -70,7 +70,7 @@ Remember selected view, project, panel sizes, density, and filters at appropriat
 
 ### NAV-06: settings sections
 
-Settings uses a keyboard-accessible category menu with View, Theme, Local data, Sync, Integrations and Account. Show one scrollable section at a time, with bounded form widths. View contains density, text size and time zone; Theme contains the visual profile. Apply those sections independently and preserve entries when switching categories or applying appearance changes. Keep backup/examples, LAN connection credentials, automatic/manual sync, conflict review, the GitHub access token, notification preferences and account actions available in their corresponding sections. Integrations shows only controls that work: Notifications now, and each connection to another program when it is delivered. Remember the selected category while the app is open.
+Settings uses a keyboard-accessible category menu with View, Theme, Local data, Sync, Integrations and Account. Show one scrollable section at a time, with bounded form widths. View contains density, text size and time zone; Theme contains the visual profile. Apply those sections independently and preserve entries when switching categories or applying appearance changes. Keep backup/examples, LAN connection credentials, automatic/manual sync, conflict review, the GitHub access token, notification preferences and account actions available in their corresponding sections. Integrations shows only controls that work: Notifications, Receipts (on/off, the 楽楽精算 address, categories, the Copy all fields and order, and the date format), and each connection to another program when it is delivered. Remember the selected category while the app is open.
 
 ## 5. Today / Home
 
@@ -275,6 +275,16 @@ Settings > Sync holds a GitHub access token (tested against the API before savin
 Kanban and Map cards of projects with a repository show a code badge with the ticket's changeset count; clicking it, or Open in Code in the card's context menu, opens the ticket on the Code page. The inspector has a Code button. Calendar and agenda work blocks open their schedule dialog with Open ticket and Open in Code.
 
 Subversion shelves and in-app editing remain outside the current Code area.
+
+## 14a. Receipts for 楽楽精算
+
+### RCPT-01: device-only receipt storage
+
+The Receipts page keeps receipts and the details the owner types: date, amount, payee, category (the owner's own list), purpose, invoice registration number, payment method, notes, an optional link to a ticket, event or project, status (To submit, Submitted, Reimbursed), the 楽楽精算 slip number and the submitted date. Dropping or choosing files makes one receipt per file; a file already stored as a receipt is offered as "already stored". The list groups receipts by month with totals and filters by status. Receipts and their files never leave the device (D-090) and are removed only by the owner, with Undo.
+
+### RCPT-02: getting a receipt into 楽楽精算 by hand
+
+Every detail has a copy button, and Copy all puts the chosen fields on the clipboard as tab-separated text in the owner's order, with dates as yyyy/mm/dd or yyyy-mm-dd. Receipts (one or several) and their files drag out of DayFrame as the original files, for 楽楽精算's upload area in the browser; files can also be opened or shown in their folder. Open 楽楽精算 opens the company address set in Settings in the default browser. DayFrame never signs in to, fills in, scripts or reads 楽楽精算 and never asks for its password.
 
 ## 15. Data reliability, accessibility, and quality
 

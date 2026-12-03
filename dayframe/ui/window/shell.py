@@ -28,14 +28,19 @@ class ShellMixin:
         mark.setAlignment(Qt.AlignCenter)
         rl.addWidget(mark)
         self.nav = {}
-        for page, glyph in (
+        pages = [
             ("Today", "home"),
             ("Projects", "layer-group"),
             ("Tickets", "ticket-alt"),
             ("Code", "code"),
             ("Calendar", "calendar-alt"),
             ("Time", "clock"),
-        ):
+        ]
+        if self.data["settings"]["receiptsEnabled"]:
+            pages.append(("Receipts", "receipt"))
+        elif self.page == "Receipts":
+            self.page = "Today"
+        for page, glyph in pages:
             b = button("", lambda checked=False, p=page: self.navigate(p), glyph)
             b.setCheckable(True)
             b.setFixedSize(34, 34)
