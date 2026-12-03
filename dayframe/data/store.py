@@ -935,6 +935,19 @@ class Store:
                         },
                     )
                 return child
+            if method == "map.save":
+                # Layout only: section position and size, card coordinates. Classification and
+                # links go through their own commands.
+                for record in p["records"]:
+                    if record["kind"] not in ("section", "placement"):
+                        raise ValueError("Unsupported map change.")
+                    allowed = {"id", "x", "y", "width", "height", "placed"}
+                    if set(record["data"]) - allowed:
+                        raise ValueError("Unsupported map change.")
+                    if not self.read(record["kind"], record["data"]["id"]):
+                        raise ValueError("That map item no longer exists.")
+                    self._save(record["kind"], record["data"])
+                return True
             if method == "map.restore":
                 for record in p["records"]:
                     self._save(record["kind"], record["data"])

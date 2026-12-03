@@ -41,11 +41,13 @@ Hold in one target zone for 1.5 seconds. A ghost shows progress and the proposed
 
 Position changes within the same section save manual coordinates without a classification hold and support Undo.
 
+Section layout is the same kind of change. Dropping a section header on empty canvas, or inside its own parent, moves the section at once; it snaps to an 8 px grid (Alt turns snapping off) and moves to the nearest free space rather than cover a neighbour. A nested section dropped outside its parent goes back, with a hint to use Move to root. The corner handle resizes a section, never smaller than its contents. Section menu: Tidy section and Fit to contents; the Map's Layout menu: Tidy layout for the whole map. Tidy keeps every card in its section and gives manually placed cards the automatic coordinates. Each is one Undo step. Stored section coordinates are relative to the parent section, like card coordinates.
+
 Parentage is separate from dependencies and does not change status/blocking. The child inherits parent tags and fills empty component/milestone values; confirmation explains this. An unsorted child may be placed beside its parent so the connection is visible.
 
 Solid accent lines show parent → child; dashed amber lines show prerequisites; dotted purple lines show section sequence. A link starts at a dot on its source and ends in an arrowhead on its target, meeting both at a right angle; links that share a side of a card are spread along it. Routes are smooth curves where the way is clear and rounded steps along the channels between columns and rows where a card is in the way. Borders show containment. Parent and sequence cycles/cross-project links are rejected locally and on the Python hub.
 
-Ticket context actions: Open, Start timer, Schedule, Create child, Complete, Remove parent. Section context actions: Edit, Add subsection, Move to root, Clear sequence. The inspector exposes parent and child navigation.
+Ticket context actions: Open, Start timer, Schedule, Create child, Complete, Remove parent. Section context actions: Edit, Add subsection, Tidy section, Fit to contents, Move to root, Clear sequence. The inspector exposes parent and child navigation.
 
 ## Unsorted and compatibility
 

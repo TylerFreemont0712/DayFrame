@@ -26,18 +26,14 @@ from PySide6.QtWidgets import (
 )
 from ..theme import CURRENT as C
 from ...core import domain as D
+from ...core import map_layout as ML
+from ...core.map_layout import CARD_WIDTH, CARD_HEIGHT, CONTENT_X, CONTENT_Y, GROUP_WIDTH
 from ..labels import paint_label_pills
 from ..status import paint_status
 from ..dragdrop import TICKET_MIME
 from .kanban import BADGE_HEIGHT, PressAnimation, code_badge_rect, paint_code_badge
 
-CARD_WIDTH = 180
-CARD_HEIGHT = 74
-GROUP_WIDTH = 205
-GROUP_GAP = 15
-CONTENT_X = 12
-CONTENT_Y = 54
-CARD_GAP = 10
+__all__ = ["CARD_WIDTH", "CARD_HEIGHT", "CONTENT_X", "CONTENT_Y", "GROUP_WIDTH", "ProjectMap", "UnsortedList"]
 # Link geometry. A link ends LINE_INSET short of the card, hidden inside its arrowhead.
 ARROW_LENGTH = 9.0
 ARROW_HALF = 4.0
@@ -71,7 +67,7 @@ class SectionHeader(QGraphicsObject):
         if section["id"]:
             self.setCursor(Qt.PointingHandCursor)
             self.setToolTip(
-                "Drag header: center nests; left/right creates before/after links. Hold 1.5 seconds, release to confirm. Double-click to edit."
+                "Drag the header to move the section. Over another section, its center nests and its left or right edge makes a before/after link: hold 1.5 seconds, then release to confirm. Double-click to edit."
             )
         self.setZValue(8)
         self.setFlag(QGraphicsItem.ItemIsMovable, bool(section["id"]))
@@ -118,15 +114,21 @@ class SectionHeader(QGraphicsObject):
 
     def mouseReleaseEvent(self, event):
         super().mouseReleaseEvent(event)
+        delta = self.pos() - self.origin
         self.setPos(self.origin)
         self.view.end_carry()
-        if self.view.hover_source:
-            self.view.finish_hover("section", self.section["id"], event.scenePos())
+        self.view.drop_section(self.section, event.scenePos(), delta, event.modifiers())
 
     def contextMenuEvent(self, event):
         menu = QMenu()
-        menu.addAction("Edit section", lambda: self.view.window.edit_section(self.section))
-        menu.addAction("Add subsection", lambda: self.view.window.new_section(self.section["id"]))
+        view = self.view
+        section = self.section
+        menu.addAction("Edit section", lambda: view.window.edit_section(section))
+        menu.addAction("Add subsection", lambda: view.window.new_section(section["id"]))
+        if section["id"] in view.boxes and not view.boxes[section["id"]]["collapsed"]:
+            menu.addAction("Tidy section", lambda: view.tidy(section["id"]))
+            if section.get("width") or section.get("height"):
+                menu.addAction("Fit to contents", lambda: view.fit_section(section))
         if self.section.get("parent_id"):
             menu.addAction(
                 "Move to root",
@@ -151,6 +153,50 @@ class SectionHeader(QGraphicsObject):
             event.accept()
         else:
             super().mouseDoubleClickEvent(event)
+
+
+GRIP_SIZE = 14
+
+
+class SectionGrip(QGraphicsObject):
+    """Corner handle that resizes a section. A section never gets smaller than its contents."""
+
+    def __init__(self, view, section):
+        super().__init__()
+        self.view = view
+        self.section = section
+        self.start = None
+        self.setCursor(Qt.SizeFDiagCursor)
+        self.setToolTip("Drag to resize · Alt turns off grid snapping")
+        self.setZValue(9)
+
+    def boundingRect(self):
+        return QRectF(0, 0, GRIP_SIZE, GRIP_SIZE)
+
+    def paint(self, p, option, widget=None):
+        pen = QPen(QColor(C["muted"]), 1.2)
+        pen.setCosmetic(True)
+        p.setPen(pen)
+        for offset in (5, 9):
+            p.drawLine(QPointF(GRIP_SIZE - 3, offset), QPointF(offset, GRIP_SIZE - 3))
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.LeftButton:
+            super().mousePressEvent(event)
+            return
+        self.start = event.scenePos()
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self.start is not None:
+            self.view.preview_size(self.section["id"], event.scenePos() - self.start)
+
+    def mouseReleaseEvent(self, event):
+        if self.start is None:
+            return
+        delta = event.scenePos() - self.start
+        self.start = None
+        self.view.resize_section(self.section, delta, not event.modifiers() & Qt.AltModifier)
 
 
 class TicketNode(QGraphicsObject):
@@ -387,117 +433,44 @@ class ProjectMap(QGraphicsView):
         self.tickets = [
             t for t in window.data["ticket"] if t["project_id"] == project_id and not t["archived"]
         ]
-        self.sections = sorted(
-            [s for s in window.data["section"] if s["project_id"] == project_id],
-            key=lambda s: (s["sort_order"], s["name"], s["id"]),
-        )
+        self.sections = ML.live_sections(window.data["section"], project_id)
         self.placements = {p["ticket_id"]: p for p in window.data["placement"]}
         self.section_ids = {s["id"] for s in self.sections}
-
-        def section_for(t):
-            value = self.placements.get(t["id"], {}).get("section_id", "")
-            return value if value in self.section_ids else ""
-
-        self.unsorted = [t for t in self.tickets if not section_for(t)]
-        groups = {
-            sec["id"]: [t for t in self.tickets if section_for(t) == sec["id"]] for sec in self.sections
-        }
-        children = {
-            sec["id"]: [c for c in self.sections if c.get("parent_id") == sec["id"]] for sec in self.sections
-        }
-        sizes = {}
-        coords = {}
-
-        def measure(section, seen):
-            sid = section["id"]
-            if sid in seen:
-                return GROUP_WIDTH, 154
-            occupied = []
-            coordinates = {}
-            for t in groups[sid]:
-                placement = self.placements.get(t["id"])
-                if placement and placement["manual"]:
-                    coordinates[t["id"]] = (placement["x"], placement["y"])
-                    occupied.append(
-                        QRectF(placement["x"], placement["y"], CARD_WIDTH, CARD_HEIGHT).adjusted(-4, -4, 4, 4)
-                    )
-            auto_y = 0
-            by_id = {t["id"]: t for t in groups[sid]}
-
-            def depth(t, seen=None):
-                seen = seen or set()
-                parent = by_id.get(t.get("parent_id"))
-                return 0 if not parent or parent["id"] in seen else 1 + depth(parent, seen | {t["id"]})
-
-            for t in sorted(groups[sid], key=depth):
-                if t["id"] in coordinates:
-                    continue
-                anchor = coordinates.get(t.get("parent_id"))
-                auto_x = anchor[0] + CARD_WIDTH + 30 if anchor else 0
-                if anchor:
-                    auto_y = anchor[1]
-                candidate = QRectF(auto_x, auto_y, CARD_WIDTH, CARD_HEIGHT)
-                while any(candidate.intersects(rect) for rect in occupied):
-                    auto_y += CARD_HEIGHT + CARD_GAP
-                    candidate.moveTop(auto_y)
-                coordinates[t["id"]] = (auto_x, auto_y)
-                occupied.append(candidate)
-                auto_y += CARD_HEIGHT + CARD_GAP
-            own_width = max(
-                [GROUP_WIDTH] + [CONTENT_X + x + CARD_WIDTH + 12 for x, y in coordinates.values()]
-            )
-            own_height = max(
-                [CONTENT_Y + 12] + [CONTENT_Y + y + CARD_HEIGHT + 12 for x, y in coordinates.values()]
-            )
-            child_sizes = [measure(c, seen | {sid}) for c in children[sid]]
-            width = max(
-                own_width,
-                sum(w for w, h in child_sizes) + max(0, len(child_sizes) - 1) * GROUP_GAP + 24
-                if child_sizes
-                else 0,
-            )
-            height = max(154, own_height + (max(h for w, h in child_sizes) + 12 if child_sizes else 0))
-            coords[sid] = coordinates
-            sizes[sid] = (width, height, own_height)
-            return width, height
-
-        roots = [s for s in self.sections if not s.get("parent_id") or s["parent_id"] not in self.section_ids]
-        for section in roots:
-            measure(section, set())
-
-        def place(section, x, y, depth=0):
-            sid = section["id"]
-            if sid not in sizes:
-                return
-            width, height, own_height = sizes[sid]
-            rect = QRectF(x, y, width, height)
+        self.grips = {}
+        self.plan = ML.layout(self.sections, self.tickets, self.placements)
+        self.boxes = self.plan["boxes"]
+        self.unsorted = self.plan["unsorted"]
+        by_id = {s["id"]: s for s in self.sections}
+        counts = {}
+        for sid in self.plan["section_of"].values():
+            counts[sid] = counts.get(sid, 0) + 1
+        for sid, box in self.boxes.items():
+            section = by_id[sid]
+            rect = QRectF(box["x"], box["y"], box["width"], box["height"])
             self.regions.append((section, rect))
-            fill = QColor(C["panel"] if depth % 2 == 0 else C["bg"])
+            fill = QColor(C["panel"] if box["depth"] % 2 == 0 else C["bg"])
             region = self.scene().addRect(rect, QPen(QColor(C["line"])), QBrush(fill))
-            region.setZValue(-8 + depth * 0.1)
+            region.setZValue(-8 + box["depth"] * 0.1)
             self.region_items[sid] = region
-            header = SectionHeader(self, section, width, len(groups[sid]))
+            header = SectionHeader(self, section, box["width"], counts.get(sid, 0))
             self.scene().addItem(header)
-            header.setPos(x, y)
+            header.setPos(box["x"], box["y"])
             self.headers[sid] = header
-            for t in groups[sid]:
-                node = TicketNode(self, t, self.placements.get(t["id"]))
-                self.scene().addItem(node)
-                nx, ny = coords[sid][t["id"]]
-                node.setPos(x + CONTENT_X + nx, y + CONTENT_Y + ny)
-                self.nodes[t["id"]] = node
-                self.node_sections[t["id"]] = sid
-                if getattr(window, "selected", None) == t["id"]:
-                    node.setSelected(True)
-            child_x = x + 12
-            for child in children[sid]:
-                place(child, child_x, y + own_height, depth + 1)
-                child_x += sizes[child["id"]][0] + GROUP_GAP
-
-        next_x = 0
-        for section in roots:
-            place(section, next_x, 0)
-            next_x += sizes[section["id"]][0] + GROUP_GAP
+            if not box["collapsed"]:
+                grip = SectionGrip(self, section)
+                self.scene().addItem(grip)
+                grip.setPos(rect.right() - GRIP_SIZE, rect.bottom() - GRIP_SIZE)
+                self.grips[sid] = grip
+        for t in self.tickets:
+            if t["id"] not in self.plan["cards"]:
+                continue
+            node = TicketNode(self, t, self.placements.get(t["id"]))
+            self.scene().addItem(node)
+            node.setPos(*self.plan["cards"][t["id"]])
+            self.nodes[t["id"]] = node
+            self.node_sections[t["id"]] = self.plan["section_of"][t["id"]]
+            if getattr(window, "selected", None) == t["id"]:
+                node.setSelected(True)
         if not self.sections:
             hint = self.scene().addText(
                 "Add a section to organize this project.\nUnsorted tickets are in the side tray."
@@ -825,6 +798,7 @@ class ProjectMap(QGraphicsView):
         }
         items = [self.region_items[s] for s in inside if s in self.region_items]
         items += [self.headers[s] for s in inside if s in self.headers and s != sid]
+        items += [self.grips[s] for s in inside if s in self.grips]
         items += [node for tid, node in self.nodes.items() if self.node_sections.get(tid) in inside]
         self.carried = [(item, QPointF(item.pos()), item.zValue(), item.opacity()) for item in items]
         for item, _, z, _ in self.carried:
@@ -919,6 +893,9 @@ class ProjectMap(QGraphicsView):
         if not candidates:
             return None
         section, rect = min(candidates, key=lambda pair: pair[1].width() * pair[1].height())
+        if kind == "section" and section["id"] == self.boxes.get(source, {}).get("parent"):
+            # Inside its own parent a section header simply moves.
+            return None
         zone = "center"
         if kind == "section":
             if pos.x() < rect.left() + 24:
@@ -1000,6 +977,147 @@ class ProjectMap(QGraphicsView):
         self.hover_source = None
         self.hover_target = None
         self.hover_armed = False
+
+    def say(self, text):
+        if hasattr(self.window, "toast"):
+            self.window.toast.setText(text)
+
+    def region_rect(self, section_id):
+        return next((rect for section, rect in self.regions if section["id"] == section_id), QRectF())
+
+    def save_layout(self, changes, originals):
+        """Save layout-only changes at once (they need no hold) and make them one Undo step."""
+        undo = [self.remember(kind, record) for kind, record in originals]
+        window = self.window
+
+        def commit():
+            if window.execute("map.save", {"records": changes}, refresh=False):
+                window.undo_action = lambda: window.execute("map.restore", {"records": undo})
+            window.refresh()
+
+        QTimer.singleShot(0, commit)
+
+    def drop_section(self, section, pos, delta, modifiers=Qt.NoModifier):
+        """A section header was released: confirm an armed gesture, or move the section."""
+        sid = section["id"]
+        if self.hover_target and self.hover_armed:
+            self.finish_hover("section", sid, pos)
+            return
+        over = self.hover_target
+        self.clear_hover()
+        if not sid or sid not in self.boxes or delta.manhattanLength() < 4:
+            return
+        if over:
+            self.say("Hold over the target for 1.5 seconds, then release to confirm.")
+            return
+        parent = self.boxes[sid]["parent"]
+        if parent and not self.region_rect(parent).contains(pos):
+            self.say("To take a section out of its parent, use Move to root in its menu.")
+            return
+        self.move_section(section, delta, not modifiers & Qt.AltModifier)
+
+    def move_section(self, section, delta, snap=True):
+        sid = section["id"]
+        box = self.boxes[sid]
+        x, y = box["rel"][0] + delta.x(), box["rel"][1] + delta.y()
+        if snap:
+            x, y = ML.snap(x), ML.snap(y)
+        parent = box["parent"]
+        others = [
+            (*other["rel"], other["width"], other["height"])
+            for key, other in self.boxes.items()
+            if key != sid and other["parent"] == parent
+        ]
+        if parent:
+            # A nested section keeps clear of the cards its parent holds.
+            origin = self.boxes[parent]
+            others += [
+                (
+                    node.pos().x() - origin["x"] - 4,
+                    node.pos().y() - origin["y"] - 4,
+                    CARD_WIDTH + 8,
+                    CARD_HEIGHT + 8,
+                )
+                for tid, node in self.nodes.items()
+                if self.node_sections.get(tid) == parent
+            ]
+        minimum = (ML.NEST_X, ML.HEADER_HEIGHT) if parent else (0, 0)
+        x, y = ML.free_spot((x, y, box["width"], box["height"]), others, minimum)
+        if section.get("placed") and (x, y) == (section.get("x"), section.get("y")):
+            return
+        self.save_layout(
+            [{"kind": "section", "data": {"id": sid, "placed": 1, "x": x, "y": y}}], [("section", section)]
+        )
+
+    def section_size(self, sid, delta, snap=False):
+        box = self.boxes[sid]
+        size = []
+        for natural, current, change in zip(
+            box["natural"], (box["width"], box["height"]), (delta.x(), delta.y())
+        ):
+            value = max(natural, current + change)
+            if snap and value > natural:
+                value = max(ML.snap(value), natural)
+            size.append(value)
+        return size
+
+    def preview_size(self, sid, delta):
+        width, height = self.section_size(sid, delta)
+        box = self.boxes[sid]
+        self.region_items[sid].setRect(QRectF(box["x"], box["y"], width, height))
+        self.grips[sid].setPos(box["x"] + width - GRIP_SIZE, box["y"] + height - GRIP_SIZE)
+
+    def resize_section(self, section, delta, snap=True):
+        sid = section["id"]
+        width, height = self.section_size(sid, delta, snap)
+        box = self.boxes[sid]
+        if (width, height) == (box["width"], box["height"]):
+            self.preview_size(sid, QPointF())
+            return
+        self.save_layout(
+            [{"kind": "section", "data": {"id": sid, "width": width, "height": height}}],
+            [("section", section)],
+        )
+
+    def fit_section(self, section):
+        self.save_layout(
+            [{"kind": "section", "data": {"id": section["id"], "width": 0, "height": 0}}],
+            [("section", section)],
+        )
+
+    def tidy(self, section_id=None):
+        """Return a section's contents, or the whole map, to the automatic layout.
+
+        Cards keep their sections; manually placed ones get the automatic coordinates.
+        """
+        inside = ML.subtree(self.sections, section_id) if section_id else set(self.section_ids)
+        plan = ML.layout(self.sections, self.tickets, self.placements, tidy=inside)
+        changes, originals = [], []
+        for s in self.sections:
+            if s["id"] not in inside:
+                continue
+            patch = {"width": 0, "height": 0}
+            if s["id"] != section_id:
+                patch.update(placed=0, x=0, y=0)
+            if any(s.get(key, 0) != value for key, value in patch.items()):
+                changes.append({"kind": "section", "data": {"id": s["id"], **patch}})
+                originals.append(("section", s))
+        for t in self.tickets:
+            placement = self.placements.get(t["id"])
+            if (
+                placement
+                and placement["manual"]
+                and placement["section_id"] in inside
+                and t["id"] in plan["relative"]
+            ):
+                x, y = plan["relative"][t["id"]]
+                if (placement["x"], placement["y"]) != (x, y):
+                    changes.append({"kind": "placement", "data": {"id": placement["id"], "x": x, "y": y}})
+                    originals.append(("placement", placement))
+        if not changes:
+            self.say("The layout is already tidy.")
+            return
+        self.save_layout(changes, originals)
 
     def remember(self, kind, record):
         return {

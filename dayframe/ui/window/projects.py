@@ -149,6 +149,7 @@ class ProjectsPage:
                     button("Section", self.new_section, "plus"),
                     button("Rules", self.map_rules, "sliders-h"),
                     button("Ticket", lambda: self.quick_add("ticket"), "plus"),
+                    button("Layout", self.map_layout_menu, "th-large"),
                     tray_button,
                     None,
                     button("−", lambda: self.map.zoom_by(1 / 1.15)),
@@ -193,7 +194,7 @@ class ProjectsPage:
             tray_button.toggled.connect(toggle_tray)
             self.work_layout.addWidget(body, 1)
             legend = label(
-                "Drag section header or ticket · hold 1.5s for ghost preview · release to confirm · solid = parent/child · dashed = dependency · dotted = sequence",
+                "Drag a section header to move it · drop a ticket or header on a target, hold 1.5 s, release to confirm · solid = parent/child · dashed = dependency · dotted = sequence",
                 "muted",
             )
             legend.setWordWrap(True)
@@ -388,6 +389,16 @@ class ProjectsPage:
             self.execute(
                 "section.save", {"id": section["id"], "project_id": section["project_id"], **d.payload()}
             )
+
+    def map_layout_menu(self):
+        menu = QMenu(self)
+        menu.addAction("Tidy layout", lambda: self.map.tidy())
+        sender = self.sender()
+        menu.exec(
+            sender.mapToGlobal(sender.rect().bottomLeft())
+            if isinstance(sender, QWidget)
+            else self.mapToGlobal(self.rect().center())
+        )
 
     def map_rules(self):
         sections = [s for s in self.data["section"] if s["project_id"] == self.project_id]

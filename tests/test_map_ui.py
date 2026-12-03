@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt, QEvent, QPointF
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget, QMessageBox
+from dayframe.core import map_layout as ML
 from dayframe.ui.views.project_map import ARROW_LENGTH, ProjectMap, SectionHeader, CONTENT_X, CONTENT_Y
 
 APP = QApplication.instance() or QApplication([])
@@ -282,6 +283,99 @@ class MapUiTests(unittest.TestCase):
                 for r in self.window.actions[-1][1]["records"]
             )
         )
+
+    def saved(self):
+        """The records of the last map.save, settling the deferred commit first."""
+        APP.processEvents()
+        method, payload = self.window.actions[-1]
+        self.assertEqual(method, "map.save")
+        return payload["records"]
+
+    def test_dropping_a_section_on_empty_canvas_moves_it_at_once_with_undo(self):
+        view = self.show_map()
+        release = next(s for s in self.window.data["section"] if s["id"] == "release")
+        box = view.boxes["release"]
+        view.drop_section(release, QPointF(1500, 900), QPointF(301, 205))
+        records = self.saved()
+        self.assertEqual(
+            records, [{"kind": "section", "data": {"id": "release", "placed": 1, "x": 520, "y": 208}}]
+        )
+        self.assertEqual(box["rel"][0] + 301, 521)  # snapped to 520 on the 8 px grid
+        self.window.undo_action()
+        self.assertEqual(self.window.actions[-1][0], "map.restore")
+        self.assertEqual(self.window.actions[-1][1]["records"][0]["data"]["id"], "release")
+        # Alt keeps the exact position.
+        view.drop_section(release, QPointF(1500, 900), QPointF(301, 205), Qt.AltModifier)
+        self.assertEqual(self.saved()[0]["data"]["x"], 521)
+
+    def test_a_dropped_section_never_lands_on_a_sibling(self):
+        view = self.show_map()
+        release = next(s for s in self.window.data["section"] if s["id"] == "release")
+        # The pointer ends outside every section, but the moved box would cover Frontend.
+        view.drop_section(release, QPointF(1500, 900), QPointF(-148, 40))
+        data = self.saved()[0]["data"]
+        front = view.boxes["front"]
+        moved = (data["x"], data["y"], view.boxes["release"]["width"], view.boxes["release"]["height"])
+        self.assertFalse(ML.overlaps(moved, (front["x"], front["y"], front["width"], front["height"])))
+        self.assertEqual((data["x"], data["y"]), (front["width"] + ML.GROUP_GAP, 40))
+
+    def test_nested_sections_move_inside_their_parent_only(self):
+        self.stack_three()
+        view = self.show_map()
+        inner = next(s for s in self.window.data["section"] if s["id"] == "inner")
+        front = view.region_rect("front")
+        # Inside the parent nothing arms: the parent is not a nesting target for its own child.
+        self.assertIsNone(
+            view.target_at("section", "inner", QPointF(front.right() - 20, front.bottom() - 10))
+        )
+        view.drop_section(inner, QPointF(front.right() - 20, front.bottom() - 10), QPointF(40, 16))
+        data = self.saved()[0]["data"]
+        self.assertEqual(data["placed"], 1)
+        self.assertGreaterEqual(data["y"], ML.HEADER_HEIGHT)
+        count = len(self.window.actions)
+        view.drop_section(inner, QPointF(front.right() + 400, 10), QPointF(500, 0))
+        APP.processEvents()
+        self.assertEqual(len(self.window.actions), count)
+
+    def test_corner_grip_resizes_and_fit_returns_to_automatic_size(self):
+        view = self.show_map()
+        front = next(s for s in self.window.data["section"] if s["id"] == "front")
+        grip = view.grips["front"]
+        box = view.boxes["front"]
+        self.assertEqual(grip.sceneBoundingRect().bottomRight(), view.region_rect("front").bottomRight())
+        view.preview_size("front", QPointF(60, 20))
+        self.assertEqual(view.region_items["front"].rect().width(), box["width"] + 60)
+        view.resize_section(front, QPointF(100, 30))
+        data = self.saved()[0]["data"]
+        self.assertEqual(
+            (data["width"], data["height"]), (ML.snap(box["width"] + 100), ML.snap(box["height"] + 30))
+        )
+        # Shrinking below the contents changes nothing.
+        count = len(self.window.actions)
+        view.resize_section(front, QPointF(-100, -100))
+        APP.processEvents()
+        self.assertEqual(len(self.window.actions), count)
+        self.assertEqual(view.region_items["front"].rect().width(), box["width"])
+        view.fit_section({**front, "width": 400})
+        self.assertEqual(self.saved()[0]["data"], {"id": "front", "width": 0, "height": 0})
+
+    def test_tidy_returns_cards_and_sections_to_automatic_layout(self):
+        self.window.data["placement"][0].update(manual=1, x=300, y=260)
+        self.window.data["section"][1].update(placed=1, x=900, y=40, width=500)
+        view = self.show_map()
+        view.tidy()
+        records = self.saved()
+        self.assertIn({"kind": "placement", "data": {"id": "a", "x": 0, "y": 0}}, records)
+        self.assertIn(
+            {
+                "kind": "section",
+                "data": {"id": "release", "width": 0, "height": 0, "placed": 0, "x": 0, "y": 0},
+            },
+            records,
+        )
+        self.window.undo_action()
+        restored = self.window.actions[-1][1]["records"]
+        self.assertTrue(any(r["kind"] == "placement" and r["data"]["x"] == 300 for r in restored))
 
 
 if __name__ == "__main__":

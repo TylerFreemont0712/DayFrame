@@ -186,6 +186,10 @@ Default card: ID, title, status, priority marker, and estimate. Selection or zoo
 
 Editing a reference opens/edits its underlying ticket. Removing a reference does not delete the primary ticket. Removing a section returns its contents to an appropriate remaining placement or Unsorted, subject to a preview.
 
+### MAP-09: free section layout
+
+A section starts in the automatic layout (root sections in a row, nested sections below their parent's cards). Dragging its header onto empty canvas, or around inside its own parent, moves it at once and it keeps that place. Moves snap to an 8 px grid (Alt turns snapping off) and never cover a neighbouring section: the section goes to the nearest free space instead. A corner handle resizes a section, never smaller than its contents; Fit to contents returns it to automatic size. Tidy layout, for one section or the whole map, returns sections and cards to the automatic layout without changing which section any card is in. Each of these is one Undo step and needs no hold; nesting and before/after links keep the hold and confirmation.
+
 ## 8. Calendar, events, and routines
 
 Store date-only deadlines as dates, not arbitrary UTC midnight instants. Store actual event/work-session instants with timezone context. Support ticket work blocks independently of deadlines and allow several blocks for one ticket.
