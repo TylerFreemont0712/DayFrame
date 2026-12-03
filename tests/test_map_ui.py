@@ -3,8 +3,8 @@
 import copy
 import unittest
 from unittest.mock import patch
-from PySide6.QtCore import Qt, QEvent, QPointF
-from PySide6.QtGui import QColor, QMouseEvent
+from PySide6.QtCore import Qt, QEvent, QPointF, QRectF
+from PySide6.QtGui import QColor, QMouseEvent, QPainterPath
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QWidget, QMessageBox
 from dayframe.core import map_layout as ML
@@ -175,6 +175,17 @@ class MapUiTests(unittest.TestCase):
         # When nothing can avoid a card, portals mark where the line passes under it.
         blocked = view.portals(record["path"].path(), [record["path"].path().boundingRect()], "#ffffff")
         self.assertTrue(blocked)
+
+    def test_route_scoring_skips_only_cards_a_route_cannot_reach(self):
+        # A straight route has a box without width; cards on it must still count.
+        path = QPainterPath(QPointF(50, 0))
+        path.lineTo(QPointF(50, 200))
+        on, off, dot = QRectF(40, 80, 20, 20), QRectF(300, 80, 20, 20), QRectF(50, 150, 0, 0)
+        self.assertEqual(ProjectMap.near(path, [on, off, dot]), [on, dot])
+        naive = sum(on.contains(path.pointAtPercent(i / 60)) for i in range(1, 60))
+        self.assertGreater(naive, 0)
+        self.assertEqual(ProjectMap.crossings(path, [on, off]), naive)
+        self.assertEqual(ProjectMap.crossings(path, [off]), 0)
 
     def test_links_meet_cards_squarely_and_share_a_side_without_overlapping(self):
         self.stack_three()

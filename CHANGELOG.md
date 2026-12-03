@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Draw Map links much faster on large maps (300 cards: from about 7 seconds to about 1.3), and redraw them at most once a frame while dragging.
 - Link tickets from the Map. Drag the round handle on a card's right edge onto another card and hold for 1.5 seconds, then choose blocks, is blocked by, related, child or parent; with several cards selected the link applies to all of them, so five tickets can block one main ticket in one step. Add blockers…, Blocks… and Add related… on the card menu, and Edit links on the ticket page, open a searchable list instead. Related tickets never block; they show as grey dotted lines on the Map and under Related on the ticket page.
 - Select several Map cards with a Shift- or Ctrl-drag band, Ctrl+click or Ctrl+A, then drag them together: onto a ticket's right edge to make them all its children with one confirmation and one Undo, or into a section.
 - Collapse Map sections to a strip that shows ticket counts per stage and blocked tickets, focus on one section, collapse finished ones, or hide a section into the Unsorted tray. Links to cards in a collapsed section end on its strip with a count. These view choices are kept per project on this device.

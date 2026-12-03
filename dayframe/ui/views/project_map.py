@@ -549,7 +549,7 @@ class TicketNode(QGraphicsObject):
             and not self.view.building
             and not self.view.carrying
         ):
-            self.view.redraw_edges()
+            self.view.redraw_soon()
         return super().itemChange(change, value)
 
     def mouseReleaseEvent(self, event):
@@ -648,6 +648,11 @@ class ProjectMap(QGraphicsView):
         self.hover_timer = QTimer(self)
         self.hover_timer.setInterval(50)
         self.hover_timer.timeout.connect(self.advance_hover)
+        # While something is dragged, links are redrawn at most once a frame, not on every move.
+        self.redraw_timer = QTimer(self)
+        self.redraw_timer.setSingleShot(True)
+        self.redraw_timer.setInterval(16)
+        self.redraw_timer.timeout.connect(self.redraw_edges)
         self.current_section = None
         self.name_editor = None
         # Cards dragged together (the selection when a selected card is dragged).
@@ -813,12 +818,32 @@ class ProjectMap(QGraphicsView):
         return path
 
     @staticmethod
+    def near(path, rects):
+        """The rects that touch the box around a path's control points; the path stays inside
+        that box. Edges count, since a straight route's box has no width or height."""
+        box = path.controlPointRect()
+        left, top, right, bottom = box.left(), box.top(), box.right(), box.bottom()
+        return [
+            r
+            for r in rects
+            if r.left() <= right and r.right() >= left and r.top() <= bottom and r.bottom() >= top
+        ]
+
+    @staticmethod
     def crossings(path, rects, steps=60):
         """How many path samples land inside an obstacle (fewer is better)."""
+        # Plain numbers instead of QRectF.contains: this runs for every candidate route.
+        boxes = [(r.left(), r.top(), r.right(), r.bottom()) for r in ProjectMap.near(path, rects)]
+        if not boxes:
+            return 0
         hits = 0
         for i in range(1, steps):
             point = path.pointAtPercent(i / steps)
-            hits += any(rect.contains(point) for rect in rects)
+            x, y = point.x(), point.y()
+            for left, top, right, bottom in boxes:
+                if left <= x <= right and top <= y <= bottom:
+                    hits += 1
+                    break
         return hits
 
     def port(self, rect, side):
@@ -942,6 +967,7 @@ class ProjectMap(QGraphicsView):
 
     def portals(self, path, rects, color):
         """Rings where a connection dives under a card and where it comes back out."""
+        rects = self.near(path, rects)
         items = []
         steps = 160
         previous = [False] * len(rects)
@@ -1088,7 +1114,7 @@ class ProjectMap(QGraphicsView):
         for item, origin, _, _ in self.carried:
             item.setPos(origin + delta)
         self.carrying = False
-        self.redraw_edges()
+        self.redraw_soon()
 
     def end_carry(self):
         self.carrying = True
@@ -1102,9 +1128,14 @@ class ProjectMap(QGraphicsView):
         self.carrying = False
         self.redraw_edges()
 
+    def redraw_soon(self):
+        if not self.redraw_timer.isActive():
+            self.redraw_timer.start()
+
     def redraw_edges(self):
         if self.building:
             return
+        self.redraw_timer.stop()
         for item in self.edges:
             self.scene().removeItem(item)
         self.edges = []
