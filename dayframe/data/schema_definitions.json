@@ -138,7 +138,9 @@
       "y",
       "width",
       "height",
-      "placed"
+      "placed",
+      "color",
+      "archived"
     ],
     "defaults": {
       "project_id": "",
@@ -152,7 +154,9 @@
       "y": 0,
       "width": 0,
       "height": 0,
-      "placed": 0
+      "placed": 0,
+      "color": "",
+      "archived": 0
     },
     "json": [
       "predecessor_ids"

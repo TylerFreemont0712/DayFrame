@@ -184,11 +184,15 @@ Default card: ID, title, status, priority marker, and estimate. Selection or zoo
 
 ### MAP-08: reference safety
 
-Editing a reference opens/edits its underlying ticket. Removing a reference does not delete the primary ticket. Removing a section returns its contents to an appropriate remaining placement or Unsorted, subject to a preview.
+Editing a reference opens/edits its underlying ticket. Removing a reference does not delete the primary ticket. Removing a section returns its contents to an appropriate remaining placement or Unsorted, subject to a preview: Remove section… says how many tickets go back to automatic placement and how many nested sections move up a level, and Undo restores it. Tickets keep their labels and fields.
 
 ### MAP-09: free section layout
 
 A section starts in the automatic layout (root sections in a row, nested sections below their parent's cards). Dragging its header onto empty canvas, or around inside its own parent, moves it at once and it keeps that place. Moves snap to an 8 px grid (Alt turns snapping off) and never cover a neighbouring section: the section goes to the nearest free space instead. A corner handle resizes a section, never smaller than its contents; Fit to contents returns it to automatic size. Tidy layout, for one section or the whole map, returns sections and cards to the automatic layout without changing which section any card is in. Each of these is one Undo step and needs no hold; nesting and before/after links keep the hold and confirmation.
+
+### MAP-10: quick sections
+
+Double-clicking empty canvas, or the empty part of a section, creates a section there (nested when inside one) with its name typed in place: Enter saves, Escape cancels. The Section button does the same near the top left of the visible map. Double-clicking a header, or F2 after clicking it, renames it in place; rules stay optional and are set with Rules… in the section menu. Group into new section on a card's menu moves that card, or all selected cards, into a new section in one step, nested in their section when they share one, with the name ready to type. Sections can have one of nine colors, which tint the area and mark the header. Creating, renaming, coloring and grouping are each one Undo step.
 
 ## 8. Calendar, events, and routines
 

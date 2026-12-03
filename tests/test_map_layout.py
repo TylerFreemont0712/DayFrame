@@ -1,13 +1,27 @@
 """Map geometry rules and layout-only map commands."""
 
+import sqlite3
 import unittest
 import uuid
+from contextlib import closing
 from pathlib import Path
+
+from PySide6.QtCore import QEvent
+from PySide6.QtWidgets import QApplication
 
 from dayframe.core import map_layout as ML
 from dayframe.data.store import Store
+from dayframe.sync.client import Sync
+from dayframe.sync.hub import Hub
+from dayframe.ui.window import DayFrame
 
 BASE = Path("build/test-data")
+APP = QApplication.instance() or QApplication([])
+
+
+def settle():
+    for _ in range(4):
+        APP.processEvents()
 
 
 def section(record_id, **fields):
@@ -163,6 +177,218 @@ class MapSaveTests(unittest.TestCase):
             self.s.command(
                 "map.save", {"records": [{"kind": "section", "data": {"id": self.section["id"], "x": -5}}]}
             )
+
+
+class SectionStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.s = Store(BASE / uuid.uuid4().hex)
+        self.s.register("owner", "pw")
+        self.project = self.s.command("project.save", {"name": "Map", "project_key": "MAP"})
+
+    def tearDown(self):
+        self.s.close()
+
+    def section(self, **fields):
+        return self.s.command("section.save", {"project_id": self.project["id"], "name": "Section", **fields})
+
+    def ticket(self, **fields):
+        return self.s.command("ticket.save", {"project_id": self.project["id"], "title": "Card", **fields})
+
+    def place(self, ticket, section):
+        return self.s.command(
+            "placement.save",
+            {"ticket_id": ticket["id"], "section_id": section["id"], "manual": 1, "x": 0, "y": 0},
+        )
+
+    def test_section_colors_are_names_from_the_list(self):
+        section = self.section(color="teal")
+        self.assertEqual(section["color"], "teal")
+        with self.assertRaises(ValueError):
+            self.s.command("section.save", {"id": section["id"], "color": "#ff00ff"})
+
+    def test_removing_a_section_releases_its_contents_and_can_be_undone(self):
+        outer = self.section(name="Outer")
+        inner = self.section(name="Inner", parent_id=outer["id"], placed=1, x=40, y=80)
+        after = self.section(name="After", predecessor_ids=[outer["id"]])
+        rules = self.section(name="Bugs", rule_field="label", rule_value="bug")
+        card = self.ticket(labels=["bug"])
+        self.place(card, outer)
+        originals = [
+            {"kind": kind, "data": self.s.read(kind, record_id)}
+            for kind, record_id in (
+                ("section", outer["id"]),
+                ("section", inner["id"]),
+                ("section", after["id"]),
+                ("placement", card["id"]),
+            )
+        ]
+        pending = self.s.snapshot()["pending"]
+        self.s.command("section.remove", {"id": outer["id"]})
+        self.assertGreater(self.s.snapshot()["pending"], pending)  # removal syncs like any edit
+        self.assertEqual(self.s.read("section", outer["id"])["archived"], 1)
+        moved = self.s.read("section", inner["id"])
+        self.assertEqual((moved["parent_id"], moved["placed"]), ("", 0))
+        self.assertEqual(self.s.read("section", after["id"])["predecessor_ids"], [])
+        # The card goes back to automatic placement, where the Bugs rule takes it.
+        placement = self.s.read("placement", card["id"])
+        self.assertEqual((placement["section_id"], placement["manual"]), (rules["id"], 0))
+        with self.assertRaises(ValueError):
+            self.s.command("section.remove", {"id": outer["id"]})
+        with self.assertRaises(ValueError):
+            self.place(self.ticket(), outer)
+        # Automatic placement ignores a removed section's rule.
+        self.s.command("section.remove", {"id": rules["id"]})
+        self.assertEqual(self.s.read("placement", self.ticket(labels=["bug"])["id"])["section_id"], "")
+        self.s.command("map.restore", {"records": originals})
+        self.assertEqual(self.s.read("section", outer["id"])["archived"], 0)
+        self.assertEqual(self.s.read("section", inner["id"])["parent_id"], outer["id"])
+        self.assertEqual(self.s.read("section", after["id"])["predecessor_ids"], [outer["id"]])
+        self.assertEqual(self.s.read("placement", card["id"])["section_id"], outer["id"])
+
+    def test_grouping_creates_a_section_and_moves_the_cards_in_one_step(self):
+        home = self.section(name="Home", rule_field="component", rule_value="UI")
+        first, second = self.ticket(title="One"), self.ticket(title="Two")
+        group = self.s.command(
+            "section.group",
+            {
+                "section": {"name": "New section", "parent_id": home["id"], "placed": 1, "x": 16, "y": 64},
+                "ticket_ids": [first["id"], second["id"], first["id"]],
+            },
+        )
+        self.assertEqual((group["parent_id"], group["project_id"]), (home["id"], self.project["id"]))
+        placements = [self.s.read("placement", t["id"]) for t in (first, second)]
+        self.assertEqual([p["section_id"] for p in placements], [group["id"], group["id"]])
+        self.assertEqual([p["y"] for p in placements], [0, ML.CARD_HEIGHT + ML.CARD_GAP])
+        # The inherited rule applies, as for any move into a section.
+        self.assertEqual(self.s.read("ticket", first["id"])["component"], "UI")
+        other = self.s.command("project.save", {"name": "Other", "project_key": "OTH"})
+        stranger = self.s.command("ticket.save", {"project_id": other["id"], "title": "Elsewhere"})
+        sections = len(self.s.list("section"))
+        with self.assertRaises(ValueError):
+            self.s.command(
+                "section.group",
+                {"section": {"name": "Mixed"}, "ticket_ids": [first["id"], stranger["id"]]},
+            )
+        self.assertEqual(len(self.s.list("section")), sections)
+
+    def test_schema_8_profiles_gain_section_color_and_removal(self):
+        section = self.section(color="blue")
+        root = self.s.root
+        self.s.close()
+        with closing(sqlite3.connect(root / "timemanager.db")) as db, db:
+            db.execute("ALTER TABLE map_sections DROP COLUMN color")
+            db.execute("ALTER TABLE map_sections DROP COLUMN archived")
+            db.execute("DELETE FROM schema_migrations WHERE version>8")
+        self.s = Store(root)
+        self.assertTrue(self.s.restore_session())
+        self.assertEqual(self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 9)
+        migrated = self.s.read("section", section["id"])
+        self.assertEqual((migrated["color"], migrated["archived"], migrated["name"]), ("", 0, "Section"))
+
+
+class SectionSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.root = BASE / uuid.uuid4().hex
+        self.hub = Hub(self.root / "hub", port=0, setup_token="token").start()
+        url = f"http://127.0.0.1:{self.hub.port}"
+        self.a = Store(self.root / "a")
+        self.a.register("owner", "pw")
+        self.sa = Sync(self.a, False)
+        self.sa.publish({"url": url, "password": "pw", "setupToken": "token"})
+        self.b = Store(self.root / "b")
+        self.sb = Sync(self.b, False)
+        self.sb.connect({"url": url, "username": "owner", "password": "pw"}, True)
+
+    def tearDown(self):
+        self.a.close()
+        self.b.close()
+        self.hub.close()
+
+    def run_ok(self, sync):
+        state = sync.run()
+        self.assertTrue(state["connected"], state["error"])
+
+    def test_section_layout_color_and_removal_reach_the_other_device(self):
+        project = self.a.command("project.save", {"name": "P"})
+        section = self.a.command("section.save", {"project_id": project["id"], "name": "S", "color": "green"})
+        card = self.a.command("ticket.save", {"project_id": project["id"], "title": "T"})
+        self.a.command("placement.save", {"ticket_id": card["id"], "section_id": section["id"], "manual": 1})
+        self.a.command(
+            "map.save",
+            {
+                "records": [
+                    {
+                        "kind": "section",
+                        "data": {"id": section["id"], "placed": 1, "x": 96, "y": 24, "width": 320},
+                    }
+                ]
+            },
+        )
+        self.run_ok(self.sa)
+        self.run_ok(self.sb)
+        copy = self.b.read("section", section["id"])
+        self.assertEqual((copy["color"], copy["placed"], copy["x"], copy["width"]), ("green", 1, 96, 320))
+        self.a.command("section.remove", {"id": section["id"]})
+        self.run_ok(self.sa)
+        self.run_ok(self.sb)
+        self.assertEqual(self.b.read("section", section["id"])["archived"], 1)
+        self.assertEqual(self.b.read("placement", card["id"])["section_id"], "")
+
+
+class MapWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.s = Store(BASE / uuid.uuid4().hex)
+        self.s.register("owner", "pw")
+        self.project = self.s.command("project.save", {"name": "Map", "project_key": "MAP"})
+        self.home = self.s.command("section.save", {"project_id": self.project["id"], "name": "Home"})
+        self.cards = [
+            self.s.command("ticket.save", {"project_id": self.project["id"], "title": title})
+            for title in "AB"
+        ]
+        for card in self.cards:
+            self.s.command(
+                "placement.save",
+                {"ticket_id": card["id"], "section_id": self.home["id"], "manual": 1, "x": 0, "y": 0},
+            )
+        self.w = DayFrame(self.s)
+        self.w.resize(1280, 800)
+        self.w.show()
+        self.w.page = "Projects"
+        self.w.choose_project(self.project["id"])
+        settle()
+
+    def tearDown(self):
+        self.w.close()
+        self.w.deleteLater()
+        APP.processEvents()
+        APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.s.close()
+
+    def test_new_and_grouped_sections_can_be_undone(self):
+        self.w.map.add_section_in_view()
+        self.w.map.name_editor[0].setText("Later")
+        self.w.map.accept_name()
+        settle()
+        created = next(s for s in self.s.list("section") if s["name"] == "Later")
+        self.assertEqual(created["placed"], 1)
+        self.assertIn(created["id"], self.w.map.boxes)
+        self.w.undo()
+        settle()
+        self.assertEqual(self.s.read("section", created["id"])["archived"], 1)
+        self.assertNotIn(created["id"], self.w.map.boxes)
+        self.w.map.group_tickets([card["id"] for card in self.cards])
+        settle()
+        group = next(s for s in self.s.list("section") if s["name"] == "New section")
+        self.assertEqual(group["parent_id"], self.home["id"])
+        # The new section's name is ready to type over.
+        self.assertEqual(self.w.map.name_editor[0].text(), "New section")
+        self.w.map.close_name_editor()
+        self.w.undo()
+        settle()
+        self.assertEqual(self.s.read("section", group["id"])["archived"], 1)
+        self.assertEqual(
+            [self.s.read("placement", card["id"])["section_id"] for card in self.cards], [self.home["id"]] * 2
+        )
 
 
 if __name__ == "__main__":

@@ -13,6 +13,12 @@ from dayframe.ui.views.project_map import ARROW_LENGTH, ProjectMap, SectionHeade
 APP = QApplication.instance() or QApplication([])
 
 
+def settle():
+    """Run deferred commits, which may themselves defer once more."""
+    for _ in range(3):
+        APP.processEvents()
+
+
 def ticket(record_id, **fields):
     return {
         "id": record_id,
@@ -253,7 +259,14 @@ class MapUiTests(unittest.TestCase):
         QTest.mouseDClick(view.viewport(), Qt.LeftButton, pos=at)
         QTest.mouseRelease(view.viewport(), Qt.LeftButton, pos=at)
         APP.processEvents()
-        self.assertEqual(self.window.edited, ["front"])
+        # Double-click renames in place; the rules dialog moved to the menu.
+        editor = view.name_editor[0]
+        self.assertEqual(editor.text(), "Frontend")
+        editor.setText("Front end")
+        view.accept_name()
+        settle()
+        self.assertEqual(self.window.actions[-1], ("section.save", {"id": "front", "name": "Front end"}))
+        self.assertEqual(self.window.edited, [])
         node = view.nodes["a"]
         start = view.mapFromScene(node.sceneBoundingRect().center())
         target = next(rect for section, rect in view.regions if section["id"] == "release")
@@ -376,6 +389,84 @@ class MapUiTests(unittest.TestCase):
         self.window.undo_action()
         restored = self.window.actions[-1][1]["records"]
         self.assertTrue(any(r["kind"] == "placement" and r["data"]["x"] == 300 for r in restored))
+
+    def test_double_click_on_canvas_names_a_new_section_in_place(self):
+        view = self.show_map()
+        front = view.region_rect("front")
+        empty = view.mapFromScene(QPointF(front.right() + 260, front.bottom() + 60))
+        QTest.mouseDClick(view.viewport(), Qt.LeftButton, pos=empty)
+        editor = view.name_editor[0]
+        self.assertTrue(editor.isVisible())
+        self.assertEqual(editor.text(), "")
+        editor.setText("  Ideas ")
+        view.accept_name()
+        APP.processEvents()
+        method, payload = self.window.actions[-1]
+        self.assertEqual(method, "section.save")
+        self.assertEqual((payload["name"], payload["parent_id"], payload["placed"]), ("Ideas", "", 1))
+        self.assertEqual((payload["x"] % 8, payload["y"] % 8), (0, 0))
+        # Escape, or an empty name, creates nothing.
+        count = len(self.window.actions)
+        view.create_section_at(QPointF(900, 600))
+        QTest.keyClick(view.name_editor[0], Qt.Key_Escape)
+        APP.processEvents()
+        self.assertIsNone(view.name_editor)
+        view.create_section_at(QPointF(900, 600))
+        view.accept_name()
+        APP.processEvents()
+        self.assertEqual(len(self.window.actions), count)
+        # Inside a section, the new one is nested there.
+        inside = QPointF(front.center().x(), front.bottom() - 8)
+        QTest.mouseDClick(view.viewport(), Qt.LeftButton, pos=view.mapFromScene(inside))
+        view.name_editor[0].setText("Nested")
+        view.accept_name()
+        APP.processEvents()
+        self.assertEqual(self.window.actions[-1][1]["parent_id"], "front")
+        self.assertGreaterEqual(self.window.actions[-1][1]["y"], ML.HEADER_HEIGHT)
+
+    def test_f2_renames_the_section_last_clicked(self):
+        view = self.show_map()
+        QTest.keyClick(view, Qt.Key_F2)
+        self.assertIsNone(view.name_editor)
+        view.set_current_section("release")
+        QTest.keyClick(view, Qt.Key_F2)
+        self.assertEqual(view.name_editor[0].text(), "Release")
+        view.accept_name()  # an unchanged name saves nothing
+        APP.processEvents()
+        self.assertEqual(self.window.actions, [])
+
+    def test_color_and_remove_from_the_section_menu(self):
+        view = self.show_map()
+        front = next(s for s in self.window.data["section"] if s["id"] == "front")
+        view.save_section(front, {"color": "teal"})
+        APP.processEvents()
+        self.assertEqual(self.window.actions[-1], ("section.save", {"id": "front", "color": "teal"}))
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Cancel):
+            view.remove_section(front)
+        APP.processEvents()
+        self.assertEqual(len(self.window.actions), 1)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as asked:
+            view.remove_section(front)
+        self.assertIn("2 ticket(s) go back to automatic placement", asked.call_args[0][2])
+        APP.processEvents()
+        self.assertEqual(self.window.actions[-1], ("section.remove", {"id": "front"}))
+        self.window.undo_action()
+        records = self.window.actions[-1][1]["records"]
+        self.assertEqual([r["kind"] for r in records], ["section", "placement", "placement"])
+
+    def test_selected_cards_group_into_a_new_section(self):
+        view = self.show_map()
+        view.nodes["a"].setSelected(True)
+        view.nodes["b"].setSelected(True)
+        self.assertEqual(view.selected_ids(), ["a", "b"])
+        view.group_tickets(["a", "b"])
+        APP.processEvents()
+        method, payload = self.window.actions[-1]
+        self.assertEqual(method, "section.group")
+        self.assertEqual(payload["ticket_ids"], ["a", "b"])
+        # Both are in Frontend, so the new section is nested there.
+        self.assertEqual(payload["section"]["parent_id"], "front")
+        self.assertEqual(payload["section"]["name"], "New section")
 
 
 if __name__ == "__main__":

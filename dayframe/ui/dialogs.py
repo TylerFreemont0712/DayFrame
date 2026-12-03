@@ -312,7 +312,11 @@ class AddDialog(FormDialog):
         self.section.blockSignals(True)
         self.section.clear()
         self.section.addItem("Automatic / Unsorted", "")
-        sections = [s for s in self.snapshot.get("section", []) if s["project_id"] == project]
+        sections = [
+            s
+            for s in self.snapshot.get("section", [])
+            if s["project_id"] == project and not s.get("archived")
+        ]
         for s in sections:
             self.section.addItem(" / ".join(x["name"] for x in D.section_path(sections, s["id"])), s["id"])
         self.section.setCurrentIndex(max(0, self.section.findData(section)))

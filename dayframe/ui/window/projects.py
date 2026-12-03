@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from ...core import domain as D
+from ...core import map_layout as ML
 from ..views.kanban import card_size, project_color, TicketList
 from ..views.project_map import ProjectMap, UnsortedList
 from ..dialogs import SectionDialog
@@ -146,7 +147,7 @@ class ProjectsPage:
             )
             self.work_layout.addWidget(
                 row(
-                    button("Section", self.new_section, "plus"),
+                    button("Section", lambda: self.map.add_section_in_view(), "plus"),
                     button("Rules", self.map_rules, "sliders-h"),
                     button("Ticket", lambda: self.quick_add("ticket"), "plus"),
                     button("Layout", self.map_layout_menu, "th-large"),
@@ -194,7 +195,7 @@ class ProjectsPage:
             tray_button.toggled.connect(toggle_tray)
             self.work_layout.addWidget(body, 1)
             legend = label(
-                "Drag a section header to move it · drop a ticket or header on a target, hold 1.5 s, release to confirm · solid = parent/child · dashed = dependency · dotted = sequence",
+                "Drag a header to move a section · drop on a target, hold 1.5 s, release to confirm · solid parent/child · dashed dependency · dotted sequence · double-click empty canvas for a new section",
                 "muted",
             )
             legend.setWordWrap(True)
@@ -321,7 +322,7 @@ class ProjectsPage:
             return
         if isinstance(parent_id, bool):
             parent_id = ""
-        sections = [s for s in self.data["section"] if s["project_id"] == self.project_id]
+        sections = ML.live_sections(self.data["section"], self.project_id)
         d = SectionDialog(self, sections=sections, parent_id=parent_id)
         if d.exec() == QDialog.Accepted:
             self.execute(
@@ -382,9 +383,7 @@ class ProjectsPage:
     def edit_section(self, section):
         if not self.leave_editor():
             return
-        d = SectionDialog(
-            self, section, [s for s in self.data["section"] if s["project_id"] == section["project_id"]]
-        )
+        d = SectionDialog(self, section, ML.live_sections(self.data["section"], section["project_id"]))
         if d.exec() == QDialog.Accepted:
             self.execute(
                 "section.save", {"id": section["id"], "project_id": section["project_id"], **d.payload()}
@@ -401,7 +400,7 @@ class ProjectsPage:
         )
 
     def map_rules(self):
-        sections = [s for s in self.data["section"] if s["project_id"] == self.project_id]
+        sections = ML.live_sections(self.data["section"], self.project_id)
         if not sections:
             self.new_section()
             return

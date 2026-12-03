@@ -120,7 +120,7 @@ Each widget in `ui/views/` takes the window as its first argument and stores it 
 
 ## Writes: one path into the database
 
-All user changes go through `Store.command(method, payload)` (usually via `window.execute`, which also refreshes the page and reports errors). Commands such as `ticket.save`, `ticket.capture`, `ticket.relate`, `section.save`, `placement.save`, `map.restore`, `event.save`, `block.save`, `time.add`, `timer.action`, `workspace.clear` and `settings.save` run inside `Store.atomic()`, which wraps the domain write and its outbox row in one SQLite transaction or savepoint. Sync later pushes the outbox. Do not write SQL from the UI or add a second write path.
+All user changes go through `Store.command(method, payload)` (usually via `window.execute`, which also refreshes the page and reports errors). Commands such as `ticket.save`, `ticket.capture`, `ticket.relate`, `section.save`, `section.remove`, `section.group`, `placement.save`, `map.save`, `map.restore`, `event.save`, `block.save`, `time.add`, `timer.action`, `workspace.clear` and `settings.save` run inside `Store.atomic()`, which wraps the domain write and its outbox row in one SQLite transaction or savepoint. Sync later pushes the outbox. Do not write SQL from the UI or add a second write path.
 
 ## Threads, timers and signals
 

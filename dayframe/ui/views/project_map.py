@@ -1,7 +1,7 @@
 """Compact native project canvas. Ticket cards share the board's persistent records."""
 
 import math
-from PySide6.QtCore import Qt, QRectF, QPointF, QTimer, Signal, QElapsedTimer, QMimeData
+from PySide6.QtCore import Qt, QEvent, QRectF, QPointF, QTimer, Signal, QElapsedTimer, QMimeData
 from PySide6.QtGui import (
     QColor,
     QPen,
@@ -13,6 +13,8 @@ from PySide6.QtGui import (
     QPolygonF,
     QTransform,
     QDrag,
+    QIcon,
+    QPixmap,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -23,6 +25,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QMenu,
     QListWidget,
+    QLineEdit,
 )
 from ..theme import CURRENT as C
 from ...core import domain as D
@@ -55,8 +58,38 @@ def text_font(scale=1.0, bold=False):
     return font
 
 
+# Shades for the section color names in core.domain.SECTION_COLORS.
+SECTION_SHADES = {
+    "red": "#e76d79",
+    "orange": "#e8945f",
+    "yellow": "#dfc06a",
+    "green": "#86c99a",
+    "teal": "#60cdb1",
+    "blue": "#80ace8",
+    "purple": "#b596e4",
+    "pink": "#e58fc0",
+    "grey": "#9badc3",
+}
+
+
+def mix(base, other, amount):
+    """base moved toward other by amount (0 to 1)."""
+    a, b = QColor(base), QColor(other)
+    return QColor(
+        round(a.red() + (b.red() - a.red()) * amount),
+        round(a.green() + (b.green() - a.green()) * amount),
+        round(a.blue() + (b.blue() - a.blue()) * amount),
+    )
+
+
+def swatch(color):
+    pixmap = QPixmap(12, 12)
+    pixmap.fill(QColor(color) if color else Qt.transparent)
+    return QIcon(pixmap)
+
+
 class SectionHeader(QGraphicsObject):
-    """Compact section title/rule with a real editing action on double-click."""
+    """Section title and rule. Drag to move, double-click or F2 to rename, menu for the rest."""
 
     def __init__(self, view, section, width, count):
         super().__init__()
@@ -67,7 +100,9 @@ class SectionHeader(QGraphicsObject):
         if section["id"]:
             self.setCursor(Qt.PointingHandCursor)
             self.setToolTip(
-                "Drag the header to move the section. Over another section, its center nests and its left or right edge makes a before/after link: hold 1.5 seconds, then release to confirm. Double-click to edit."
+                "Drag the header to move the section. Over another section, its center nests and its "
+                "left or right edge makes a before/after link: hold 1.5 seconds, then release to "
+                "confirm. Double-click or F2 to rename; right-click for more."
             )
         self.setZValue(8)
         self.setFlag(QGraphicsItem.ItemIsMovable, bool(section["id"]))
@@ -79,6 +114,18 @@ class SectionHeader(QGraphicsObject):
 
     def paint(self, p, option, widget=None):
         p.setClipRect(self.boundingRect())
+        shade = SECTION_SHADES.get(self.section.get("color", ""))
+        if shade:
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(shade))
+            p.drawRoundedRect(QRectF(4, 9, 3, 30), 1.5, 1.5)
+        if self.view.current_section == self.section["id"] and self.section["id"]:
+            pen = QPen(QColor(C["accent"]), 1)
+            pen.setCosmetic(True)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(self.boundingRect().adjusted(1.5, 1.5, -1.5, -1.5))
         p.setPen(QColor(C["text"]))
         p.setFont(text_font(1.0, True))
         title = self.section["name"] + "  ·  " + str(self.count)
@@ -102,6 +149,7 @@ class SectionHeader(QGraphicsObject):
 
     def mousePressEvent(self, event):
         self.origin = QPointF(self.pos())
+        self.view.set_current_section(self.section["id"])
         self.view.begin_hover("section", self.section["id"])
         if self.section["id"]:
             self.view.begin_carry(self)
@@ -120,36 +168,47 @@ class SectionHeader(QGraphicsObject):
         self.view.drop_section(self.section, event.scenePos(), delta, event.modifiers())
 
     def contextMenuEvent(self, event):
+        if not self.section["id"]:
+            return
         menu = QMenu()
         view = self.view
         section = self.section
-        menu.addAction("Edit section", lambda: view.window.edit_section(section))
+        box = view.boxes.get(section["id"], {})
+        menu.addAction("Rename", lambda: view.rename_section(section))
+        menu.addAction("Rules…", lambda: view.window.edit_section(section))
         menu.addAction("Add subsection", lambda: view.window.new_section(section["id"]))
-        if section["id"] in view.boxes and not view.boxes[section["id"]]["collapsed"]:
+        colors = menu.addMenu("Color")
+        for name in D.SECTION_COLORS:
+            action = colors.addAction(
+                swatch(SECTION_SHADES.get(name)),
+                name.title() if name else "No color",
+                lambda name=name: view.save_section(section, {"color": name}),
+            )
+            action.setCheckable(True)
+            action.setChecked(section.get("color", "") == name)
+        menu.addSeparator()
+        if box and not box["collapsed"]:
             menu.addAction("Tidy section", lambda: view.tidy(section["id"]))
             if section.get("width") or section.get("height"):
                 menu.addAction("Fit to contents", lambda: view.fit_section(section))
-        if self.section.get("parent_id"):
+        if section.get("parent_id"):
             menu.addAction(
                 "Move to root",
-                lambda: self.view.commit_section(
-                    self.section, {"parent_id": ""}, "Move section to project root?"
-                ),
+                lambda: view.commit_section(section, {"parent_id": ""}, "Move section to project root?"),
             )
-        if self.section.get("predecessor_ids"):
+        if section.get("predecessor_ids"):
             menu.addAction(
                 "Clear before/after links",
-                lambda: self.view.commit_section(
-                    self.section, {"predecessor_ids": []}, "Remove sequence links?"
-                ),
+                lambda: view.commit_section(section, {"predecessor_ids": []}, "Remove sequence links?"),
             )
+        menu.addSeparator()
+        menu.addAction("Remove section…", lambda: view.remove_section(section))
         menu.exec(event.screenPos())
 
     def mouseDoubleClickEvent(self, event):
-        action = getattr(self.view.window, "edit_section", None)
-        if self.section["id"] and callable(action):
+        if self.section["id"]:
             section = dict(self.section)
-            QTimer.singleShot(0, lambda: action(section))
+            QTimer.singleShot(0, lambda: self.view.rename_section(section))
             event.accept()
         else:
             super().mouseDoubleClickEvent(event)
@@ -330,6 +389,7 @@ class TicketNode(QGraphicsObject):
         self.origin = QPointF(self.pos())
         self.view.begin_hover("ticket", self.ticket["id"])
         super().mousePressEvent(event)
+        self.view.set_current_section(None)
         self.view.window.select_ticket(self.ticket["id"], rebuild=False)
         self.update()
 
@@ -378,6 +438,11 @@ class TicketNode(QGraphicsObject):
         )
         menu.addAction("Schedule work", lambda: w.schedule_ticket(t))
         menu.addAction("Create child ticket", lambda: w.new_child_ticket(t))
+        chosen = self.view.selected_ids() if self.isSelected() else [t["id"]]
+        menu.addAction(
+            "Group into new section" + (" (" + str(len(chosen)) + " tickets)" if len(chosen) > 1 else ""),
+            lambda: self.view.group_tickets(chosen),
+        )
         menu.addAction("Complete ticket", lambda: w.complete_ticket(t))
         if t.get("parent_id"):
             menu.addAction(
@@ -430,6 +495,8 @@ class ProjectMap(QGraphicsView):
         self.hover_timer = QTimer(self)
         self.hover_timer.setInterval(50)
         self.hover_timer.timeout.connect(self.advance_hover)
+        self.current_section = None
+        self.name_editor = None
         self.tickets = [
             t for t in window.data["ticket"] if t["project_id"] == project_id and not t["archived"]
         ]
@@ -449,7 +516,11 @@ class ProjectMap(QGraphicsView):
             rect = QRectF(box["x"], box["y"], box["width"], box["height"])
             self.regions.append((section, rect))
             fill = QColor(C["panel"] if box["depth"] % 2 == 0 else C["bg"])
-            region = self.scene().addRect(rect, QPen(QColor(C["line"])), QBrush(fill))
+            border = QColor(C["line"])
+            shade = SECTION_SHADES.get(section.get("color", ""))
+            if shade:
+                fill, border = mix(fill, shade, 0.1), mix(border, shade, 0.55)
+            region = self.scene().addRect(rect, QPen(border), QBrush(fill))
             region.setZValue(-8 + box["depth"] * 0.1)
             self.region_items[sid] = region
             header = SectionHeader(self, section, box["width"], counts.get(sid, 0))
@@ -978,6 +1049,262 @@ class ProjectMap(QGraphicsView):
         self.hover_target = None
         self.hover_armed = False
 
+    def set_current_section(self, section_id):
+        """The section F2 renames: the one whose header was clicked last."""
+        if section_id != self.current_section:
+            self.current_section = section_id
+            for header in self.headers.values():
+                header.update()
+
+    def selected_ids(self):
+        return [tid for tid, node in self.nodes.items() if node.isSelected()]
+
+    def sibling_obstacles(self, parent, exclude=""):
+        """Rectangles, relative to parent, that a section placed in parent must not cover."""
+        others = [
+            (*box["rel"], box["width"], box["height"])
+            for key, box in self.boxes.items()
+            if key != exclude and box["parent"] == parent
+        ]
+        if parent in self.boxes:
+            origin = self.boxes[parent]
+            others += [
+                (
+                    node.pos().x() - origin["x"] - 4,
+                    node.pos().y() - origin["y"] - 4,
+                    CARD_WIDTH + 8,
+                    CARD_HEIGHT + 8,
+                )
+                for tid, node in self.nodes.items()
+                if self.node_sections.get(tid) == parent
+            ]
+        return others
+
+    def spot_for(self, parent, x, y, width=GROUP_WIDTH, height=ML.MIN_HEIGHT, exclude=""):
+        """A snapped free position for a section of this size inside parent ("" for the canvas)."""
+        minimum = (ML.NEST_X, ML.HEADER_HEIGHT) if parent else (0, 0)
+        return ML.free_spot(
+            (ML.snap(x), ML.snap(y), width, height), self.sibling_obstacles(parent, exclude), minimum
+        )
+
+    def ask_name(self, scene_pos, text, save):
+        """A name field over the canvas: Enter saves, Escape or clicking elsewhere cancels."""
+        self.close_name_editor()
+        editor = QLineEdit(text, self.viewport())
+        editor.setObjectName("mapNameEditor")
+        editor.setPlaceholderText("Section name")
+        editor.setAccessibleName("Section name")
+        editor.setMaxLength(200)
+        editor.setFixedWidth(200)
+        at = self.mapFromScene(scene_pos)
+        editor.move(
+            max(0, min(at.x(), self.viewport().width() - 204)),
+            max(0, min(at.y(), self.viewport().height() - 30)),
+        )
+        editor.show()
+        editor.setFocus(Qt.OtherFocusReason)
+        editor.selectAll()
+        editor.installEventFilter(self)
+        self.name_editor = (editor, save)
+        editor.returnPressed.connect(self.accept_name)
+        return editor
+
+    def accept_name(self):
+        if not self.name_editor:
+            return
+        editor, save = self.name_editor
+        name = editor.text().strip()
+        self.close_name_editor()
+        if name:
+            QTimer.singleShot(0, lambda: save(name))
+
+    def close_name_editor(self):
+        if self.name_editor:
+            editor, _ = self.name_editor
+            self.name_editor = None
+            editor.removeEventFilter(self)
+            editor.hide()
+            editor.deleteLater()
+
+    def eventFilter(self, watched, event):
+        if self.name_editor and watched is self.name_editor[0]:
+            if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
+                self.close_name_editor()
+                return True
+            if event.type() == QEvent.FocusOut:
+                editor = watched
+
+                def close_if_same():
+                    if self.name_editor and self.name_editor[0] is editor:
+                        self.close_name_editor()
+
+                QTimer.singleShot(0, close_if_same)
+        return super().eventFilter(watched, event)
+
+    def remember_then(self, method, payload, originals):
+        """Run a command and make Undo put the given records back."""
+        undo = [self.remember(kind, record) for kind, record in originals]
+        window = self.window
+        result = window.execute(method, payload, refresh=False)
+        if result:
+            window.undo_action = lambda: window.execute("map.restore", {"records": undo})
+        window.refresh()
+        return result
+
+    def save_section(self, section, patch):
+        QTimer.singleShot(
+            0,
+            lambda: self.remember_then(
+                "section.save", {"id": section["id"], **patch}, [("section", section)]
+            ),
+        )
+
+    def rename_section(self, section):
+        if section["id"] not in self.headers:
+            return
+        header = self.headers[section["id"]]
+        self.set_current_section(section["id"])
+        self.ask_name(
+            header.scenePos() + QPointF(8, 4),
+            section["name"],
+            lambda name: name != section["name"] and self.save_section(section, {"name": name}),
+        )
+
+    def create_section_at(self, scene_pos, parent=""):
+        """Name a new section in place; it is created where it was asked for, in free space."""
+        origin = self.boxes[parent] if parent in self.boxes else {"x": 0, "y": 0}
+        x, y = self.spot_for(parent, scene_pos.x() - origin["x"], scene_pos.y() - origin["y"])
+        window = self.window
+
+        def save(name):
+            created = window.execute(
+                "section.save",
+                {
+                    "project_id": self.project_id,
+                    "name": name,
+                    "parent_id": parent,
+                    "placed": 1,
+                    "x": x,
+                    "y": y,
+                    "sort_order": len(self.sections),
+                },
+                refresh=False,
+            )
+            if isinstance(created, dict):
+                window.undo_action = lambda: window.execute("section.remove", {"id": created["id"]})
+            window.refresh()
+
+        return self.ask_name(QPointF(origin["x"] + x + 8, origin["y"] + y + 4), "", save)
+
+    def add_section_in_view(self):
+        """+ Section: a new root section near the top left of what is on screen."""
+        corner = self.mapToScene(self.viewport().rect().topLeft()) + QPointF(24, 24)
+        return self.create_section_at(QPointF(max(0, corner.x()), max(0, corner.y())))
+
+    def remove_section(self, section):
+        tickets = [t for t, sid in self.plan["section_of"].items() if sid == section["id"]]
+        nested = [s for s in self.sections if s.get("parent_id") == section["id"]]
+        message = "Remove the section " + section["name"] + "?\n\n"
+        message += (
+            str(len(tickets)) + " ticket(s) go back to automatic placement (Unsorted unless a rule matches)."
+            if tickets
+            else "It holds no tickets."
+        )
+        if nested:
+            message += "\n" + str(len(nested)) + " nested section(s) move up one level."
+        message += "\nTickets keep their labels and fields; nothing is deleted."
+        if (
+            QMessageBox.question(
+                self.window,
+                "Remove section",
+                message + "\n\nCtrl+Z can undo it.",
+                QMessageBox.Yes | QMessageBox.Cancel,
+                QMessageBox.Cancel,
+            )
+            != QMessageBox.Yes
+        ):
+            return
+        originals = [("section", section)]
+        originals += [
+            ("section", s)
+            for s in self.sections
+            if s["id"] != section["id"]
+            and (s.get("parent_id") == section["id"] or section["id"] in s.get("predecessor_ids", []))
+        ]
+        originals += [("placement", self.placements[t]) for t in tickets if t in self.placements]
+        QTimer.singleShot(0, lambda: self.remember_then("section.remove", {"id": section["id"]}, originals))
+
+    def group_tickets(self, ticket_ids):
+        """Make a new section holding these tickets, inside their section when they share one."""
+        ticket_ids = [t for t in ticket_ids if t in self.nodes or t in self.plan["section_of"]]
+        if not ticket_ids:
+            return
+        homes = {self.plan["section_of"].get(t, "") for t in ticket_ids}
+        parent = homes.pop() if len(homes) == 1 else ""
+        parent = parent if parent in self.boxes else ""
+        origin = self.boxes[parent] if parent else {"x": 0, "y": 0}
+        corner = min(
+            (self.nodes[t].pos() for t in ticket_ids if t in self.nodes),
+            key=lambda p: (p.y(), p.x()),
+            default=QPointF(),
+        )
+        height = ML.CONTENT_Y + len(ticket_ids) * (CARD_HEIGHT + ML.CARD_GAP) + 12
+        x, y = self.spot_for(parent, corner.x() - origin["x"], corner.y() - origin["y"], GROUP_WIDTH, height)
+        by_id = {t["id"]: t for t in self.tickets}
+        originals = [("placement", self.placements[t]) for t in ticket_ids if t in self.placements]
+        originals += [("ticket", by_id[t]) for t in ticket_ids if t in by_id]
+        undo = [self.remember(kind, record) for kind, record in originals]
+        window = self.window
+
+        def commit():
+            created = window.execute(
+                "section.group",
+                {
+                    "section": {
+                        "name": "New section",
+                        "parent_id": parent,
+                        "placed": 1,
+                        "x": x,
+                        "y": y,
+                        "sort_order": len(self.sections),
+                    },
+                    "ticket_ids": ticket_ids,
+                },
+                refresh=False,
+            )
+            if isinstance(created, dict):
+
+                def undo_group():
+                    window.execute("map.restore", {"records": undo}, refresh=False)
+                    window.execute("section.remove", {"id": created["id"]})
+
+                window.undo_action = undo_group
+            window.refresh()
+            current = getattr(window, "map", None)
+            if (
+                isinstance(created, dict)
+                and isinstance(current, ProjectMap)
+                and created["id"] in current.headers
+            ):
+                current.rename_section(created)
+
+        QTimer.singleShot(0, commit)
+
+    def mouseDoubleClickEvent(self, event):
+        at = event.position().toPoint()
+        item = self.itemAt(at)
+        if event.button() == Qt.LeftButton and (item is None or item in self.region_items.values()):
+            pos = self.mapToScene(at)
+            inside = [
+                (rect.width() * rect.height(), section["id"])
+                for section, rect in self.regions
+                if rect.contains(pos) and not self.boxes[section["id"]]["collapsed"]
+            ]
+            self.create_section_at(pos, min(inside)[1] if inside else "")
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
     def say(self, text):
         if hasattr(self.window, "toast"):
             self.window.toast.setText(text)
@@ -1023,24 +1350,7 @@ class ProjectMap(QGraphicsView):
         if snap:
             x, y = ML.snap(x), ML.snap(y)
         parent = box["parent"]
-        others = [
-            (*other["rel"], other["width"], other["height"])
-            for key, other in self.boxes.items()
-            if key != sid and other["parent"] == parent
-        ]
-        if parent:
-            # A nested section keeps clear of the cards its parent holds.
-            origin = self.boxes[parent]
-            others += [
-                (
-                    node.pos().x() - origin["x"] - 4,
-                    node.pos().y() - origin["y"] - 4,
-                    CARD_WIDTH + 8,
-                    CARD_HEIGHT + 8,
-                )
-                for tid, node in self.nodes.items()
-                if self.node_sections.get(tid) == parent
-            ]
+        others = self.sibling_obstacles(parent, sid)
         minimum = (ML.NEST_X, ML.HEADER_HEIGHT) if parent else (0, 0)
         x, y = ML.free_spot((x, y, box["width"], box["height"]), others, minimum)
         if section.get("placed") and (x, y) == (section.get("x"), section.get("y")):
@@ -1347,6 +1657,12 @@ class ProjectMap(QGraphicsView):
             super().wheelEvent(event)
 
     def keyPressEvent(self, event):
+        if event.key() == Qt.Key_F2 and self.current_section:
+            section = next((s for s in self.sections if s["id"] == self.current_section), None)
+            if section:
+                self.rename_section(section)
+                event.accept()
+                return
         if event.modifiers() & Qt.ControlModifier and event.key() in (
             Qt.Key_Plus,
             Qt.Key_Equal,

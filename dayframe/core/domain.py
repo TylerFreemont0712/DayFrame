@@ -35,6 +35,8 @@ FILE_OWNERS = ("ticket", "event", "receipt")
 # Receipts (D-091) stay on the device that holds them: the record and its files are device-only.
 RECEIPT_STATES = ("to_submit", "submitted", "reimbursed")
 RECEIPT_LINKS = ("", "ticket", "event", "project")
+# Section colors are names; each theme decides the shade.
+SECTION_COLORS = ("", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "grey")
 FILE_ROLES = ("source", "reference", "glossary", "output", "delivered", "receipt", "other")
 # Device-only parts use their own id space, so content shared with a synced file can never
 # make a device-only file reach the hub, or the other way round.
@@ -341,6 +343,8 @@ def validate(kind, data):
             raise ValueError("Link a receipt to a ticket, an event or a project.")
         if data.get("invoice_number") and not invoice_number(data["invoice_number"]):
             raise ValueError("An invoice registration number is T followed by 13 digits.")
+    if kind == "section" and "color" in data and data["color"] not in SECTION_COLORS:
+        raise ValueError("Choose one of the section colors.")
     if kind in ("file", "file_part") and "sha256" in data and not sha256_hex(data["sha256"]):
         raise ValueError("Invalid file hash.")
     if kind == "relation":

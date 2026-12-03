@@ -47,7 +47,7 @@ Parentage is separate from dependencies and does not change status/blocking. The
 
 Solid accent lines show parent → child; dashed amber lines show prerequisites; dotted purple lines show section sequence. A link starts at a dot on its source and ends in an arrowhead on its target, meeting both at a right angle; links that share a side of a card are spread along it. Routes are smooth curves where the way is clear and rounded steps along the channels between columns and rows where a card is in the way. Borders show containment. Parent and sequence cycles/cross-project links are rejected locally and on the Python hub.
 
-Ticket context actions: Open, Start timer, Schedule, Create child, Complete, Remove parent. Section context actions: Edit, Add subsection, Tidy section, Fit to contents, Move to root, Clear sequence. The inspector exposes parent and child navigation.
+Ticket context actions: Open, Start timer, Schedule, Create child, Complete, Remove parent. Section context actions: Rename, Rules…, Add subsection, Color, Tidy section, Fit to contents, Move to root, Clear sequence, Remove section…. Card context actions add Group into new section. Double-click empty canvas (or the empty part of a section) to name a new section in place; double-click a header or press F2 after clicking it to rename. Enter saves the name, Escape cancels. The inspector exposes parent and child navigation.
 
 ## Unsorted and compatibility
 

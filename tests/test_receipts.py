@@ -164,7 +164,7 @@ class ReceiptStoreTests(unittest.TestCase):
             db.execute("DELETE FROM schema_migrations WHERE version>7")
         self.s = Store(root)
         self.assertTrue(self.s.restore_session())
-        self.assertEqual(self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 8)
+        self.assertEqual(self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 9)
         self.assertEqual(self.s.list("receipt"), [])
         self.add("b.pdf")
         self.s.command("workspace.clear")

@@ -1,6 +1,6 @@
 # Persistent Data Model
 
-Status: complete-product logical model. The current normalized foundation schema is implemented in dayframe/data/schema.sql and dayframe/data/store.py, migration version 8. Entity families listed here include future features; [CURRENT_STATUS.md](../status/CURRENT_STATUS.md) identifies what is delivered. The hub stores validated canonical entity revisions separately from client projections.
+Status: complete-product logical model. The current normalized foundation schema is implemented in dayframe/data/schema.sql and dayframe/data/store.py, migration version 9. Entity families listed here include future features; [CURRENT_STATUS.md](../status/CURRENT_STATUS.md) identifies what is delivered. The hub stores validated canonical entity revisions separately from client projections.
 
 ## Global conventions
 
@@ -126,6 +126,12 @@ Removing a file archives its record (Undo restores it); its parts stay, like oth
 `notices` is this device's notification history (reminders and system messages). It is not a sync kind, has no outbox rows, and keeps 30 days.
 
 The hub pages `/pull` responses at about 2.5 MB, so a page of file parts and screenshots stays under the client's 4 MB response limit; a page always carries at least one change.
+
+## Section colors and removal in schema 9
+
+`map_sections` gains `color` (empty, or one of red, orange, yellow, green, teal, blue, purple, pink, grey; each theme picks the shade) and `archived`. Removing a section archives it in one transaction: its nested sections move up to its parent and return to automatic position, before/after links to it are dropped, and its cards go back to automatic placement (Unsorted unless a rule matches). A removed section's rule no longer places cards, and this device refuses to place a card in it; a placement synced from a device that had not heard of the removal is kept and shows the card in Unsorted. Undo restores the saved records. Version 8 profiles migrate by adding the two columns.
+
+Layout-only map edits use `map.save`, which accepts only section `x`, `y`, `width`, `height`, `placed` and placement `x`, `y`, so a move or resize can never reclassify a ticket. `section.group` creates a section and places the chosen tickets in it in one step.
 
 ## Receipts in schema 8
 

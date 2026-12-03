@@ -17,6 +17,7 @@ from datetime import date, timedelta
 from importlib.resources import files
 from pathlib import Path
 from ..core import domain as D
+from ..core import map_layout as ML
 from ..core import preferences
 
 
@@ -101,7 +102,12 @@ SCHEMA8_TABLES = (
     "PRIMARY KEY(account_id,id))",
     "CREATE INDEX IF NOT EXISTS receipts_date ON receipts(account_id,date)",
 )
-SCHEMA_VERSION = 8
+# Schema 9: section colors, and sections can be removed (archived) with Undo.
+SCHEMA9_COLUMNS = (
+    ("map_sections", "color", "TEXT NOT NULL DEFAULT ''"),
+    ("map_sections", "archived", "INTEGER NOT NULL DEFAULT 0"),
+)
+SCHEMA_VERSION = 9
 WINDOWS_RESERVED = {
     "CON",
     "PRN",
@@ -246,6 +252,13 @@ class Store:
                 for statement in SCHEMA8_TABLES:
                     self.db.execute(statement)
                 self.db.execute("INSERT INTO schema_migrations VALUES(8)")
+        if version < 9:
+            with self.atomic():
+                for table, field, definition in SCHEMA9_COLUMNS:
+                    columns = {row[1] for row in self.db.execute("PRAGMA table_info(" + table + ")")}
+                    if field not in columns:
+                        self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
+                self.db.execute("INSERT INTO schema_migrations VALUES(9)")
 
     def remember_session(self):
         """Remember trusted local access without storing a password or syncing it.
@@ -477,6 +490,10 @@ class Store:
                 section = self.read("section", next_record["section_id"])
                 if not section or section["project_id"] != ticket["project_id"]:
                     raise ValueError("Section belongs to another project.")
+                # A device that has not heard of the removal yet may still send a placement.
+                moved = not old or old["section_id"] != next_record["section_id"]
+                if queue and moved and section["archived"]:
+                    raise ValueError("That section was removed.")
         if kind == "ticket" and queue:
             # Lifecycle times feed the Tickets overview. Only local edits set them; synced
             # records keep the values from the device that made the change.
@@ -750,7 +767,9 @@ class Store:
         placement = next((p for p in self.list("placement") if p["ticket_id"] == ticket["id"]), None)
         if placement and placement["manual"]:
             return
-        sections = [s for s in self.list("section") if s["project_id"] == ticket["project_id"]]
+        sections = [
+            s for s in self.list("section") if s["project_id"] == ticket["project_id"] and not s["archived"]
+        ]
         hierarchy = list(sections)
         sections.sort(key=lambda s: (-len(D.section_path(hierarchy, s["id"])), s["sort_order"], s["id"]))
         section = next(
@@ -948,6 +967,56 @@ class Store:
                         raise ValueError("That map item no longer exists.")
                     self._save(record["kind"], record["data"])
                 return True
+            if method == "section.remove":
+                # Nested sections move up a level and cards go back to automatic placement
+                # (Unsorted unless a rule matches). The record is kept, archived, for Undo.
+                section = self.read("section", p["id"])
+                if not section or section["archived"]:
+                    raise ValueError("That section was already removed.")
+                for other in self.list("section"):
+                    if other["archived"] or other["id"] == section["id"]:
+                        continue
+                    patch = {}
+                    if other["parent_id"] == section["id"]:
+                        patch.update(parent_id=section["parent_id"], placed=0, x=0, y=0)
+                    if section["id"] in other["predecessor_ids"]:
+                        patch["predecessor_ids"] = [x for x in other["predecessor_ids"] if x != section["id"]]
+                    if patch:
+                        self._save("section", {"id": other["id"], **patch})
+                released = []
+                for placement in self.list("placement"):
+                    if placement["section_id"] == section["id"]:
+                        self._save(
+                            "placement",
+                            {"id": placement["id"], "section_id": "", "manual": 0, "x": 0, "y": 0},
+                        )
+                        released.append(placement["ticket_id"])
+                removed = self._save(
+                    "section", {"id": section["id"], "archived": 1, "parent_id": "", "predecessor_ids": []}
+                )
+                for ticket_id in released:
+                    self.auto_placement(self.read("ticket", ticket_id))
+                return removed
+            if method == "section.group":
+                # A new section and the chosen cards moved into it, in one step.
+                tickets = [self.read("ticket", ticket_id) for ticket_id in dict.fromkeys(p["ticket_ids"])]
+                if not tickets or any(not t or t["archived"] for t in tickets):
+                    raise ValueError("Choose the tickets to group.")
+                if len({t["project_id"] for t in tickets}) != 1:
+                    raise ValueError("Choose tickets from one project.")
+                section = self._save("section", {**p["section"], "project_id": tickets[0]["project_id"]})
+                for index, ticket in enumerate(tickets):
+                    self.command(
+                        "placement.save",
+                        {
+                            "ticket_id": ticket["id"],
+                            "section_id": section["id"],
+                            "manual": 1,
+                            "x": 0,
+                            "y": index * (ML.CARD_HEIGHT + ML.CARD_GAP),
+                        },
+                    )
+                return section
             if method == "map.restore":
                 for record in p["records"]:
                     self._save(record["kind"], record["data"])

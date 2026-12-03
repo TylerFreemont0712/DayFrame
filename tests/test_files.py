@@ -292,7 +292,7 @@ class RecordTests(unittest.TestCase):
             db.execute("DELETE FROM schema_migrations WHERE version>6")
         self.s = Store(root)
         self.assertTrue(self.s.restore_session())
-        self.assertEqual(self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 8)
+        self.assertEqual(self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 9)
         kept = self.s.read("ticket", t["id"])
         self.assertEqual((kept["ticket_type"], kept["details"], kept["reminders"]), ("task", {}, []))
         self.assertEqual(self.s.read("section", section["id"])["placed"], 0)
@@ -302,11 +302,11 @@ class RecordTests(unittest.TestCase):
         root = self.s.root
         self.s.close()
         with closing(sqlite3.connect(root / "timemanager.db")) as db, db:
-            db.execute("INSERT INTO schema_migrations VALUES(9)")
+            db.execute("INSERT INTO schema_migrations VALUES(10)")
         with self.assertRaisesRegex(ValueError, "newer DayFrame"):
             Store(root)
         with closing(sqlite3.connect(root / "timemanager.db")) as db, db:
-            db.execute("DELETE FROM schema_migrations WHERE version=9")
+            db.execute("DELETE FROM schema_migrations WHERE version=10")
         self.s = Store(root)
 
     def test_notices_are_recorded_once_and_stay_local(self):
