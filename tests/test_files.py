@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -182,6 +183,54 @@ class RecordTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             D.validate("file", {"size": D.MAX_FILE_BYTES + 1})
 
+    def test_local_copies_are_reused_and_refreshed(self):
+        t = self.ticket()
+        record = self.s.command("file.add", {"owner_id": t["id"], "name": "CON.txt", "content": b"stored"})
+        first = self.s.file_copy(record["id"])
+        self.assertEqual(first.name, "_CON.txt")
+        self.assertTrue(first.is_relative_to(self.s.root / "files"))
+        self.assertEqual(first.read_bytes(), b"stored")
+        stamp = first.stat().st_mtime_ns
+        self.assertEqual(self.s.file_copy(record["id"]), first)
+        self.assertEqual(first.stat().st_mtime_ns, stamp)
+        # An edited copy of the same size is replaced by the stored content.
+        first.write_bytes(b"edited")
+        self.assertEqual(self.s.file_copy(record["id"]).read_bytes(), b"stored")
+        self.assertEqual([p.name for p in first.parent.iterdir()], ["_CON.txt"])
+        with self.assertRaisesRegex(ValueError, "not found"):
+            self.s.file_copy("missing")
+        self.s.command("workspace.clear")
+        self.assertFalse((self.s.root / "files").exists())
+
+    def test_batch_file_changes_are_all_or_nothing(self):
+        t = self.ticket()
+        a, b = (
+            self.s.command("file.add", {"owner_id": t["id"], "name": n, "content": n.encode()})
+            for n in ("a.txt", "b.txt")
+        )
+        self.s.command(
+            "file.save_many",
+            {"files": [{"id": a["id"], "role": "glossary"}, {"id": b["id"], "role": "glossary"}]},
+        )
+        self.assertEqual({self.s.read("file", i)["role"] for i in (a["id"], b["id"])}, {"glossary"})
+        with self.assertRaises(ValueError):
+            self.s.command(
+                "file.save_many",
+                {"files": [{"id": a["id"], "role": "output"}, {"id": b["id"], "role": "bad"}]},
+            )
+        self.assertEqual(self.s.read("file", a["id"])["role"], "glossary")
+        with self.assertRaises(ValueError):
+            self.s.command(
+                "file.add_many",
+                {
+                    "files": [
+                        {"owner_id": t["id"], "name": "c.txt", "content": b"c"},
+                        {"owner_id": "missing", "name": "d.txt", "content": b"d"},
+                    ]
+                },
+            )
+        self.assertEqual(len(self.s.list("file")), 2)
+
     def test_damaged_or_missing_parts_are_reported(self):
         t = self.ticket()
         record = self.s.command("file.add", {"owner_id": t["id"], "name": "a.bin", "content": b"abc" * 1000})
@@ -224,7 +273,7 @@ class RecordTests(unittest.TestCase):
         section = self.s.command("section.save", {"project_id": self.p["id"], "name": "Kept section"})
         root = self.s.root
         self.s.close()
-        with sqlite3.connect(root / "timemanager.db") as db:
+        with closing(sqlite3.connect(root / "timemanager.db")) as db, db:
             for table in ("ticket_relations", "ticket_templates", "files", "file_parts", "notices"):
                 db.execute("DROP TABLE " + table)
             for table, field in (
@@ -252,11 +301,11 @@ class RecordTests(unittest.TestCase):
     def test_newer_database_is_refused(self):
         root = self.s.root
         self.s.close()
-        with sqlite3.connect(root / "timemanager.db") as db:
+        with closing(sqlite3.connect(root / "timemanager.db")) as db, db:
             db.execute("INSERT INTO schema_migrations VALUES(8)")
         with self.assertRaisesRegex(ValueError, "newer DayFrame"):
             Store(root)
-        with sqlite3.connect(root / "timemanager.db") as db:
+        with closing(sqlite3.connect(root / "timemanager.db")) as db, db:
             db.execute("DELETE FROM schema_migrations WHERE version=8")
         self.s = Store(root)
 
@@ -387,6 +436,172 @@ class FileSyncTests(unittest.TestCase):
         self.assertEqual(self.a.read("event", event["id"])["details"], expected)
         self.assertEqual(self.b.read("event", event["id"])["details"], expected)
         self.assertEqual(self.b.snapshot()["conflicts"], [])
+
+
+class FilesUiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        from dayframe.ui.window import DayFrame
+
+        self.root = BASE / uuid.uuid4().hex
+        self.s = Store(self.root / "profile")
+        self.s.register("demo", "pw")
+        self.s.command("demo.load")
+        self.w = DayFrame(self.s)
+        self.w.sync.persist_tokens = False
+        self.w.show()
+        self.ticket = next(t for t in self.s.list("ticket") if t["status"] == "doing")
+        self.w.open_ticket_details(self.ticket["id"])
+        self.settle()
+        self.outside = self.root / "outside"
+        self.outside.mkdir(parents=True)
+
+    def tearDown(self):
+        from PySide6.QtCore import QEvent, QThreadPool
+
+        QThreadPool.globalInstance().waitForDone()
+        self.w.close()
+        self.w.deleteLater()
+        self.w = None
+        self.app.processEvents()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.s.close()
+
+    def settle(self):
+        from PySide6.QtCore import QThreadPool
+
+        for _ in range(5):
+            QThreadPool.globalInstance().waitForDone()
+            self.app.processEvents()
+
+    def file_list(self):
+        from dayframe.ui.views.files import FileList
+
+        # Lists from earlier page builds are hidden and waiting to be deleted.
+        lists = [w for w in self.w.workspace.findChildren(FileList) if w.isVisible()]
+        self.assertEqual(len(lists), 1)
+        return lists[0]
+
+    def make(self, name, content):
+        path = self.outside / name
+        path.write_bytes(content)
+        return path
+
+    def files(self):
+        return [f for f in self.s.list("file") if not f["archived"]]
+
+    def test_add_files_show_in_the_sidebar_and_undo(self):
+        self.assertEqual(self.file_list().count(), 0)
+        paths = [self.make("brief.docx", b"brief"), self.make("terms.csv", b"a,b")]
+        self.w.add_files("ticket", self.ticket["id"], [*map(str, paths), str(self.outside)])
+        self.settle()
+        stored = self.files()
+        self.assertEqual(sorted(f["name"] for f in stored), ["brief.docx", "terms.csv"])
+        self.assertTrue(all(f["owner_id"] == self.ticket["id"] and not f["device_only"] for f in stored))
+        self.assertIn("skipped 1 folder", self.w.toast.text())
+        files = self.file_list()
+        self.assertEqual(files.count(), 2)
+        self.assertIn("Double-click to open", files.item(0).toolTip())
+        self.w.undo()
+        self.settle()
+        self.assertEqual(self.files(), [])
+        self.assertEqual(self.file_list().count(), 0)
+
+    def test_device_only_choice_and_limits(self):
+        from unittest.mock import patch as mock
+        from PySide6.QtWidgets import QCheckBox
+        from dayframe.ui.window import files as window_files
+
+        box = next(b for b in self.w.workspace.findChildren(QCheckBox) if "device only" in b.text())
+        box.setChecked(True)
+        self.assertTrue(self.file_list().device_only())
+        pending = self.s.snapshot()["pending"]
+        self.w.add_files("ticket", self.ticket["id"], [str(self.make("receipt.pdf", b"%PDF"))], True)
+        self.settle()
+        self.assertEqual(self.files()[0]["device_only"], 1)
+        self.assertEqual(self.s.snapshot()["pending"], pending)
+        self.assertIn("this device only", self.w.toast.text())
+        self.assertIn("never synced", self.file_list().item(0).toolTip())
+        with mock.object(D, "MAX_FILE_BYTES", 3), mock.object(window_files, "error") as shown:
+            self.w.add_files("ticket", self.ticket["id"], [str(self.make("big.bin", b"1234"))])
+        self.assertIn("big.bin", shown.call_args[0][1])
+        self.w.add_files("ticket", self.ticket["id"], [str(self.outside)])
+        self.assertIn("Folders cannot be attached", self.w.toast.text())
+        self.settle()
+        self.assertEqual(len(self.files()), 1)
+
+    def test_drop_in_and_drag_out(self):
+        from unittest.mock import MagicMock, patch as mock
+        from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+        from PySide6.QtGui import QDropEvent
+        from dayframe.ui.views import files as view
+
+        path = self.make("notes.txt", b"dropped")
+        data = QMimeData()
+        data.setUrls([QUrl.fromLocalFile(str(path)), QUrl("https://example.invalid/x")])
+        files = self.file_list()
+        drop = QDropEvent(QPointF(5, 5), Qt.CopyAction, data, Qt.LeftButton, Qt.NoModifier)
+        files.dropEvent(drop)
+        self.settle()
+        self.assertEqual([f["name"] for f in self.files()], ["notes.txt"])
+        files = self.file_list()
+        files.item(0).setSelected(True)
+        with mock.object(view, "QDrag") as drag:
+            drag.return_value = MagicMock()
+            files.startDrag(Qt.CopyAction)
+        mime = drag.return_value.setMimeData.call_args[0][0]
+        copy = Path(mime.urls()[0].toLocalFile())
+        self.assertEqual(copy.read_bytes(), b"dropped")
+        self.assertTrue(copy.is_relative_to(self.s.root / "files"))
+        drag.return_value.exec.assert_called_once_with(Qt.CopyAction)
+
+    def test_rename_role_remove_and_open(self):
+        from unittest.mock import patch as mock
+        from dayframe.ui.window import files as window_files
+
+        self.w.add_files(
+            "ticket", self.ticket["id"], [str(self.make("draft.docx", b"d")), str(self.make("run.bat", b"x"))]
+        )
+        self.settle()
+        draft = next(f for f in self.files() if f["name"] == "draft.docx")
+        script = next(f for f in self.files() if f["name"] == "run.bat")
+        with mock.object(window_files, "ask_text", return_value="final"):
+            self.w.rename_file(draft["id"])
+        self.assertEqual(self.s.read("file", draft["id"])["name"], "final.docx")
+        self.w.undo()
+        self.assertEqual(self.s.read("file", draft["id"])["name"], "draft.docx")
+        self.w.set_file_role([draft["id"], script["id"]], "reference")
+        self.assertEqual({f["role"] for f in self.files()}, {"reference"})
+        self.w.undo()
+        self.assertEqual({f["role"] for f in self.files()}, {"other"})
+        with mock.object(window_files.QDesktopServices, "openUrl") as opened:
+            with mock.object(window_files, "confirm", return_value=False) as asked:
+                self.w.open_file(script["id"])
+            asked.assert_called_once()
+            opened.assert_not_called()
+            self.w.open_file(draft["id"])
+            self.assertEqual(Path(opened.call_args[0][0].toLocalFile()).read_bytes(), b"d")
+        self.assertIn("not saved", self.w.toast.text())
+        with mock.object(window_files, "confirm", return_value=True):
+            self.w.remove_files([draft["id"], script["id"]])
+        self.assertEqual(self.files(), [])
+        self.w.undo()
+        self.assertEqual(len(self.files()), 2)
+
+    def test_inspector_counts_files(self):
+        from PySide6.QtWidgets import QLabel
+
+        self.s.command("file.add", {"owner_id": self.ticket["id"], "name": "a.txt", "content": b"a"})
+        self.w.navigate("Projects")
+        self.w.select_ticket(self.ticket["id"])
+        self.settle()
+        labels = [x.text() for x in self.w.inspector.findChildren(QLabel)]
+        self.assertIn("Files", labels)
 
 
 if __name__ == "__main__":

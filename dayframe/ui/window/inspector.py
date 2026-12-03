@@ -84,6 +84,10 @@ class InspectorMixin:
             key=lambda b: (b["date"], b["start_time"]),
         )
         comments = sum(p["ticket_id"] == t["id"] and not p["archived"] for p in self.data.get("post", []))
+        files = sum(
+            f["owner_kind"] == "ticket" and f["owner_id"] == t["id"] and not f["archived"]
+            for f in self.data.get("file", [])
+        )
         rows = [
             (
                 "Due",
@@ -104,6 +108,7 @@ class InspectorMixin:
             ),
             ("Next work", (blocks[0]["date"][5:] + " " + blocks[0]["start_time"]) if blocks else "—"),
             ("Comments", str(comments) if comments else "—"),
+            ("Files", str(files) if files else "—"),
         ]
         if self.code_repo(t["project_id"]):
             rows.append(("Changesets", str(self.changeset_count(t["id"])) or "—"))

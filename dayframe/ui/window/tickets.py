@@ -40,6 +40,7 @@ from ..status import add_status_icons, status_icon
 from ..theme import CURRENT as C, icon
 from ..ticket_editor import TicketEditor
 from ..views.charts import BarList, ColumnChart, stat_tile
+from ..views.files import FileList
 from ..views.kanban import project_color
 from ..views.ticket_thread import MarkdownView, PasteEdit, Thumb, avatar, pending_thumb, prepare_image
 from ..widgets import ElidingLabel, button, column, combo, error, label, panel, row, scroll
@@ -936,6 +937,7 @@ class TicketsPage:
         bl.addWidget(label(str(len(entries)) + " time sessions · " + hours(tracked), "muted"))
         bl.addWidget(row(button("Schedule work", lambda: self.schedule_ticket(t), "calendar-plus"), None))
         side.addWidget(box)
+        self.ticket_files_panel(side, t)
         repo = self.code_repo(t["project_id"])
         if repo:
             box, bl = panel("Code")
@@ -951,6 +953,28 @@ class TicketsPage:
                 bl.addWidget(label("No changesets yet.", "muted"))
             bl.addWidget(row(button("Open in Code", lambda: self.open_code(t["id"]), "code"), None))
             side.addWidget(box)
+
+    def ticket_files_panel(self, side, t):
+        box, bl = panel("Files")
+        local = QCheckBox("Keep new files on this device only")
+        local.setChecked(self.files_device_only)
+        local.setToolTip(
+            "Files added while this is ticked are never sent to the sync hub or other devices.\n"
+            "Use it for work documents and receipts that must stay on this computer."
+        )
+        local.toggled.connect(self.toggle_files_device_only)
+        files = FileList(self, "ticket", t["id"], local.isChecked)
+        bl.addWidget(files)
+        bl.addWidget(local)
+        bl.addWidget(
+            row(
+                button(
+                    "Add files…", lambda: self.pick_files("ticket", t["id"], local.isChecked()), "paperclip"
+                ),
+                None,
+            )
+        )
+        side.addWidget(box)
 
     # Editing ----------------------------------------------------------------------------------
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add a Files panel to the ticket page. Drop files of any type onto it or choose Add files; drag files out of it into a browser upload or a folder; open, save a copy, rename, set a role (source, reference, glossary, output, delivered, receipt) or remove them with Undo. Files can be kept on this device only so they never sync. The inspector shows the file count. Opening a program or script asks first.
 - Move the database to schema 7: type-specific details and reminders for events and tickets, free Map section layout, related links, ticket templates, files of any type stored in parts, device-only files that never sync, and this device's notification history. Update the hub before syncing from a client on schema 7.
 - Release the source under the Apache License 2.0 and rewrite the README with install steps and current screenshots.
 

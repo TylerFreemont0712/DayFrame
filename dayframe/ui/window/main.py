@@ -27,6 +27,7 @@ from .capture import CaptureMixin
 from .code import CodePage
 from .code_repo import CodeRepoViews
 from .tickets import TicketsPage
+from .files import FilesMixin
 
 
 class DayFrame(
@@ -43,6 +44,7 @@ class DayFrame(
     CodePage,
     CodeRepoViews,
     CaptureMixin,
+    FilesMixin,
     QMainWindow,
 ):
     def __init__(self, store):

@@ -121,6 +121,8 @@ Map sections gain `x`, `y`, `width`, `height` and `placed` for free layout; `pla
 
 Device-only files (`device_only = 1`) and their parts are written without outbox rows, so nothing about them reaches the hub; their parts use the id prefix `local:`, so content shared with a synced file can never carry a device-only file to the hub. The hub refuses a device-only record if one is pushed anyway.
 
+Removing a file archives its record (Undo restores it); its parts stay, like other archived records. To open or drag a file out, `Store.file_copy` writes a copy to `<profile>/files/<first 16 hash characters>/<name>`, reuses it while its content still matches the hash, and rewrites it otherwise. These copies are a cache outside the database: they are not backed up or synced, and Clear workspace deletes the folder.
+
 `notices` is this device's notification history (reminders and system messages). It is not a sync kind, has no outbox rows, and keeps 30 days.
 
 The hub pages `/pull` responses at about 2.5 MB, so a page of file parts and screenshots stays under the client's 4 MB response limit; a page always carries at least one change.

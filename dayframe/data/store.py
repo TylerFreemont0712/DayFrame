@@ -7,6 +7,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import shutil
 import sqlite3
 import threading
 import time
@@ -91,6 +92,14 @@ SCHEMA7_TABLES = (
     "CREATE INDEX IF NOT EXISTS notices_time ON notices(account_id,created_at)",
 )
 SCHEMA_VERSION = 7
+WINDOWS_RESERVED = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *("COM%d" % n for n in range(1, 10)),
+    *("LPT%d" % n for n in range(1, 10)),
+}
 NOTICE_SOURCES = ("reminder", "system")
 NOTICE_DAYS = 30
 # Fields that identify a stored file's content and owner; they never change after saving.
@@ -634,6 +643,41 @@ class Store:
                 raise ValueError("This file is damaged: its content does not match its checksum.")
             return content
 
+    def file_copy(self, file_id):
+        """A copy of a stored file in this profile's files folder, for opening or dragging out.
+
+        The folder is named after the content hash, so a copy is written once and reused. A
+        copy that was edited after opening is replaced, so dragging out always gives the
+        stored content.
+        """
+        record = self.read("file", file_id)
+        if not record:
+            raise ValueError("File not found.")
+        name = record["name"]
+        if name.split(".")[0].upper() in WINDOWS_RESERVED:
+            name = "_" + name
+        folder = self.root / "files" / record["sha256"][:16]
+        target = folder / name
+        if target.is_file() and target.stat().st_size == record["size"]:
+            digest = hashlib.sha256()
+            with target.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() == record["sha256"]:
+                return target
+        content = self.read_file(file_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        temporary = folder / (".partial-" + uuid.uuid4().hex)
+        try:
+            temporary.write_bytes(content)
+            os.replace(temporary, target)
+        except PermissionError as exc:
+            # Windows refuses to replace a copy that another program has open.
+            raise ValueError("Close the open copy of " + record["name"] + " and try again.") from exc
+        finally:
+            temporary.unlink(missing_ok=True)
+        return target
+
     # Notifications (this device only) -----------------------------------------------------------
 
     def add_notice(self, notice_id, source, title, body="", target="", created_at=None):
@@ -781,6 +825,11 @@ class Store:
                 return self._save(direct[method], p)
             if method == "file.add":
                 return self._add_file(p)
+            if method == "file.add_many":
+                # Several files from one drop or file dialog are stored together or not at all.
+                return [self._add_file(item) for item in p["files"]]
+            if method == "file.save_many":
+                return [self._save("file", item) for item in p["files"]]
             if method == "relation.save":
                 # A related link has no direction; one id per pair lets two devices converge.
                 if "ticket_id" in p or "other_id" in p:
@@ -966,10 +1015,12 @@ class Store:
                         "UPDATE settings SET data=? WHERE account_id=?", (json.dumps(kept), account["id"])
                     )
             try:
-                # Hand the space used by screenshots and stored diffs back to the disk.
+                # Hand the space used by screenshots, stored diffs and files back to the disk.
                 self.db.execute("VACUUM")
             except sqlite3.Error:
                 pass
+            # Local copies made for opening files belong to the cleared records.
+            shutil.rmtree(self.root / "files", ignore_errors=True)
             return {"backup": str(target), "removed": counts}
 
     def import_database(self, source):

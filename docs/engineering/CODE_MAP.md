@@ -72,6 +72,7 @@ Import direction is one way: `ui → sync → data → core`, `ui → code → c
 | capture.py | `CaptureMixin` | `quick_add` for new and existing tickets/events |
 | code.py | `CodePage` | `show_code`, `open_code`, repository connection, status and `code_load` caches, git actions, Tickets tab and changesets, GitHub tab |
 | code_repo.py | `CodeRepoViews` | Code page Working tree (stage/unstage/discard), History (commit graph and commit details) and Branches tabs |
+| files.py | `FilesMixin` | files on tickets and events: `add_files` (read in the background, saved together), `open_file`, `file_paths` (local copies for dragging out), Show in folder, Save a copy, rename, role, remove with Undo |
 
 Page dispatch is by name: `refresh_page()` calls `getattr(self, "show_" + self.page.lower())()`, so a page called "Time" must provide `show_time`. The navigation rail in `shell.py` lists the pages.
 
@@ -104,6 +105,7 @@ Each widget in `ui/views/` takes the window as its first argument and stores it 
 | home.py `WeekStrip`, `CountdownTiles`, `StatChip`, event symbols | today.py, shell.py (`tick`) | `data`, `home_select_day`, `quick_add`, `open_calendar_item` |
 | charts.py `ColumnChart`, `BarList`, `stat_tile` | tickets.py | none |
 | ticket_thread.py `MarkdownView`, `Thumb`, `PasteEdit`, `prepare_image` | tickets.py | `store` (reads attachment images) |
+| files.py `FileList` | tickets.py | `data`, `add_files`, `file_paths`, `open_file`, `save_file_as`, `show_file_in_folder`, `rename_file`, `set_file_role`, `remove_files` |
 | diff_view.py `ChangeBrowser`, `DiffCanvas`, `StatBar` | code.py, code_repo.py | none; state dict owned by the page |
 | commit_graph.py `CommitGraph` | code_repo.py | none |
 | code_cards.py `TicketCards`, `ChangesetStrip` | code.py | `data`, `code_ticket`, `code_item` |
@@ -118,7 +120,7 @@ All user changes go through `Store.command(method, payload)` (usually via `windo
 | What | Thread | Notes |
 |---|---|---|
 | All widgets, painting, `Store` reads/writes from the UI | GUI thread | Qt widgets are never touched off the GUI thread |
-| `window.run_async(fn, done)` | QThreadPool worker | used for login/register (password hashing), LAN import/pairing, local password change, sync runs. `Worker.signals.done/failed` are queued back to the GUI thread, where `done(result)` runs |
+| `window.run_async(fn, done)` | QThreadPool worker | used for login/register (password hashing), LAN import/pairing, local password change, sync runs, and reading and storing added files. `Worker.signals.done/failed` are queued back to the GUI thread, where `done(result)` runs |
 | `Store` | any | one SQLite connection with `check_same_thread=False`, guarded by `Store.lock` (RLock); `atomic()` holds it for the whole transaction |
 | `Sync` | worker | `Sync.guard` (Lock) prevents overlapping runs |
 | `Hub` | its own threads | `ThreadingHTTPServer` in a daemon thread; `Hub.lock` (RLock) serializes database work |
@@ -133,4 +135,4 @@ The window refuses to close or log out while `self.jobs` is non-empty, so a work
 
 ## Tests
 
-`tests/` mirrors the layers: `test_store.py`, `test_sync.py` (client and hub together), `test_palettes.py`, `test_preferences.py` (preferences, custom colors, time zones) for core/data; `test_ui.py`, `test_home.py`, `test_kanban.py`, `test_map_ui.py`, `test_calendar_map.py`, `test_dialogs.py`, `test_settings.py`, `test_capture_polish.py`, `test_code_ui.py` for the window and views; `test_code.py` for the git runner, GitHub client and code records; `test_files.py` for schema 7 records (details, reminders, related links, templates, files, device-only files, notices) and their sync; `test_kinds.py` for the kinds registry and the details form; `test_branding.py` for stable runtime identifiers. `check_native_frame.py` is a manual Windows check, not part of discovery. Every test creates its own profile under `build/test-data/`.
+`tests/` mirrors the layers: `test_store.py`, `test_sync.py` (client and hub together), `test_palettes.py`, `test_preferences.py` (preferences, custom colors, time zones) for core/data; `test_ui.py`, `test_home.py`, `test_kanban.py`, `test_map_ui.py`, `test_calendar_map.py`, `test_dialogs.py`, `test_settings.py`, `test_capture_polish.py`, `test_code_ui.py` for the window and views; `test_code.py` for the git runner, GitHub client and code records; `test_files.py` for schema 7 records (details, reminders, related links, templates, files, device-only files, notices), their sync, local file copies and the ticket Files panel; `test_kinds.py` for the kinds registry and the details form; `test_branding.py` for stable runtime identifiers. `check_native_frame.py` is a manual Windows check, not part of discovery. Every test creates its own profile under `build/test-data/`.

@@ -35,7 +35,7 @@ The source is organized into layered subpackages with one module per window page
 
 ## Data and compatibility
 
-Schema 7 preserves saved records/passwords; databases on versions 1–6 migrate transactionally. Schema 7 (unreleased) adds type details, reminders, section layout, related links, templates, files and device-only notification history; update the hub before syncing from a schema 7 client. The storage is in place; the screens that use it arrive with the phases of [FEATURE_PLAN.md](FEATURE_PLAN.md). Import changes only the copied database. Established storage, session, keyring and sync identifiers are documented in [BRANDING.md](../operations/BRANDING.md). Notes data is retained with its UI hidden.
+Schema 7 preserves saved records/passwords; databases on versions 1–6 migrate transactionally. Schema 7 (unreleased) adds type details, reminders, section layout, related links, templates, files and device-only notification history; update the hub before syncing from a schema 7 client. The ticket page has a Files panel (drop in, drag out, open a local copy, rename, role, remove with Undo, device-only option); the other screens that use the new storage arrive with the phases of [FEATURE_PLAN.md](FEATURE_PLAN.md). File copies for opening and dragging out are written to the profile's `files` folder and checked against the stored hash; edits to a copy are not saved back. Verified on Windows from source with offscreen UI tests only; dragging into a real browser upload has not been tried yet. Import changes only the copied database. Established storage, session, keyring and sync identifiers are documented in [BRANDING.md](../operations/BRANDING.md). Notes data is retained with its UI hidden.
 
 ## Verification
 
