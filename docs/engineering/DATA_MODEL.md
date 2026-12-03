@@ -1,6 +1,6 @@
 # Persistent Data Model
 
-Status: complete-product logical model. The current normalized foundation schema is implemented in dayframe/data/schema.sql and dayframe/data/store.py, migration version 6. Entity families listed here include future features; [CURRENT_STATUS.md](../status/CURRENT_STATUS.md) identifies what is delivered. The hub stores validated canonical entity revisions separately from client projections.
+Status: complete-product logical model. The current normalized foundation schema is implemented in dayframe/data/schema.sql and dayframe/data/store.py, migration version 7. Entity families listed here include future features; [CURRENT_STATUS.md](../status/CURRENT_STATUS.md) identifies what is delivered. The hub stores validated canonical entity revisions separately from client projections.
 
 ## Global conventions
 
@@ -103,3 +103,24 @@ Checkout folders (`repoPaths`), the changeset applied on this device (`activeCha
 Tickets gain `created_at` and `completed_at` (milliseconds; 0 when unknown, as for tickets made before schema 6). The Store sets them on local edits only: `created_at` when a ticket is first saved, `completed_at` when its status becomes Complete, and 0 again when it leaves Complete. Synced records keep the values the originating device set, so two devices editing other fields never conflict over them. An explicit value in a save (imports, demo data) is kept.
 
 `posts` (kind `post`) are ticket comments: ticket, Markdown body (required, up to 100,000 characters), author name, `created_at`, `edited_at` and an archive flag. `attachments` (kind `attachment`) are screenshots: ticket, optional post on the same ticket, file name, media type (PNG or JPEG), base64 data, byte size, width, height, `created_at` and an archive flag. Encoded data is limited to 300,000 characters (about 220 KB of image) so a sync operation stays under the hub limit; the page shrinks and recompresses larger images before saving. Snapshots replace the data with `data_size`; views read the full record when they draw an image. Version 5 profiles migrate to 6 by adding the two columns and tables.
+
+
+## Implemented foundations in schema 7
+
+Schema 7 adds the storage that the [feature plan](../status/FEATURE_PLAN.md) builds on. Version 6 profiles migrate by adding the columns and tables below; existing records get the defaults.
+
+Events gain `details` and `reminders`; tickets gain `ticket_type` (default `task`), `details` and `reminders`. `details` is a JSON object of type-specific fields (at most 20,000 characters, keys up to 60 characters); each kind in `core/kinds.py` decides which keys it uses. Types are short lowercase names and are open-ended, so a newer device can add one without a hub update; views treat an unknown type as a plain event or task. `reminders` lists minutes before the event or deadline (at most five, up to 60 days, no repeats). Sync merges `details` key by key: two devices editing different keys never conflict, and the same key changed on both is a `details` conflict.
+
+Map sections gain `x`, `y`, `width`, `height` and `placed` for free layout; `placed` 0 keeps today's automatic layout.
+
+`ticket_relations` (kind `relation`) are non-blocking related links between two tickets of one project (D-022). A pair has one record whose id joins the two ticket ids in sorted order, so two devices that link the same pair converge; removing a link archives it.
+
+`ticket_templates` (kind `template`) hold a name, optional project, ticket type, title, description, priority, labels, estimate, checklist, details and up to 50 child tickets (title and estimate).
+
+`files` (kind `file`) and `file_parts` (kind `file_part`) store files of any type: a record with owner (ticket or event), optional comment, name, media type, size, SHA-256, part count, role (`source`, `reference`, `glossary`, `output`, `delivered`, `receipt`, `other`), the file it replaces, creation time, device-only flag and archive flag, and the content split into parts of 222,000 bytes (296,000 base64 characters), so each part fits one sync operation like a screenshot. Files are limited to 50 MB. Part ids are `sha256:index`, so identical content is stored once and two devices produce the same parts. Content, owner, hash, size and device-only flag never change after saving. Snapshots leave the parts out; `Store.read_file` joins them and checks the hash, and reports a file whose parts have not arrived yet as still syncing.
+
+Device-only files (`device_only = 1`) and their parts are written without outbox rows, so nothing about them reaches the hub; their parts use the id prefix `local:`, so content shared with a synced file can never carry a device-only file to the hub. The hub refuses a device-only record if one is pushed anyway.
+
+`notices` is this device's notification history (reminders and system messages). It is not a sync kind, has no outbox rows, and keeps 30 days.
+
+The hub pages `/pull` responses at about 2.5 MB, so a page of file parts and screenshots stays under the client's 4 MB response limit; a page always carries at least one change.

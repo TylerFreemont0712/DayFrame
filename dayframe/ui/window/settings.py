@@ -95,7 +95,9 @@ class SettingsPage:
 
     def sync_finished(self, result, quiet=False):
         latest = self.store.snapshot()
-        changed = any(latest[k] != self.data[k] for k in (*D.DEFINITIONS, "conflicts")) if self.data else True
+        changed = (
+            any(latest[k] != self.data[k] for k in (*D.SNAPSHOT_KINDS, "conflicts")) if self.data else True
+        )
         self.data = latest
         if changed:
             self.refresh_page()

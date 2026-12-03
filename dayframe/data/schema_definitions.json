@@ -33,10 +33,15 @@
       "dependencies",
       "parent_id",
       "created_at",
-      "completed_at"
+      "completed_at",
+      "ticket_type",
+      "details",
+      "reminders"
     ],
     "json": [
-      "checklist"
+      "checklist",
+      "details",
+      "reminders"
     ],
     "virtual": [
       "labels",
@@ -59,7 +64,10 @@
       "dependencies": [],
       "parent_id": "",
       "created_at": 0,
-      "completed_at": 0
+      "completed_at": 0,
+      "ticket_type": "task",
+      "details": {},
+      "reminders": []
     }
   },
   "event": {
@@ -77,7 +85,9 @@
       "location",
       "color",
       "recurrence",
-      "archived"
+      "archived",
+      "details",
+      "reminders"
     ],
     "defaults": {
       "title": "",
@@ -92,8 +102,14 @@
       "location": "",
       "color": "",
       "recurrence": "",
-      "archived": 0
-    }
+      "archived": 0,
+      "details": {},
+      "reminders": []
+    },
+    "json": [
+      "details",
+      "reminders"
+    ]
   },
   "note": {
     "table": "notes",
@@ -117,7 +133,12 @@
       "rule_value",
       "sort_order",
       "parent_id",
-      "predecessor_ids"
+      "predecessor_ids",
+      "x",
+      "y",
+      "width",
+      "height",
+      "placed"
     ],
     "defaults": {
       "project_id": "",
@@ -126,7 +147,12 @@
       "rule_value": "",
       "sort_order": 0,
       "parent_id": "",
-      "predecessor_ids": []
+      "predecessor_ids": [],
+      "x": 0,
+      "y": 0,
+      "width": 0,
+      "height": 0,
+      "placed": 0
     },
     "json": [
       "predecessor_ids"
@@ -295,5 +321,107 @@
     "heavy": [
       "data"
     ]
+  },
+  "relation": {
+    "table": "ticket_relations",
+    "fields": [
+      "ticket_id",
+      "other_id",
+      "archived"
+    ],
+    "defaults": {
+      "ticket_id": "",
+      "other_id": "",
+      "archived": 0
+    }
+  },
+  "template": {
+    "table": "ticket_templates",
+    "fields": [
+      "project_id",
+      "name",
+      "ticket_type",
+      "title",
+      "description",
+      "priority",
+      "labels",
+      "estimate_min",
+      "checklist",
+      "details",
+      "children",
+      "archived"
+    ],
+    "defaults": {
+      "project_id": "",
+      "name": "",
+      "ticket_type": "task",
+      "title": "",
+      "description": "",
+      "priority": "medium",
+      "labels": [],
+      "estimate_min": 0,
+      "checklist": [],
+      "details": {},
+      "children": [],
+      "archived": 0
+    },
+    "json": [
+      "labels",
+      "checklist",
+      "details",
+      "children"
+    ]
+  },
+  "file": {
+    "table": "files",
+    "fields": [
+      "owner_kind",
+      "owner_id",
+      "post_id",
+      "name",
+      "media_type",
+      "size",
+      "sha256",
+      "parts",
+      "role",
+      "version_of",
+      "created_at",
+      "device_only",
+      "archived"
+    ],
+    "defaults": {
+      "owner_kind": "ticket",
+      "owner_id": "",
+      "post_id": "",
+      "name": "",
+      "media_type": "application/octet-stream",
+      "size": 0,
+      "sha256": "",
+      "parts": 0,
+      "role": "other",
+      "version_of": "",
+      "created_at": 0,
+      "device_only": 0,
+      "archived": 0
+    }
+  },
+  "file_part": {
+    "table": "file_parts",
+    "fields": [
+      "sha256",
+      "idx",
+      "data",
+      "device_only"
+    ],
+    "defaults": {
+      "sha256": "",
+      "idx": 0,
+      "data": "",
+      "device_only": 0
+    },
+    "heavy": [
+      "data"
+    ],
+    "snapshot": false
   }
 }

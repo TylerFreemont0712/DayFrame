@@ -1,8 +1,11 @@
 """Transactional, account-scoped SQLite storage shared by native views and sync."""
 
 from __future__ import annotations
+import base64
 import copy
+import hashlib
 import json
+import mimetypes
 import os
 import sqlite3
 import threading
@@ -48,10 +51,62 @@ DISCUSSION_INDEXES = (
     "CREATE INDEX IF NOT EXISTS posts_ticket ON posts(account_id,ticket_id)",
     "CREATE INDEX IF NOT EXISTS attachments_ticket ON attachments(account_id,ticket_id)",
 )
+# Schema 7: type-specific details and reminders, free section layout, related links,
+# ticket templates, files of any type, and this device's notifications.
+SCHEMA7_COLUMNS = (
+    ("events", "details", "TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(details))"),
+    ("events", "reminders", "TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(reminders))"),
+    ("tickets", "ticket_type", "TEXT NOT NULL DEFAULT 'task'"),
+    ("tickets", "details", "TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(details))"),
+    ("tickets", "reminders", "TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(reminders))"),
+    ("map_sections", "x", "REAL NOT NULL DEFAULT 0"),
+    ("map_sections", "y", "REAL NOT NULL DEFAULT 0"),
+    ("map_sections", "width", "REAL NOT NULL DEFAULT 0"),
+    ("map_sections", "height", "REAL NOT NULL DEFAULT 0"),
+    ("map_sections", "placed", "INTEGER NOT NULL DEFAULT 0"),
+)
+SCHEMA7_TABLES = (
+    "CREATE TABLE IF NOT EXISTS ticket_relations(account_id TEXT NOT NULL,id TEXT NOT NULL,"
+    "ticket_id TEXT NOT NULL,other_id TEXT NOT NULL,archived INTEGER NOT NULL,PRIMARY KEY(account_id,id),"
+    "FOREIGN KEY(account_id,ticket_id) REFERENCES tickets(account_id,id),"
+    "FOREIGN KEY(account_id,other_id) REFERENCES tickets(account_id,id))",
+    "CREATE TABLE IF NOT EXISTS ticket_templates(account_id TEXT NOT NULL,id TEXT NOT NULL,"
+    "project_id TEXT NOT NULL,name TEXT NOT NULL,ticket_type TEXT NOT NULL,title TEXT NOT NULL,"
+    "description TEXT NOT NULL,priority TEXT NOT NULL,labels TEXT NOT NULL CHECK(json_valid(labels)),"
+    "estimate_min REAL NOT NULL,checklist TEXT NOT NULL CHECK(json_valid(checklist)),"
+    "details TEXT NOT NULL CHECK(json_valid(details)),children TEXT NOT NULL CHECK(json_valid(children)),"
+    "archived INTEGER NOT NULL,PRIMARY KEY(account_id,id))",
+    "CREATE TABLE IF NOT EXISTS files(account_id TEXT NOT NULL,id TEXT NOT NULL,owner_kind TEXT NOT NULL,"
+    "owner_id TEXT NOT NULL,post_id TEXT NOT NULL,name TEXT NOT NULL,media_type TEXT NOT NULL,"
+    "size REAL NOT NULL,sha256 TEXT NOT NULL,parts REAL NOT NULL,role TEXT NOT NULL,version_of TEXT NOT NULL,"
+    "created_at REAL NOT NULL,device_only INTEGER NOT NULL,archived INTEGER NOT NULL,PRIMARY KEY(account_id,id))",
+    "CREATE TABLE IF NOT EXISTS file_parts(account_id TEXT NOT NULL,id TEXT NOT NULL,sha256 TEXT NOT NULL,"
+    "idx REAL NOT NULL,data TEXT NOT NULL,device_only INTEGER NOT NULL,PRIMARY KEY(account_id,id))",
+    # Notifications are this device's history and never sync.
+    "CREATE TABLE IF NOT EXISTS notices(account_id TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,"
+    "title TEXT NOT NULL,body TEXT NOT NULL,target TEXT NOT NULL,created_at REAL NOT NULL,"
+    "read INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account_id,id))",
+    "CREATE INDEX IF NOT EXISTS relations_ticket ON ticket_relations(account_id,ticket_id)",
+    "CREATE INDEX IF NOT EXISTS files_owner ON files(account_id,owner_kind,owner_id)",
+    "CREATE INDEX IF NOT EXISTS notices_time ON notices(account_id,created_at)",
+)
+SCHEMA_VERSION = 7
+NOTICE_SOURCES = ("reminder", "system")
+NOTICE_DAYS = 30
+# Fields that identify a stored file's content and owner; they never change after saving.
+FIXED_FILE_FIELDS = {
+    "file": ("owner_kind", "owner_id", "sha256", "parts", "size", "device_only"),
+    "file_part": ("sha256", "idx", "data", "device_only"),
+}
 
 
 # Every table that holds workspace records, children before the rows they reference.
 WORKSPACE_TABLES = (
+    "notices",
+    "file_parts",
+    "files",
+    "ticket_relations",
+    "ticket_templates",
     "attachments",
     "posts",
     "changesets",
@@ -75,6 +130,11 @@ WORKSPACE_TABLES = (
 WORKSPACE_PREFERENCES = ("repoPaths", "activeChangesets", "syncUrl", "syncEnabled", "syncFingerprint")
 
 
+def guess_media_type(name):
+    guessed = mimetypes.guess_type(name, strict=False)[0]
+    return guessed if guessed and D.media_type(guessed) else "application/octet-stream"
+
+
 class Store:
     def __init__(self, root):
         self.root = Path(root)
@@ -91,7 +151,7 @@ class Store:
 
     def _migrate(self):
         version = self.db.execute("SELECT coalesce(max(version),0) FROM schema_migrations").fetchone()[0]
-        if version > 6:
+        if version > SCHEMA_VERSION:
             raise ValueError("This database requires a newer DayFrame version.")
         if not version:
             self.db.executescript(files("dayframe.data").joinpath("schema.sql").read_text(encoding="utf-8"))
@@ -152,6 +212,15 @@ class Store:
                 for statement in DISCUSSION_INDEXES:
                     self.db.execute(statement)
                 self.db.execute("INSERT INTO schema_migrations VALUES(6)")
+        if version < 7:
+            with self.atomic():
+                for table, field, definition in SCHEMA7_COLUMNS:
+                    columns = {row[1] for row in self.db.execute("PRAGMA table_info(" + table + ")")}
+                    if field not in columns:
+                        self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
+                for statement in SCHEMA7_TABLES:
+                    self.db.execute(statement)
+                self.db.execute("INSERT INTO schema_migrations VALUES(7)")
 
     def remember_session(self):
         """Remember trusted local access without storing a password or syncing it.
@@ -412,6 +481,13 @@ class Store:
             and not self.read("ticket", next_record["ticket_id"])
         ):
             raise ValueError("Ticket not found.")
+        if kind in D.LINKED_KINDS:
+            D.check_links(kind, record_id, next_record, self.read)
+        if kind in ("file", "file_part"):
+            if old and any(old[k] != next_record[k] for k in FIXED_FILE_FIELDS[kind]):
+                raise ValueError("A stored file's content and owner cannot change.")
+            if not queue and next_record["device_only"]:
+                raise ValueError("Device-only files never arrive through sync.")
         columns = [k for k in definition["fields"] if k not in definition.get("virtual", [])]
         values = [
             json.dumps(next_record[k], ensure_ascii=False)
@@ -440,7 +516,8 @@ class Store:
                     "INSERT INTO ticket_dependencies VALUES(?,?,?)", (account["id"], record_id, dep)
                 )
         delta = D.changes(old, next_record)
-        if queue and delta:
+        # Device-only files are written without outbox rows, so nothing about them leaves this device.
+        if queue and delta and not next_record.get("device_only"):
             base = {k: old[k] for k in definition["fields"]} if old else {}
             self.db.execute(
                 "INSERT INTO outbox(account_id,operation_id,kind,entity_id,base,patch) VALUES(?,?,?,?,?,?)",
@@ -470,7 +547,7 @@ class Store:
         with self.lock:
             a = self.auth()
             result = {"account": {k: a[k] for k in ("id", "username")}, "settings": self.settings()}
-            result.update({kind: self.list(kind, summary=True) for kind in D.DEFINITIONS})
+            result.update({kind: self.list(kind, summary=True) for kind in D.SNAPSHOT_KINDS})
             rows = self.db.execute("SELECT * FROM conflicts WHERE account_id=?", (a["id"],)).fetchall()
             result["conflicts"] = [
                 {**dict(r), "remote": json.loads(r["remote"]), "fields": json.loads(r["fields"])}
@@ -480,6 +557,132 @@ class Store:
                 "SELECT count(*) FROM outbox WHERE account_id=?", (a["id"],)
             ).fetchone()[0]
             return result
+
+    # Files ------------------------------------------------------------------------------------
+
+    def _add_file(self, p):
+        """Store a file's bytes in parts and its record, in the caller's transaction."""
+        content = p["content"]
+        if not isinstance(content, (bytes, bytearray)):
+            raise ValueError("Choose a file to attach.")
+        if len(content) > D.MAX_FILE_BYTES:
+            raise ValueError("This file is larger than the 50 MB limit.")
+        device_only = 1 if p.get("device_only") else 0
+        account = self.auth()
+        digest = hashlib.sha256(content).hexdigest()
+        count = -(-len(content) // D.FILE_PART_BYTES)
+        for index in range(count):
+            part = D.part_id(digest, index, device_only)
+            exists = self.db.execute(
+                "SELECT 1 FROM file_parts WHERE account_id=? AND id=?", (account["id"], part)
+            ).fetchone()
+            if not exists:
+                chunk = content[index * D.FILE_PART_BYTES : (index + 1) * D.FILE_PART_BYTES]
+                self._save(
+                    "file_part",
+                    {
+                        "id": part,
+                        "sha256": digest,
+                        "idx": index,
+                        "data": base64.b64encode(chunk).decode("ascii"),
+                        "device_only": device_only,
+                    },
+                )
+        name = D.safe_file_name(p.get("name", ""))
+        return self._save(
+            "file",
+            {
+                "owner_kind": p.get("owner_kind", "ticket"),
+                "owner_id": p.get("owner_id", ""),
+                "post_id": p.get("post_id", ""),
+                "name": name,
+                "media_type": p.get("media_type") or guess_media_type(name),
+                "size": len(content),
+                "sha256": digest,
+                "parts": count,
+                "role": p.get("role", "other"),
+                "version_of": p.get("version_of", ""),
+                "created_at": int(time.time() * 1000),
+                "device_only": device_only,
+            },
+        )
+
+    def read_file(self, file_id):
+        """The bytes of a stored file, checked against its hash."""
+        with self.lock:
+            account = self.auth()
+            record = self.read("file", file_id)
+            if not record:
+                raise ValueError("File not found.")
+            ids = [D.part_id(record["sha256"], i, record["device_only"]) for i in range(int(record["parts"]))]
+            rows = {}
+            for start in range(0, len(ids), 500):
+                batch = ids[start : start + 500]
+                rows.update(
+                    (row[0], row[1])
+                    for row in self.db.execute(
+                        "SELECT id,data FROM file_parts WHERE account_id=? AND id IN ("
+                        + ",".join("?" for _ in batch)
+                        + ")",
+                        [account["id"], *batch],
+                    )
+                )
+            if len(rows) != len(ids):
+                raise ValueError("This file has not finished syncing to this device yet.")
+            content = b"".join(base64.b64decode(rows[i]) for i in ids)
+            if hashlib.sha256(content).hexdigest() != record["sha256"]:
+                raise ValueError("This file is damaged: its content does not match its checksum.")
+            return content
+
+    # Notifications (this device only) -----------------------------------------------------------
+
+    def add_notice(self, notice_id, source, title, body="", target="", created_at=None):
+        """Record a notification once; returns False when it was already recorded."""
+        if source not in NOTICE_SOURCES:
+            raise ValueError("Unknown notification source.")
+        values = (
+            D.text(notice_id, 300, True),
+            source,
+            D.text(title, 500, True),
+            D.text(body, 2000),
+            D.text(target, 300),
+            int(time.time() * 1000) if created_at is None else int(created_at),
+        )
+        with self.atomic():
+            account = self.auth()
+            cursor = self.db.execute(
+                "INSERT OR IGNORE INTO notices(account_id,id,source,title,body,target,created_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (account["id"], *values),
+            )
+            cutoff = int(time.time() * 1000) - NOTICE_DAYS * 86_400_000
+            self.db.execute(
+                "DELETE FROM notices WHERE account_id=? AND created_at<?", (account["id"], cutoff)
+            )
+            return cursor.rowcount == 1
+
+    def notices(self, limit=100):
+        with self.lock:
+            account = self.auth()
+            return [
+                dict(row)
+                for row in self.db.execute(
+                    "SELECT id,source,title,body,target,created_at,read FROM notices WHERE account_id=? "
+                    "ORDER BY created_at DESC, id LIMIT ?",
+                    (account["id"], limit),
+                )
+            ]
+
+    def mark_notices_read(self, ids=None):
+        with self.atomic():
+            account = self.auth()
+            if ids is None:
+                self.db.execute("UPDATE notices SET read=1 WHERE account_id=?", (account["id"],))
+            else:
+                for notice_id in ids:
+                    self.db.execute(
+                        "UPDATE notices SET read=1 WHERE account_id=? AND id=?", (account["id"], notice_id)
+                    )
 
     def auto_placement(self, ticket):
         placement = next((p for p in self.list("placement") if p["ticket_id"] == ticket["id"]), None)
@@ -571,9 +774,24 @@ class Store:
                 "changeset.save": "changeset",
                 "post.save": "post",
                 "attachment.save": "attachment",
+                "template.save": "template",
+                "file.save": "file",
             }
             if method in direct:
                 return self._save(direct[method], p)
+            if method == "file.add":
+                return self._add_file(p)
+            if method == "relation.save":
+                # A related link has no direction; one id per pair lets two devices converge.
+                if "ticket_id" in p or "other_id" in p:
+                    first, second = sorted((p.get("ticket_id", ""), p.get("other_id", "")))
+                    p = {
+                        **p,
+                        "id": p.get("id") or first + ":" + second,
+                        "ticket_id": first,
+                        "other_id": second,
+                    }
+                return self._save("relation", p)
             if method == "ticket.capture":
                 # Capture, inherited fields and explicit map placement form one transaction.
                 ticket = self.command("ticket.save", p["ticket"])
@@ -766,13 +984,8 @@ class Store:
             tables = {r[0] for r in original.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if not {"accounts", "tickets", "schema_migrations"}.issubset(tables):
                 raise ValueError("That is not a DayFrame database.")
-            if original.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] not in (
-                1,
-                2,
-                3,
-                4,
-                5,
-                6,
+            if original.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] not in range(
+                1, SCHEMA_VERSION + 1
             ):
                 raise ValueError("Unsupported database version.")
             if original.execute("PRAGMA quick_check").fetchone()[0] != "ok":

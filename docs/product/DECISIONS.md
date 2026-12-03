@@ -182,3 +182,11 @@ D-086: Map connections must look smooth and whole: arrowheads sit flush on the c
 D-087: Settings > Local data offers Clear workspace for starting with a fresh database. It must be confirmed (typed word and a second prompt) and saves a checked backup first. The account and preferences stay. Because sync has no delete operation, clearing disconnects the device from its hub instead of deleting anything there.
 
 D-088: Home becomes a compact dashboard in the style of the rest of the app: focus and figures, task rows, a week strip of clickable day cards that are filled in with each day's events, a Day Agenda for the selected day, countdown tiles for major events, and upcoming events with a symbol per event type, including birthdays. D-003, D-004 and D-006 still hold.
+
+## Integrations plan and foundations — 2026-12-03
+
+D-089: The owner accepted the phased plan in [FEATURE_PLAN.md](../status/FEATURE_PLAN.md) and asked to start with its foundations: files of any type stored in the database and synced in parts, type-specific details for events and tickets, reminders, a notification centre, and a Settings > Integrations category (schema 7). Later phases still need their own decisions.
+
+D-090: Nothing DayFrame does may risk company policy. DayFrame never signs in to, scripts or reads company web applications such as 楽楽精算, never stores company passwords, uses Teams only through an app IT approves, keeps work data (receipts, Teams data, files marked device-only) on the device that holds it, and sends nothing to cloud AI. Device-only files never sync.
+
+D-091: 楽楽精算 support is a device-only Receipts section: receipt files and the details the owner types, with copy buttons, drag-out of the original file into the 楽楽精算 web page, and a link that opens the company's 楽楽精算 address in the browser. The owner submits by hand.

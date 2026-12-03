@@ -44,7 +44,7 @@ Client timestamps are useful history, not the sole conflict winner. Prevent the 
 
 ## Conflict proposal
 
-Confirmed: merge changes to independent fields. If both sides changed the same scalar field from the same base, preserve base/local/remote and ask for resolution. Notes/descriptions preserve both versions rather than silently concatenating text. Set membership and relationships need explicit add/remove semantics, not array replacement.
+Confirmed: merge changes to independent fields. If both sides changed the same scalar field from the same base, preserve base/local/remote and ask for resolution. Notes/descriptions preserve both versions rather than silently concatenating text. Set membership and relationships need explicit add/remove semantics, not array replacement. Type-specific `details` (schema 7) merge key by key, so only the same key changed on both devices is a conflict.
 
 Map coordinates and classification fields have different meaning. A layout conflict must not accidentally overwrite ticket labels. Keep preserved manual placement and automatic rule changes explicit.
 

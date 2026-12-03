@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Move the database to schema 7: type-specific details and reminders for events and tickets, free Map section layout, related links, ticket templates, files of any type stored in parts, device-only files that never sync, and this device's notification history. Update the hub before syncing from a client on schema 7.
 - Release the source under the Apache License 2.0 and rewrite the README with install steps and current screenshots.
 
 ## 0.7.0 — 2026-11-10

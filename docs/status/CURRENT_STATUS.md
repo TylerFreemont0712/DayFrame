@@ -35,7 +35,7 @@ The source is organized into layered subpackages with one module per window page
 
 ## Data and compatibility
 
-Schema 5 preserves saved records/passwords; databases on versions 1–4 migrate transactionally. Schema 5 (unreleased) adds repositories and changesets; update the hub before syncing them from a client. Import changes only the copied database. Established storage, session, keyring and sync identifiers are documented in [BRANDING.md](../operations/BRANDING.md). Notes data is retained with its UI hidden.
+Schema 7 preserves saved records/passwords; databases on versions 1–6 migrate transactionally. Schema 7 (unreleased) adds type details, reminders, section layout, related links, templates, files and device-only notification history; update the hub before syncing from a schema 7 client. The storage is in place; the screens that use it arrive with the phases of [FEATURE_PLAN.md](FEATURE_PLAN.md). Import changes only the copied database. Established storage, session, keyring and sync identifiers are documented in [BRANDING.md](../operations/BRANDING.md). Notes data is retained with its UI hidden.
 
 ## Verification
 

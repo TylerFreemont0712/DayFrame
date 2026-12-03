@@ -27,10 +27,39 @@ MAX_DIFF_BYTES = 200_000
 MAX_ATTACHMENT_CHARS = 300_000
 MEDIA_TYPES = ("image/png", "image/jpeg")
 BASE64 = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
+# Files of any type are stored in parts. 222,000 bytes encode to 296,000 base64 characters,
+# which keeps one part, like one screenshot, inside a single sync operation.
+FILE_PART_BYTES = 222_000
+MAX_FILE_BYTES = 50 * 1024 * 1024
+FILE_OWNERS = ("ticket", "event")
+FILE_ROLES = ("source", "reference", "glossary", "output", "delivered", "receipt", "other")
+# Device-only parts use their own id space, so content shared with a synced file can never
+# make a device-only file reach the hub, or the other way round.
+LOCAL_PART_PREFIX = "local:"
+HEX = set("0123456789abcdef")
+MAX_DETAILS_CHARS = 20_000
+MAX_REMINDERS = 5
+MAX_REMINDER_MINUTES = 60 * 24 * 60
+# Kinds the snapshot carries; file parts hold file content and are read on demand.
+SNAPSHOT_KINDS = tuple(kind for kind, d in DEFINITIONS.items() if d.get("snapshot", True))
+SWITCH_FIELDS = ("archived", "pinned", "major", "manual", "paused", "placed", "device_only")
 
 
 def diff_size(value):
     return len(json.dumps(value))
+
+
+def part_id(sha256, index, device_only=False):
+    return (LOCAL_PART_PREFIX if device_only else "") + sha256 + ":" + str(index)
+
+
+def safe_file_name(value):
+    """A file name without folders or characters that Windows or Linux refuse."""
+    name = text(value, 255, True).replace("\\", "/").split("/")[-1]
+    name = "".join("_" if c in '<>:"|?*' or ord(c) < 32 else c for c in name).strip(" .")
+    if not name:
+        raise ValueError("Choose a file with a name.")
+    return name
 
 
 NUMBER_FIELDS = (
@@ -48,6 +77,8 @@ NUMBER_FIELDS = (
     "size",
     "width",
     "height",
+    "parts",
+    "idx",
 )
 
 
@@ -132,11 +163,34 @@ def changes(base, next_record):
 def merge_fields(base, patch, remote):
     result, conflicts = copy.deepcopy(remote), []
     for key, value in patch.items():
-        if remote.get(key) != base.get(key) and remote.get(key) != value:
+        if key == "details" and all(
+            isinstance(x, dict) for x in (value, base.get(key, {}), remote.get(key, {}))
+        ):
+            merged, clash = _merge_details(base.get(key, {}), value, remote.get(key, {}))
+            if clash:
+                conflicts.append(key)
+            else:
+                result[key] = merged
+        elif remote.get(key) != base.get(key) and remote.get(key) != value:
             conflicts.append(key)
         else:
             result[key] = value
     return result, conflicts
+
+
+def _merge_details(base, local, remote):
+    """Merge type-specific details key by key, so edits to different keys never conflict."""
+    merged, clash = copy.deepcopy(remote), False
+    for key in set(base) | set(local):
+        if base.get(key) == local.get(key):
+            continue
+        if remote.get(key) != base.get(key) and remote.get(key) != local.get(key):
+            clash = True
+        elif key in local:
+            merged[key] = copy.deepcopy(local[key])
+        else:
+            merged.pop(key, None)
+    return merged, clash
 
 
 def rule_matches(section, ticket):
@@ -174,7 +228,7 @@ def validate(kind, data):
                 or not 0 <= value <= 1e15
             ):
                 raise ValueError("Invalid numeric field: " + key)
-        elif key in ("archived", "pinned", "major", "manual", "paused"):
+        elif key in SWITCH_FIELDS:
             if value not in (0, 1):
                 raise ValueError("Invalid switch field.")
         elif key in ("labels", "dependencies", "checklist", "predecessor_ids"):
@@ -187,6 +241,15 @@ def validate(kind, data):
                     text(item.get("text"), 1000, True)
                 else:
                     text(item, 100, True)
+        elif key == "details":
+            details(value)
+        elif key == "reminders":
+            reminders(value)
+        elif key == "children":
+            template_children(value)
+        elif key == "data" and kind == "file_part":
+            if not isinstance(value, str) or len(value) > MAX_ATTACHMENT_CHARS or set(value) - BASE64:
+                raise ValueError("Invalid file part.")
         elif key == "data":
             if not isinstance(value, str) or len(value) > MAX_ATTACHMENT_CHARS or set(value) - BASE64:
                 raise ValueError("This image is too large to store and sync (limit about 220 KB).")
@@ -245,19 +308,101 @@ def validate(kind, data):
                 time.fromisoformat(data[key])
         if "start_time" in data and "end_time" in data and data["end_time"] <= data["start_time"]:
             raise ValueError("Work block must end after it starts.")
-    if "media_type" in data and data["media_type"] not in MEDIA_TYPES:
+    if kind == "attachment" and "media_type" in data and data["media_type"] not in MEDIA_TYPES:
         raise ValueError("Attach a PNG or JPEG image.")
+    for key in ("event_type", "ticket_type"):
+        # Types are open-ended so a newer device can add one without a hub update; views
+        # treat an unknown type as a plain event or task.
+        if key in data and not type_name(data[key]):
+            raise ValueError("Invalid type.")
+    if kind == "file":
+        if "name" in data and safe_file_name(data["name"]) != data["name"]:
+            raise ValueError("Invalid file name.")
+        if "owner_kind" in data and data["owner_kind"] not in FILE_OWNERS:
+            raise ValueError("Files belong to a ticket or an event.")
+        if "role" in data and data["role"] not in FILE_ROLES:
+            raise ValueError("Invalid file role.")
+        if "media_type" in data and not media_type(data["media_type"]):
+            raise ValueError("Invalid file type.")
+        if "size" in data and data["size"] > MAX_FILE_BYTES:
+            raise ValueError("This file is larger than the 50 MB limit.")
+        if "owner_id" in data:
+            text(data["owner_id"], 120, True)
+    if kind in ("file", "file_part") and "sha256" in data and not sha256_hex(data["sha256"]):
+        raise ValueError("Invalid file hash.")
+    if kind == "relation":
+        for key in ("ticket_id", "other_id"):
+            if key in data:
+                text(data[key], 120, True)
+        if data.get("ticket_id") and data.get("ticket_id") == data.get("other_id"):
+            raise ValueError("A ticket cannot be related to itself.")
     if kind == "post" and "body" in data:
         text(data["body"], 100000, True)
     if "provider" in data and data["provider"] not in PROVIDERS:
         raise ValueError("Choose Git or Subversion.")
     if "github_repo" in data:
         github_name(data["github_repo"])
-    if kind in ("project", "ticket", "event", "note", "section", "repo", "changeset"):
-        title_key = "name" if kind in ("project", "section", "repo") else "title"
+    if kind in ("project", "ticket", "event", "note", "section", "repo", "changeset", "template", "file"):
+        title_key = "name" if kind in ("project", "section", "repo", "template", "file") else "title"
         if title_key in data:
             text(data[title_key], 500, True)
     return data
+
+
+def type_name(value):
+    allowed = set("abcdefghijklmnopqrstuvwxyz0123456789_-")
+    return isinstance(value, str) and 0 < len(value) <= 40 and not set(value) - allowed
+
+
+def media_type(value):
+    if not isinstance(value, str) or len(value) > 120 or value.count("/") != 1:
+        return False
+    return all(part and part.isprintable() and " " not in part for part in value.split("/"))
+
+
+def sha256_hex(value):
+    return isinstance(value, str) and len(value) == 64 and not set(value) - HEX
+
+
+def details(value):
+    """Type-specific fields: a JSON object with short keys. Kinds check their own values."""
+    if not isinstance(value, dict):
+        raise ValueError("Invalid details.")
+    try:
+        size = len(json.dumps(value, ensure_ascii=False))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid details.") from exc
+    if size > MAX_DETAILS_CHARS:
+        raise ValueError("These details are too long to store.")
+    for key in value:
+        if not isinstance(key, str) or not 0 < len(key) <= 60:
+            raise ValueError("Invalid details.")
+    return value
+
+
+def reminders(value):
+    """Minutes before the event or deadline: at most five, up to 60 days ahead."""
+    if not isinstance(value, list) or len(value) > MAX_REMINDERS:
+        raise ValueError("Choose up to five reminders.")
+    for minutes in value:
+        if type(minutes) is not int or not 0 <= minutes <= MAX_REMINDER_MINUTES:
+            raise ValueError("Invalid reminder.")
+    if len(set(value)) != len(value):
+        raise ValueError("Each reminder must be at a different time.")
+    return value
+
+
+def template_children(value):
+    if not isinstance(value, list) or len(value) > 50:
+        raise ValueError("A template can create up to 50 child tickets.")
+    for child in value:
+        if not isinstance(child, dict) or set(child) - {"title", "estimate_min"}:
+            raise ValueError("Invalid child ticket.")
+        text(child.get("title"), 500, True)
+        estimate = child.get("estimate_min", 0)
+        if isinstance(estimate, bool) or not isinstance(estimate, (int, float)) or not 0 <= estimate <= 1e6:
+            raise ValueError("Invalid child estimate.")
+    return value
 
 
 def check_map_relations(records, record_id, data):
@@ -334,3 +479,25 @@ def check_code_relations(kind, data, find):
         ticket = find("ticket", data["ticket_id"])
         if not ticket or ticket["project_id"] != repo["project_id"]:
             raise ValueError("Choose a ticket from the repository's project.")
+
+
+LINKED_KINDS = ("relation", "template", "file", "file_part")
+
+
+def check_links(kind, record_id, data, find):
+    """Scope rules for related links, templates and files, shared by Store and hub."""
+    if kind == "relation":
+        first, second = find("ticket", data["ticket_id"]), find("ticket", data["other_id"])
+        if not first or not second or first["project_id"] != second["project_id"]:
+            raise ValueError("Relate two tickets in the same project.")
+    if kind == "template" and data["project_id"] and not find("project", data["project_id"]):
+        raise ValueError("Choose an existing project.")
+    if kind == "file":
+        if not find(data["owner_kind"], data["owner_id"]):
+            raise ValueError("The ticket or event for this file was not found.")
+        if data["post_id"]:
+            post = find("post", data["post_id"])
+            if data["owner_kind"] != "ticket" or not post or post["ticket_id"] != data["owner_id"]:
+                raise ValueError("Attach the file to a comment on the same ticket.")
+    if kind == "file_part" and record_id != part_id(data["sha256"], int(data["idx"]), data["device_only"]):
+        raise ValueError("Invalid file part.")
