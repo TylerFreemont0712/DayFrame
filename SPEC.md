@@ -214,7 +214,7 @@ A ticket with several blockers says how many are still open: "Blocked · 2 of 5 
 
 Store date-only deadlines as dates, not arbitrary UTC midnight instants. Store actual event/work-session instants with timezone context. Support ticket work blocks independently of deadlines and allow several blocks for one ticket.
 
-Calendar has Month, Upcoming/presets and Sunday-first Week. Home provides Day Agenda. Rescheduling shows the new times before confirmation where fixed-event semantics are involved. Routines and recurring events require a recurrence rule plus exceptions, rather than creating unbounded future rows.
+Calendar has Month, Upcoming/presets and Sunday-first Week. Home provides Day Agenda. With work hours on, the Week view shades each work day's scheduled hours with a stripe and leaves breaks clear and hatched (D-099). Rescheduling shows the new times before confirmation where fixed-event semantics are involved. Routines and recurring events require a recurrence rule plus exceptions, rather than creating unbounded future rows.
 
 Reminders are opt-in per event or deadline (D-028): each item can have up to five, from the start time to a week before. All-day events and deadlines remind at a configurable time of day (09:00 by default). Reminders appear under the masthead bell and, unless turned off or inside quiet hours, as desktop notifications; those missed while DayFrame was closed show once at start-up, for up to a day. Notification history is local to the device.
 

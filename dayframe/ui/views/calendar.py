@@ -4,7 +4,7 @@ from __future__ import annotations
 import calendar
 from datetime import date, datetime, timedelta
 from PySide6.QtCore import Qt, QRectF, QPointF, QSize, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from ..theme import CURRENT as C
 from ..widgets import label, button, row, combo
 from ...core import planning as P, domain as D
+from ...core import workhours as WH
 
 
 def readable(item):
@@ -489,6 +490,28 @@ class WeekCanvas(QWidget):
             max(16, (item["end_min"] - item["start_min"]) / 60 * self.hour_height - 3),
         )
 
+    def paint_work_hours(self, p, x, width, plan):
+        """Shade the day's scheduled hours, with a stripe on the left; breaks stay clear and
+        lightly hatched, so blocks and events still read on top."""
+        fill, stripe = QColor(C["accent"]), QColor(C["accent"])
+        fill.setAlpha(22)
+        stripe.setAlpha(150)
+        scale = self.hour_height / 60
+        for start, end in WH.work_spans(plan):
+            p.fillRect(QRectF(x + 1, start * scale, width - 1, (end - start) * scale), fill)
+            p.fillRect(QRectF(x + 1, start * scale, 3, (end - start) * scale), stripe)
+        hatch = QColor(C["muted"])
+        hatch.setAlpha(45)
+        for a, b in plan.get("breaks", []):
+            top, bottom = WH.minutes(a) * scale, WH.minutes(b) * scale
+            p.fillRect(QRectF(x + 1, top, width - 1, bottom - top), QBrush(hatch, Qt.BDiagPattern))
+        p.setPen(QColor(C["accent"]))
+        p.drawText(
+            QRectF(x + 7, WH.minutes(plan["start"]) * scale + 1, width - 10, p.fontMetrics().height()),
+            Qt.AlignLeft | Qt.AlignTop,
+            "Work " + plan["start"] + "–" + plan["end"],
+        )
+
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -497,6 +520,9 @@ class WeekCanvas(QWidget):
         gutter = self.week.gutter
         width = (self.width() - gutter) / 7
         today = D.day_key(self.week.window.data["settings"]["timezone"])
+        schedule = WH.schedule_of(self.week.window.data)
+        small = QFont(self.font())
+        small.setPointSizeF(max(6.5, small.pointSizeF() - 1.5))
         for n in range(7):
             day = (self.week.start + timedelta(days=n)).isoformat()
             x = gutter + n * width
@@ -504,6 +530,10 @@ class WeekCanvas(QWidget):
                 fill = QColor(C["accent"])
                 fill.setAlpha(7)
                 p.fillRect(QRectF(x, 0, width, self.height()), fill)
+            plan = WH.day_plan(schedule, self.week.start + timedelta(days=n))
+            if plan:
+                p.setFont(small)
+                self.paint_work_hours(p, x, width, plan)
             p.setPen(QPen(QColor(C["line"]), 0.6))
             p.drawLine(int(x), 0, int(x), self.height())
         font = QFont(self.font())

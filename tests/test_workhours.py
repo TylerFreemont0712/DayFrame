@@ -57,6 +57,14 @@ class RuleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             D.validate("schedule", schedule(warn_minutes=500))
 
+    def test_work_spans_leave_out_the_breaks(self):
+        plan = {"start": "09:00", "end": "18:00", "breaks": [["15:00", "15:15"], ["12:00", "13:00"]]}
+        self.assertEqual(WH.work_spans(plan), [(540, 720), (780, 900), (915, 1080)])
+        self.assertEqual(
+            WH.work_spans({"start": "09:00", "end": "12:00", "breaks": [["09:00", "10:00"]]}), [(600, 720)]
+        )
+        self.assertEqual(WH.work_spans(None), [])
+
     def test_breaks_are_read_from_text(self):
         self.assertEqual(
             WH.parse_breaks("12:00-13:00, 15:00–15:15"), [["12:00", "13:00"], ["15:00", "15:15"]]
@@ -615,6 +623,38 @@ class WindowTests(unittest.TestCase):
         self.w.undo()
         self.assertEqual(len(self.w.data["entry"]), before)
         self.w.time_review_only = False
+
+    def test_the_week_calendar_shades_work_hours(self):
+        from PySide6.QtGui import QColor
+
+        self.w.execute("schedule.save", {"enabled": 1})
+        self.w.navigate("Calendar")
+        self.settle()
+        canvas = self.w.week_calendar.canvas
+        canvas.resize(980, canvas.height())
+        image = canvas.grab().toImage()
+        width = (canvas.width() - self.w.week_calendar.gutter) / 7
+        hour = canvas.hour_height
+
+        def pixel(weekday, hours):
+            x = int(self.w.week_calendar.gutter + weekday * width) + 2
+            return QColor(image.pixel(x, int(hours * hour)))
+
+        # Monday 10:20 is inside the work hours, 20:20 and Sunday 10:20 are not. (Times next to
+        # the current time move an hour, away from the line that marks now.)
+        now = datetime.now(TOKYO)
+        now = now.hour + now.minute / 60
+        inside = 11.33 if abs(now - 10.33) < 0.3 else 10.33
+        outside = 21.33 if abs(now - 20.33) < 0.3 else 20.33
+        self.assertNotEqual(pixel(1, inside), pixel(1, outside))
+        self.assertEqual(pixel(0, inside), pixel(0, outside))
+        self.w.execute("schedule.save", {"enabled": 0})
+        self.w.navigate("Calendar")
+        self.settle()
+        canvas = self.w.week_calendar.canvas
+        canvas.resize(980, canvas.height())
+        image = canvas.grab().toImage()
+        self.assertEqual(pixel(1, inside), pixel(1, outside))
 
     def test_work_hours_dialog_saves(self):
         from dayframe.ui.widgets import FormDialog

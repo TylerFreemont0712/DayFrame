@@ -59,7 +59,7 @@ Why: recurring kinds of work (release checklists, bug triage, weekly chores) cur
 - Translation tickets and a Translate page driving LocForge, with intake that works out direction, kit, project and estimate.
 - **proposed** Pause the timer automatically during scheduled breaks.
 - **proposed** A watched inbox folder that turns new files into Translation jobs.
-- Work-code library and a Timesheet laid out like the company sheet (D-098, accepted and delivered unreleased).
+- Work-code library, a Timesheet laid out like the company sheet and work hours on the week calendar (D-098, D-099, accepted and delivered unreleased).
 - **proposed** Choose the PJCD and 業務CD for the running timer from the bottom bar, instead of setting them after it stops.
 - **proposed** Read the code list from the company's Excel timesheet, so new PJCDs (MONAKA, the anime project) arrive without typing.
 

@@ -225,6 +225,21 @@ def break_ranges(plan, day, zone):
     return [(instant(day, a, zone), instant(day, b, zone)) for a, b in plan.get("breaks", [])]
 
 
+def work_spans(plan):
+    """The day's working time as [(start minute, end minute)]: its hours with the breaks taken
+    out. Breaks are checked to lie inside the hours and not to overlap (check_days)."""
+    if not plan:
+        return []
+    spans, start = [], minutes(plan["start"])
+    for a, b in sorted(plan.get("breaks", [])):
+        if minutes(a) > start:
+            spans.append((start, minutes(a)))
+        start = max(start, minutes(b))
+    if minutes(plan["end"]) > start:
+        spans.append((start, minutes(plan["end"])))
+    return spans
+
+
 def scheduled_ms(plan):
     """Planned work in a day: its hours minus its breaks."""
     if not plan:
