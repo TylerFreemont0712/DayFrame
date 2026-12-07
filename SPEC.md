@@ -50,7 +50,7 @@ Desktop is the initial priority. Windows and Linux must be first-class targets. 
 
 ### NAV-01: primary navigation
 
-A compact icon rail contains Home, Projects, Tickets, Code, Calendar, Time, and Settings, in that order. Receipts appears below Time when it is turned on in Settings > Integrations. Icons have labels for assistive technology, hover/focus tooltips, and a clear active state.
+A compact icon rail contains Home, Projects, Tickets, Code, Translate, Calendar, Time, Assistant, and Settings, in that order. Receipts appears below Assistant when it is turned on in Settings > Integrations. Icons have labels for assistive technology, hover/focus tooltips, and a clear active state.
 
 ### NAV-02: contextual navigation
 
@@ -341,6 +341,28 @@ Nothing the model asks for is saved until the owner applies it. Each change is a
 ### AI-04: conversations and drafts
 
 Conversations stay on this device, per account, never synced; the newest 50 are kept and deleting one leaves the applied changes in place. Stop ends an answer in progress, and closing DayFrame or logging out stops it too. On the Time page, Draft with local AI adds a summary draft for the week, in the sheet's language, to the summary box; it is saved only with Save summary.
+
+## 14c. Translation jobs and LocForge
+
+### TRN-01: jobs
+
+A translation job is a ticket of kind Translation (D-096), so it has a project, deadline, priority, estimate, checklist, files, comments, time and work blocks like any ticket and appears in every ticket view. Its own fields are the client, the direction (Japanese → English or English → Japanese), the document type, the source size in characters and the LocForge project; DayFrame adds the LocForge document, the line counts (total, translated, approved), the QA issue count and the delivery date. The Translate page (rail entry below Code) lists jobs as Open (by deadline, overdue and due-today deadlines marked), Delivered or All, with client, direction, deadline, approved share and state, and shows the selected job with its progress, actions, fields, checklist steps and files.
+
+### TRN-02: taking in work
+
+Dropping files on the job list, or New job, reads each file LocForge can import (up to 20 at a time, 50 MB each). DayFrame works out the direction from the text, the document type from the file name and extension (which picks LocForge's starter kit, game or business, and the job's checklist), the size from LocForge's import preview or the file's own text, and an estimate from the size and the owner's speed: characters per hour over the last ten finished jobs in that direction that have tracked time, once they add up to an hour, else 500 (JA→EN) or 1,200 (EN→JA). A dialog shows all of it per file, with the client (earlier clients offered), the DayFrame project and LocForge project (the client's last ones, else a new "Translation" project and a LocForge project named after the client), an optional deadline, the priority, a suggested work block per job and Send to LocForge. Work blocks keep to work hours (09:00–18:00 on weekdays without them), avoid breaks, timed events, other blocks and each other, and are at most three hours. Saving writes every job, its source file and its work block in one transaction; Ctrl+Z archives the new jobs.
+
+### TRN-03: LocForge
+
+LocForge stays a separate program with its own database. DayFrame runs its JSON command line from the folder set in Settings > Integrations > Translation, against the workspace there, in the owner's name (human:<name>), one command at a time for all jobs; a job shows what LocForge is doing or that it is waiting, and DayFrame waits for a running command before closing. Send to LocForge creates the LocForge project with the direction and starter kit when it is missing, imports the job's newest source file, runs Translate (memory, glossary and rules) and records the project, document and progress on the job, ticking its first step and moving it to In progress. A document with the same name and content that no other job uses is linked instead of imported again; a name another document already has gets the date added, so one job never overwrites another's document. Sending a job again imports its newest source file into its own document, which LocForge merges by key and keeps the work done; after the first send a job names its LocForge project by id. Open in LocForge starts LocForge's own window for editing lines.
+
+### TRN-04: progress, QA, export and delivery
+
+The page reads the progress of open jobs from LocForge at most once a minute, one call per project, and the refresh button reads it at once. Run QA records the number of issues and ticks the QA step when there are no blockers or errors. Export (all lines, or approved lines only) attaches LocForge's output to the job as an Output file and ticks the export step. Mark delivered completes the job and its steps and records the delivery date; Reopen and Ctrl+Z undo it. Archiving a job leaves its LocForge document in LocForge. Failures show LocForge's own message and leave the job as it was.
+
+### TRN-05: settings
+
+Settings > Integrations > Translation holds the LocForge folder and workspace (empty uses the default installation and its workspace folder) and the owner's LocForge name, with Check LocForge, which reports the version, workspace and projects. These are device settings, never synced; a job keeps using the workspace it was sent to.
 
 ## 15. Data reliability, accessibility, and quality
 

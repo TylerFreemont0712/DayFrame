@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from .receipts import DEFAULT_COPY_ORDER, valid_copy_order
+from .translation import LOCFORGE_ACTOR
 
 from .palettes import (
     LEGACY_THEMES,
@@ -64,6 +65,11 @@ DEFAULTS = {
     "aiUrl": "http://127.0.0.1:9931/v1",
     "aiModel": "",
     "aiLauncher": "",
+    # Translation (Settings > Integrations, D-096): LocForge's folder and workspace on this
+    # computer, and the name LocForge records for the owner ("" = human:<user name>).
+    "locforgeFolder": "",
+    "locforgeWorkspace": "",
+    "locforgeActor": "",
     # Map view per project on this device: collapsed and hidden section ids.
     "mapCollapsed": {},
     "mapHidden": {},
@@ -200,6 +206,16 @@ def validate(patch):
         isinstance(patch["aiLauncher"], str) and len(patch["aiLauncher"]) <= MAX_PATH
     ):
         raise ValueError("Invalid LLMLauncher folder.")
+    for key in ("locforgeFolder", "locforgeWorkspace"):
+        if key in patch and not (
+            isinstance(patch[key], str) and len(patch[key]) <= MAX_PATH and patch[key].isprintable()
+        ):
+            raise ValueError("Invalid LocForge folder.")
+    if "locforgeActor" in patch and not (
+        patch["locforgeActor"] == ""
+        or (isinstance(patch["locforgeActor"], str) and LOCFORGE_ACTOR.match(patch["locforgeActor"]))
+    ):
+        raise ValueError("Your LocForge name looks like human:yourname (letters, digits, _ . @ -).")
     for key in ("mapCollapsed", "mapHidden"):
         if key in patch and not _id_lists(patch[key]):
             raise ValueError("Invalid map view.")

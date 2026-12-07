@@ -180,6 +180,7 @@ class AccountMixin:
             return
         self.stop_notifications()
         self.reset_assistant()
+        self.reset_translate()
         self.sync.token = None
         self.selected = None
         self.search_text = ""

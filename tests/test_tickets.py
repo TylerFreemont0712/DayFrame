@@ -186,7 +186,17 @@ class TicketsUiTests(unittest.TestCase):
 
         self.assertEqual(
             list(self.w.nav),
-            ["Today", "Projects", "Tickets", "Code", "Calendar", "Time", "Assistant", "Settings"],
+            [
+                "Today",
+                "Projects",
+                "Tickets",
+                "Code",
+                "Translate",
+                "Calendar",
+                "Time",
+                "Assistant",
+                "Settings",
+            ],
         )
         self.w.navigate("Tickets")
         self.settle()

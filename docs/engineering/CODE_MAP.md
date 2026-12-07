@@ -20,6 +20,7 @@ dayframe/
 │   ├── receipts.py      receipts for 楽楽精算: amounts, copy formatting, month groups, status names
 │   ├── workhours.py     work hours: day plans, clock-in periods, the timer's cut-off, worked time, splitting sessions
 │   ├── weekly.py        the weekly "What I did" sheet: build(), plain_text(), rows() for Excel, English/Japanese
+│   ├── translation.py   translation jobs: direction, document type, kit and checklist, speed and estimates, free slots, job lists
 │   ├── xlsx.py          a small .xlsx writer (text, numbers, bold, [h]:mm durations, widths, frozen header)
 │   ├── ticket_stats.py  Tickets overview numbers, daily/weekly series, breakdowns and quick views
 │   ├── palettes.py      themes, color schemes, custom/advanced color roles, contrast helpers
@@ -32,6 +33,7 @@ dayframe/
 │   └── schema_definitions.json   entity field definitions used by validation and sync
 ├── integrations/        other programs on this computer: no Qt, no SQLite
 │   ├── llm.py           loopback-only client for an OpenAI-compatible local model (LLMLauncher), Stop, starting LLMLauncher
+│   ├── locforge.py      LocForge through its JSON command line: projects, documents, import, Translate, QA, export, packets; file text samples
 │   └── assistant.py     the local AI's tools: reads from a snapshot, proposals, undo plans, the answer loop, summary drafts
 ├── code/                version control for the Code page: no Qt, no SQLite
 │   ├── git.py           GitRepo: status, shelve/restore, stage/discard, history, refs, stashes, branches, commit, fetch/pull/push
@@ -49,6 +51,7 @@ dayframe/
     ├── link_dialogs.py  LinkChoiceDialog (the link chosen after a Map link drag) and TicketPickerDialog
     ├── ticket_editor.py TicketEditor (every editable ticket field) and TicketEditDialog
     ├── details_form.py  DetailsForm: an editor for a kind's detail fields, built from core/kinds.py
+    ├── translate_dialog.py JobIntakeDialog: confirm new translation jobs (direction, type, size, client, projects, deadline, work blocks)
     ├── reminder_picker.py ReminderPicker: the Remind me button used by Quick Add/event details and the ticket editor
     ├── widgets.py       label/button/row/column/panel helpers, FormDialog, ElidingLabel, error()
     ├── labels.py        LabelsEditor chip input, preset label colors, label pill painting
@@ -82,6 +85,7 @@ Import direction is one way: `ui → sync → data → core`, `ui → code → c
 | workclock.py | `WorkClockMixin` | bottom-bar clock button and Working late, `work_tick` (automatic stop, end-of-day warning, idle nudge), work notices, the Work hours dialog |
 | assistant.py | `AssistantPage` | `show_assistant`, connection status and Start LLMLauncher, conversations (stored on the device), sending and Stop, proposal cards (Apply, Skip, Apply all, Undo), `draft_summary_with_ai` for the Time page |
 | receipts.py | `ReceiptsPage` | `show_receipts` (rail entry only when turned on), adding receipts with the already-stored check, saving, status, remove with Undo, copy buttons and Copy all, Open 楽楽精算 |
+| translate.py | `TranslatePage` | `show_translate` (rail entry below Code), LocForge status, new jobs (reading files, JobIntakeDialog, one transaction), the LocForge queue (`locforge_task`: one command at a time), send, Translate, QA, export, progress refresh, job form, steps, delivery and archive |
 | settings.py | `SettingsPage` | Settings host, backup, clear workspace, conflict review, automatic and manual sync |
 | capture.py | `CaptureMixin` | `quick_add` for new and existing tickets/events |
 | code.py | `CodePage` | `show_code`, `open_code`, repository connection, status and `code_load` caches, git actions, Tickets tab and changesets, GitHub tab |
@@ -121,7 +125,8 @@ Each widget in `ui/views/` takes the window as its first argument and stores it 
 | charts.py `ColumnChart`, `BarList`, `stat_tile` | tickets.py | none |
 | ticket_thread.py `MarkdownView`, `Thumb`, `PasteEdit`, `prepare_image` | tickets.py | `store` (reads attachment images) |
 | receipts.py `ReceiptList`, `ReceiptEditor` | receipts.py | `data`, `receipt_id`, `select_receipt`, `add_receipts`, `file_paths`, `open_file`, `show_file_in_folder`, `set_receipt_state`, `remove_receipts`, `copy_receipt_field`, `toast` |
-| files.py `FileList` | tickets.py, receipts.py | `data`, `add_files`, `file_paths`, `open_file`, `save_file_as`, `show_file_in_folder`, `rename_file`, `set_file_role`, `remove_files` |
+| jobs.py `JobList`, `job_state` | translate.py | `data`, `translate_job`, `translate_running`, `select_job`, `new_jobs`, `send_job`, `open_job_in_locforge`, `open_ticket_details`, `mark_delivered`, `reopen_job`, `archive_job`, `find_ticket` |
+| files.py `FileList` | tickets.py, receipts.py, translate.py | `data`, `add_files`, `file_paths`, `open_file`, `save_file_as`, `show_file_in_folder`, `rename_file`, `set_file_role`, `remove_files` |
 | diff_view.py `ChangeBrowser`, `DiffCanvas`, `StatBar` | code.py, code_repo.py | none; state dict owned by the page |
 | commit_graph.py `CommitGraph` | code_repo.py | none |
 | code_cards.py `TicketCards`, `ChangesetStrip` | code.py | `data`, `code_ticket`, `code_item` |
@@ -136,7 +141,7 @@ All user changes go through `Store.command(method, payload)` (usually via `windo
 | What | Thread | Notes |
 |---|---|---|
 | All widgets, painting, `Store` reads/writes from the UI | GUI thread | Qt widgets are never touched off the GUI thread |
-| `window.run_async(fn, done)` | QThreadPool worker | used for login/register (password hashing), LAN import/pairing, local password change, sync runs, and reading and storing added files. `Worker.signals.done/failed` are queued back to the GUI thread, where `done(result)` runs. `guard=False` (local AI answers and connection checks, which never use the Store) leaves the job out of `jobs`, so it does not block closing; its `done` checks the account and page itself |
+| `window.run_async(fn, done)` | QThreadPool worker | used for login/register (password hashing), LAN import/pairing, local password change, sync runs, reading and storing added files, saving new translation jobs, and LocForge commands (one at a time through `locforge_task`; DayFrame waits for them before closing). `Worker.signals.done/failed` are queued back to the GUI thread, where `done(result)` runs. `guard=False` (local AI answers and connection checks, LocForge checks, progress reads and file previews, which never use the Store) leaves the job out of `jobs`, so it does not block closing; its `done` checks the account and page itself |
 | `Store` | any | one SQLite connection with `check_same_thread=False`, guarded by `Store.lock` (RLock); `atomic()` holds it for the whole transaction |
 | `Sync` | worker | `Sync.guard` (Lock) prevents overlapping runs |
 | `Hub` | its own threads | `ThreadingHTTPServer` in a daemon thread; `Hub.lock` (RLock) serializes database work |
@@ -152,4 +157,4 @@ The window refuses to close or log out while `self.jobs` is non-empty, so a work
 
 ## Tests
 
-`tests/` mirrors the layers: `test_store.py`, `test_sync.py` (client and hub together), `test_palettes.py`, `test_preferences.py` (preferences, custom colors, time zones) for core/data; `test_ui.py`, `test_home.py`, `test_kanban.py`, `test_map_ui.py`, `test_calendar_map.py`, `test_map_layout.py` (map geometry and layout-only saves), `test_ticket_links.py` (blockers, blocked and related tickets: rules, `ticket.set_links`, sync, the link dialogs and pickers), `test_dialogs.py`, `test_settings.py`, `test_capture_polish.py`, `test_code_ui.py` for the window and views; `test_code.py` for the git runner, GitHub client and code records; `test_files.py` for schema 7 records (details, reminders, related links, templates, files, device-only files, notices), their sync, local file copies and the ticket Files panel; `test_kinds.py` for the kinds registry and the details form; `test_reminders.py` for reminder rules, notification preferences, the bell and the Integrations settings; `test_assistant.py` for the local AI client (loopback only, Stop), its tools, proposals and undo, stored conversations, the Assistant page and the summary draft, against a fake OpenAI-compatible server; `test_receipts.py` for receipt rules, device-only storage, the hub refusal and the Receipts page; `test_workhours.py` for work-hour rules, clocking, the automatic stop (also on two devices through the hub), splitting, the weekly sheet and its Excel file, the clock controls and the Time page; `test_branding.py` for stable runtime identifiers. `check_native_frame.py` is a manual Windows check, not part of discovery. Every test creates its own profile under `build/test-data/`.
+`tests/` mirrors the layers: `test_store.py`, `test_sync.py` (client and hub together), `test_palettes.py`, `test_preferences.py` (preferences, custom colors, time zones) for core/data; `test_ui.py`, `test_home.py`, `test_kanban.py`, `test_map_ui.py`, `test_calendar_map.py`, `test_map_layout.py` (map geometry and layout-only saves), `test_ticket_links.py` (blockers, blocked and related tickets: rules, `ticket.set_links`, sync, the link dialogs and pickers), `test_dialogs.py`, `test_settings.py`, `test_capture_polish.py`, `test_code_ui.py` for the window and views; `test_code.py` for the git runner, GitHub client and code records; `test_files.py` for schema 7 records (details, reminders, related links, templates, files, device-only files, notices), their sync, local file copies and the ticket Files panel; `test_kinds.py` for the kinds registry and the details form; `test_reminders.py` for reminder rules, notification preferences, the bell and the Integrations settings; `test_assistant.py` for the local AI client (loopback only, Stop), its tools, proposals and undo, stored conversations, the Assistant page and the summary draft, against a fake OpenAI-compatible server; `test_receipts.py` for receipt rules, device-only storage, the hub refusal and the Receipts page; `test_translate.py` for translation routing rules, file text samples, the LocForge client and the Translate page, against `fake_locforge.py`, a stand-in for LocForge's command line; `test_workhours.py` for work-hour rules, clocking, the automatic stop (also on two devices through the hub), splitting, the weekly sheet and its Excel file, the clock controls and the Time page; `test_branding.py` for stable runtime identifiers. `check_native_frame.py` is a manual Windows check, not part of discovery. Every test creates its own profile under `build/test-data/`.

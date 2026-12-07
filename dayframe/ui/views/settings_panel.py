@@ -21,9 +21,11 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QMenu,
     QToolButton,
+    QFileDialog,
 )
 from ...code.github import API_URL, TOKEN_PAGE, GitHub, check_api_url
 from ...integrations import llm
+from ...integrations import locforge as LF
 from ...core import preferences as PREFS
 from ...core import receipts as RC
 from ...core import timezones as TZ
@@ -140,7 +142,7 @@ class SettingsPanel(QWidget):
             "integrations",
             "Integrations",
             "plug",
-            "Notifications and reminders, receipts, and the local AI on this computer.",
+            "Notifications and reminders, receipts, translation with LocForge and the local AI.",
         ),
         ("account", "Account", "user", "Manage your local password and sign-in."),
     )
@@ -813,6 +815,7 @@ class SettingsPanel(QWidget):
         )
 
         self.build_receipts(body)
+        self.build_translation(body)
         self.build_local_ai(body)
 
     def build_receipts(self, body):
@@ -854,6 +857,111 @@ class SettingsPanel(QWidget):
         ):
             layout.addWidget(label(text, "muted"))
         body.addWidget(row(button("Apply receipt settings", self.apply_receipts, "check", True), None))
+
+    def build_translation(self, body):
+        settings = self.window.data["settings"]
+        layout, form = self.form(body, "Translation with LocForge")
+        default = LF.default_folder()
+        folder = QLineEdit(settings["locforgeFolder"])
+        folder.setPlaceholderText(default or "The folder with LocForge's .venv")
+        folder.setAccessibleName("LocForge folder")
+        self.fields["locforgeFolder"] = folder
+        form.addRow(
+            "LocForge folder",
+            row(
+                folder,
+                button("Browse…", lambda: self.browse_folder(folder, "LocForge folder"), "folder-open"),
+            ),
+        )
+        workspace = QLineEdit(settings["locforgeWorkspace"])
+        workspace.setPlaceholderText("The workspace folder inside it")
+        workspace.setAccessibleName("LocForge workspace")
+        self.fields["locforgeWorkspace"] = workspace
+        form.addRow(
+            "Workspace",
+            row(
+                workspace,
+                button("Browse…", lambda: self.browse_folder(workspace, "LocForge workspace"), "folder-open"),
+            ),
+        )
+        actor = self.field(
+            form, "Your name in LocForge", "locforgeActor", QLineEdit(settings["locforgeActor"])
+        )
+        actor.setPlaceholderText(LF.actor_for(self.window.data["account"]["username"]))
+        self.locforge_note = label("", "muted")
+        self.locforge_note.setWordWrap(True)
+        self.locforge_note.hide()
+        layout.addWidget(self.locforge_note)
+        for text in (
+            "The Translate page keeps translation jobs and runs LocForge's command line for them: "
+            "import, Translate, QA and export. LocForge stays a separate program with its own "
+            "database; lines are edited in its own window.",
+            "Each job records its LocForge project, document and progress, so your other devices "
+            "see where it stands. The folders are kept on this device only.",
+        ):
+            layout.addWidget(label(text, "muted"))
+        body.addWidget(
+            row(
+                button("Apply translation settings", self.apply_translation, "check", True),
+                button("Check LocForge", self.check_translation, "plug"),
+                None,
+            )
+        )
+
+    def browse_folder(self, edit, title):
+        folder = QFileDialog.getExistingDirectory(
+            self, "Choose the " + title, edit.text() or edit.placeholderText()
+        )
+        if folder:
+            edit.setText(folder)
+
+    def translation_values(self):
+        return {
+            "locforgeFolder": self.fields["locforgeFolder"].text().strip(),
+            "locforgeWorkspace": self.fields["locforgeWorkspace"].text().strip(),
+            "locforgeActor": self.fields["locforgeActor"].text().strip(),
+        }
+
+    def apply_translation(self):
+        self.window.locforge_status = None
+        self.window.locforge_checked = 0.0
+        self.save_preferences(self.translation_values())
+
+    def check_translation(self):
+        values = self.translation_values()
+        actor = values["locforgeActor"] or LF.actor_for(self.window.data["account"]["username"])
+        try:
+            lf = LF.LocForge(values["locforgeFolder"], values["locforgeWorkspace"], actor)
+        except ValueError as exc:
+            self.locforge_note.setText(str(exc))
+            self.locforge_note.show()
+            return
+        self.locforge_note.setText("Checking LocForge in " + str(lf.folder) + "…")
+        self.locforge_note.show()
+        panel_ = self
+
+        def work():
+            try:
+                return {"ok": True, **lf.check()}
+            except LF.LocForgeError as exc:
+                return {"ok": False, "error": str(exc)}
+
+        def done(status):
+            try:
+                if status["ok"]:
+                    names = [p["name"] for p in status["projects"]]
+                    text = "LocForge %s · workspace %s · projects: %s." % (
+                        status["version"],
+                        status["workspace"],
+                        ", ".join(names) or "none yet",
+                    )
+                else:
+                    text = status["error"]
+                panel_.locforge_note.setText(text)
+            except RuntimeError:
+                pass  # the settings page was rebuilt meanwhile
+
+        self.window.run_async(work, done, guard=False)
 
     def build_local_ai(self, body):
         settings = self.window.data["settings"]

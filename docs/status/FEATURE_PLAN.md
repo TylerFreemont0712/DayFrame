@@ -427,6 +427,8 @@ Progress: the client, tools, proposals with Undo, the Assistant page, the Local 
 
 Owner decision D-096: a job is a Translation ticket; the Translate page drives LocForge's CLI. Intake works out the direction from the text (from LocForge's import preview), the kit from the document type, the LocForge project from the client (remembered from earlier jobs) and an estimate from the character count and the owner's past speed, with a suggested work block before the deadline.
 
+Progress: the Translation kind, `core/translation.py`, `integrations/locforge.py`, the Translate page with intake, sending, QA, export, progress and delivery, and Settings > Integrations > Translation are built and tested against a stand-in for LocForge's command line. Templates for other ticket kinds and the companion changes in LocForge's own repository are still open.
+
 ## Delivery plan
 
 | Phase | Size | Pull requests (each with its tests and docs) |

@@ -32,6 +32,7 @@ from .files import FilesMixin
 from .notifications import NotificationsMixin
 from .workclock import WorkClockMixin
 from .assistant import AssistantPage
+from .translate import TranslatePage
 
 
 class DayFrame(
@@ -45,6 +46,7 @@ class DayFrame(
     CalendarPage,
     TimePage,
     ReceiptsPage,
+    TranslatePage,
     AssistantPage,
     SettingsPage,
     CodePage,
@@ -229,7 +231,9 @@ class DayFrame(
         # A local AI answer can take minutes and never touches the database: stop it.
         self.abort_assistant()
         if self.jobs:
-            self.toast.setText("Finishing a database or sync operation. Close again once it completes.")
+            self.toast.setText(
+                "Finishing a database, sync or LocForge operation. Close again once it completes."
+            )
             event.ignore()
             return
         if not self.leave_editor():

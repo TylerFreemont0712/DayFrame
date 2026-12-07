@@ -214,7 +214,9 @@ class InspectorMixin:
         if self.execute("ticket.save", {"id": t["id"], "archived": 1}):
             self.close_inspector()
 
-    def schedule_ticket(self, ticket, existing=None):
+    def schedule_ticket(self, ticket, existing=None, suggested=None):
+        # suggested holds date, start_time and end_time for a new block (the Translate page's free slot).
+        defaults = existing or suggested or {}
         if not self.leave_editor():
             return
         d = FormDialog(self, "Schedule ticket work")
@@ -224,15 +226,13 @@ class InspectorMixin:
         f.setSpacing(6)
         d.layout.addLayout(f)
         day = QDateEdit(
-            QDate.fromString(
-                (existing or {}).get("date", D.day_key(self.data["settings"]["timezone"])), "yyyy-MM-dd"
-            )
+            QDate.fromString(defaults.get("date", D.day_key(self.data["settings"]["timezone"])), "yyyy-MM-dd")
         )
         day.setDisplayFormat("yyyy-MM-dd")
         day.setCalendarPopup(True)
         f.addRow("Date", day)
-        start = QTimeEdit(QTime.fromString((existing or {}).get("start_time", "09:00"), "HH:mm"))
-        end = QTimeEdit(QTime.fromString((existing or {}).get("end_time", "10:00"), "HH:mm"))
+        start = QTimeEdit(QTime.fromString(defaults.get("start_time", "09:00"), "HH:mm"))
+        end = QTimeEdit(QTime.fromString(defaults.get("end_time", "10:00"), "HH:mm"))
         start.setDisplayFormat("HH:mm")
         end.setDisplayFormat("HH:mm")
         f.addRow("Work session", row(start, label("to", "muted"), end))

@@ -58,7 +58,41 @@ class Kind:
 
 
 EVENT_KINDS = {key: Kind(key, name, color) for key, name, color in planning.EVENT_TYPES}
-TICKET_KINDS = {"task": Kind("task", "Task")}
+
+
+def _translation_fields():
+    from . import translation as TR
+
+    return (
+        Field("client", "Client", help="Who the job is for; DayFrame remembers their LocForge project."),
+        Field("direction", "Direction", "choice", choices=TR.DIRECTIONS),
+        Field(
+            "document_type", "Document type", "choice", choices=tuple((k, n) for k, n, _ in TR.DOCUMENT_TYPES)
+        ),
+        Field("characters", "Source characters", "number"),
+        Field("locforge_project", "LocForge project"),
+        Field("locforge_document", "LocForge document", "number", help="The document's id in LocForge."),
+        Field("locforge_workspace", "LocForge workspace", maximum=1000),
+        Field("segments", "Lines", "number"),
+        Field("translated", "Lines translated", "number"),
+        Field("approved", "Lines approved", "number"),
+        Field("qa_issues", "QA issues", "number"),
+        Field("delivered", "Delivered", "date"),
+    )
+
+
+def _describe_translation(record, today):
+    from . import translation as TR
+
+    return TR.describe(record, today)
+
+
+TICKET_KINDS = {
+    "task": Kind("task", "Task"),
+    "translation": Kind(
+        "translation", "Translation", "#7c9ef0", _translation_fields(), _describe_translation
+    ),
+}
 
 
 def event_kind(key):

@@ -33,6 +33,7 @@ class ShellMixin:
             ("Projects", "layer-group"),
             ("Tickets", "ticket-alt"),
             ("Code", "code"),
+            ("Translate", "language"),
             ("Calendar", "calendar-alt"),
             ("Time", "clock"),
             ("Assistant", "robot"),
