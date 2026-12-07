@@ -35,7 +35,8 @@ class KindTests(unittest.TestCase):
         self.assertEqual(set(K.EVENT_KINDS), {key for key, _, _ in planning.EVENT_TYPES})
         self.assertEqual(K.event_kind("birthday").name, "Birthday")
         self.assertEqual(K.event_kind("from-a-newer-device").key, "event")
-        self.assertEqual(K.ticket_kind("translation").key, "task")
+        self.assertEqual(K.ticket_kind("translation").key, "translation")
+        self.assertEqual(K.ticket_kind("from-a-newer-device").key, "task")
 
     def test_clean_details_checks_known_fields_and_keeps_unknown_keys(self):
         details = {
