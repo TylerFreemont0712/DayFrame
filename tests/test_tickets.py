@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from dayframe.core import domain as D
 from dayframe.data import demo
-from dayframe.data.store import Store
+from dayframe.data.store import SCHEMA_VERSION, Store
 from dayframe.sync.client import Sync
 from dayframe.sync.hub import Hub
 
@@ -88,7 +88,9 @@ class TicketRecordTests(unittest.TestCase):
             db.execute("DELETE FROM schema_migrations WHERE version>5")
         self.s = Store(root)
         self.assertTrue(self.s.restore_session())
-        self.assertEqual(self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 11)
+        self.assertEqual(
+            self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], SCHEMA_VERSION
+        )
         self.assertEqual(self.s.read("ticket", t["id"])["created_at"], 0)
         self.s.command("post.save", {"ticket_id": t["id"], "body": "After migration"})
 

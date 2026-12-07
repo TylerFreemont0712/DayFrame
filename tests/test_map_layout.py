@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication, QListWidget
 
 from dayframe.core import map_layout as ML
 from dayframe.core import preferences as PREFS
-from dayframe.data.store import Store
+from dayframe.data.store import SCHEMA_VERSION, Store
 from dayframe.sync.client import Sync
 from dayframe.sync.hub import Hub
 from dayframe.ui.window import DayFrame
@@ -328,7 +328,9 @@ class SectionStoreTests(unittest.TestCase):
             db.execute("DELETE FROM schema_migrations WHERE version>8")
         self.s = Store(root)
         self.assertTrue(self.s.restore_session())
-        self.assertEqual(self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 11)
+        self.assertEqual(
+            self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], SCHEMA_VERSION
+        )
         migrated = self.s.read("section", section["id"])
         self.assertEqual((migrated["color"], migrated["archived"], migrated["name"]), ("", 0, "Section"))
 

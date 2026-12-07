@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 from dayframe.core import domain as D
 from dayframe.core import preferences as PREFS
 from dayframe.core import receipts as RC
-from dayframe.data.store import Store
+from dayframe.data.store import SCHEMA_VERSION, Store
 from dayframe.sync.client import Sync
 from dayframe.sync.hub import Hub
 
@@ -164,7 +164,9 @@ class ReceiptStoreTests(unittest.TestCase):
             db.execute("DELETE FROM schema_migrations WHERE version>7")
         self.s = Store(root)
         self.assertTrue(self.s.restore_session())
-        self.assertEqual(self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 11)
+        self.assertEqual(
+            self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], SCHEMA_VERSION
+        )
         self.assertEqual(self.s.list("receipt"), [])
         self.add("b.pdf")
         self.s.command("workspace.clear")

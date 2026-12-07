@@ -11,7 +11,7 @@ from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton, QMessageBox
 from dayframe.core import domain as D, planning as P
-from dayframe.data.store import Store
+from dayframe.data.store import SCHEMA_VERSION, Store
 from dayframe.ui.window import DayFrame
 from dayframe.ui.dialogs import AddDialog
 from dayframe.ui.theme import apply_theme, CURRENT
@@ -116,7 +116,9 @@ class CalendarAndMapTests(unittest.TestCase):
         self.assertEqual(self.s.read("event", e["id"])["title"], "Old event")
         self.assertEqual(self.s.read("event", e["id"])["recurrence"], "")
         self.assertEqual(self.s.read("note", n["id"])["body"], "Old content")
-        self.assertEqual(self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 11)
+        self.assertEqual(
+            self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], SCHEMA_VERSION
+        )
 
     def test_nested_rules_ticket_parent_sequence_and_cycle_rollback(self):
         front = self.s.command(
