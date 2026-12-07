@@ -340,7 +340,7 @@ Nothing the model asks for is saved until the owner applies it. Each change is a
 
 ### AI-04: conversations and drafts
 
-Conversations stay on this device, per account, never synced; the newest 50 are kept and deleting one leaves the applied changes in place. Stop ends an answer in progress, and closing DayFrame or logging out stops it too. On the Time page, Draft with local AI adds a summary draft for the week, in the sheet's language, to the summary box; it is saved only with Save summary.
+Answers are streamed. While the model answers, an open thinking section shows its steps as a ladder: its reasoning as it writes it, each lookup or proposal it makes, and the reply as it is written. When the reply is in, the section folds to one line such as "Thought for 14 s · 4 steps" above the reply, and opens again on a click; a stopped or failed answer keeps the steps it got to. In the message box Shift+Enter (or Ctrl+Enter) sends and Enter starts a new line. Conversations stay on this device, per account, never synced; the newest 50 are kept and deleting one leaves the applied changes in place. Stop ends an answer in progress, even in the middle of a streamed reply, and closing DayFrame or logging out stops it too. On the Time page, Draft with local AI adds a summary draft for the week, in the sheet's language, to the summary box; it is saved only with Save summary.
 
 ## 14c. Translation jobs and LocForge
 

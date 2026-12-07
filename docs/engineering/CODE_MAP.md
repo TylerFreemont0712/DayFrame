@@ -32,10 +32,10 @@ dayframe/
 │   ├── demo.py          seeded large demo workspace (Settings > Local data, scripts/seed-demo.py)
 │   └── schema_definitions.json   entity field definitions used by validation and sync
 ├── integrations/        other programs on this computer: no Qt, no SQLite
-│   ├── llm.py           loopback-only client for an OpenAI-compatible local model (LLMLauncher), Stop, starting LLMLauncher
+│   ├── llm.py           loopback-only client for an OpenAI-compatible local model (LLMLauncher): plain or streamed answers, Stop, starting LLMLauncher
 │   ├── locforge.py      LocForge through its JSON command line: projects, documents, import, Translate, QA, export, queue, packets; file text samples
 │   ├── drafts.py        the local model drafting a LocForge document's lines into its proposals inbox, packet by packet
-│   └── assistant.py     the local AI's tools: reads from a snapshot (translation jobs included), proposals, undo plans, the answer loop, summary drafts
+│   └── assistant.py     the local AI's tools: reads from a snapshot (translation jobs included), proposals, undo plans, the answer loop and its Trace of steps, summary drafts
 ├── code/                version control for the Code page: no Qt, no SQLite
 │   ├── git.py           GitRepo: status, shelve/restore, stage/discard, history, refs, stashes, branches, commit, fetch/pull/push
 │   ├── diff.py          unified diff parser: files, hunks, numbered lines, folder tree, in-line edit spans
@@ -127,6 +127,7 @@ Each widget in `ui/views/` takes the window as its first argument and stores it 
 | ticket_thread.py `MarkdownView`, `Thumb`, `PasteEdit`, `prepare_image` | tickets.py | `store` (reads attachment images) |
 | receipts.py `ReceiptList`, `ReceiptEditor` | receipts.py | `data`, `receipt_id`, `select_receipt`, `add_receipts`, `file_paths`, `open_file`, `show_file_in_folder`, `set_receipt_state`, `remove_receipts`, `copy_receipt_field`, `toast` |
 | jobs.py `JobList`, `job_state` | translate.py | `data`, `translate_job`, `translate_running`, `select_job`, `new_jobs`, `send_job`, `open_job_in_locforge`, `open_ticket_details`, `mark_delivered`, `reopen_job`, `archive_job`, `find_ticket` |
+| thinking.py `ThinkingSection` | assistant.py | `follow_answer` feeds it `Trace.view()`; the window keeps which finished sections are open (`opened_steps`) |
 | files.py `FileList` | tickets.py, receipts.py, translate.py | `data`, `add_files`, `file_paths`, `open_file`, `save_file_as`, `show_file_in_folder`, `rename_file`, `set_file_role`, `remove_files` |
 | diff_view.py `ChangeBrowser`, `DiffCanvas`, `StatBar` | code.py, code_repo.py | none; state dict owned by the page |
 | commit_graph.py `CommitGraph` | code_repo.py | none |

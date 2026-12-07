@@ -24,7 +24,11 @@ TOKYO = ZoneInfo("Asia/Tokyo")
 
 
 class FakeModel:
-    """An OpenAI-compatible server on 127.0.0.1 that answers from a script."""
+    """An OpenAI-compatible server on 127.0.0.1 that answers from a script.
+
+    A request with "stream": true gets the answer as chunked server-sent events, in pieces,
+    like llama-server; a step with "hold" sends its first piece and then waits for release,
+    and "plain" answers that step with JSON even when streaming was asked for."""
 
     def __init__(self, models=(("test-model", "loaded"),)):
         self.models = list(models)
@@ -34,8 +38,47 @@ class FakeModel:
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
             def log_message(self, *args):
                 pass
+
+            def stream(self, step):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+
+                def send(data):
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+                    self.wfile.flush()
+
+                def halves(text):
+                    return [text[: len(text) // 2], text[len(text) // 2 :]]
+
+                pieces = [{"reasoning_content": t} for t in halves(step.get("reasoning", "")) if t]
+                pieces += [{"content": t} for t in halves(step.get("content", "")) if t]
+                for i, (name, arguments) in enumerate(step.get("tool_calls", [])):
+                    pieces.append(
+                        {
+                            "tool_calls": [
+                                {"index": i, "id": "call-%d" % i, "function": {"name": name, "arguments": ""}}
+                            ]
+                        }
+                    )
+                    pieces += [
+                        {"tool_calls": [{"index": i, "function": {"arguments": t}}]}
+                        for t in halves(json.dumps(arguments))
+                    ]
+                for n, delta in enumerate(pieces):
+                    send(
+                        ("data: " + json.dumps({"choices": [{"index": 0, "delta": delta}]}) + "\n\n").encode()
+                    )
+                    if n == 0 and step.get("hold"):
+                        fake.release.wait(10)
+                send(b"data: [DONE]\n\n")
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
 
             def reply(self, status, payload):
                 body = json.dumps(payload).encode()
@@ -59,6 +102,8 @@ class FakeModel:
                     fake.release.wait(10)
                 if step.get("status"):
                     return self.reply(step["status"], {"error": {"message": step.get("message", "")}})
+                if body.get("stream") and not step.get("plain"):
+                    return self.stream(step)
                 message = {"role": "assistant", "content": step.get("content", "")}
                 if step.get("tool_calls"):
                     message["tool_calls"] = [
@@ -178,6 +223,42 @@ class ClientTests(unittest.TestCase):
         started = time.monotonic()
         with self.assertRaises(llm.Aborted):
             client.chat([{"role": "user", "content": "slow"}])
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_streamed_answer_arrives_in_pieces_and_stops_on_abort(self):
+        self.fake.script = [
+            {
+                "reasoning": "The owner wants the report.",
+                "content": "Let me look.",
+                "tool_calls": [("find_tickets", {"text": "report"})],
+            }
+        ]
+        pieces = []
+        result = llm.Client(self.fake.url).chat(
+            [{"role": "user", "content": "hi"}], on_delta=lambda kind, text: pieces.append((kind, text))
+        )
+        self.assertTrue(self.fake.requests[-1]["stream"])
+        self.assertEqual(result["reasoning"], "The owner wants the report.")
+        self.assertEqual(result["content"], "Let me look.")
+        self.assertEqual(
+            result["tool_calls"], [{"id": "call-0", "name": "find_tickets", "arguments": {"text": "report"}}]
+        )
+        self.assertEqual([k for k, _ in pieces], ["reasoning", "reasoning", "content", "content"])
+        # A server that does not stream answers with JSON, which reads the same.
+        self.fake.script = [{"content": "Plain.", "plain": True}]
+        self.assertEqual(
+            llm.Client(self.fake.url).chat([{"role": "user", "content": "hi"}], on_delta=lambda *_: None)[
+                "content"
+            ],
+            "Plain.",
+        )
+        # Stop wakes a read that waits in the middle of a streamed answer.
+        client = llm.Client(self.fake.url)
+        self.fake.script = [{"reasoning": "Thinking for a long time", "hold": True}]
+        threading.Timer(0.3, client.abort).start()
+        started = time.monotonic()
+        with self.assertRaises(llm.Aborted):
+            client.chat([{"role": "user", "content": "slow"}], on_delta=lambda *_: None)
         self.assertLess(time.monotonic() - started, 5)
 
     def test_launcher_command_needs_the_launcher_and_its_environment(self):
@@ -401,6 +482,9 @@ class ToolTests(unittest.TestCase):
         )
         self.assertTrue(result["activity"][0].startswith("Looked up tickets"))
         self.assertTrue(result["activity"][2].startswith("✗ get_ticket"))
+        self.assertEqual(
+            [s["kind"] for s in result["thinking"]["steps"]], ["tool", "tool", "tool"], result["thinking"]
+        )
         system = client.seen[0][0]
         self.assertEqual(system["role"], "system")
         self.assertIn("2026-12-07 14:00", system["content"])
@@ -413,6 +497,37 @@ class ToolTests(unittest.TestCase):
             A.answer(
                 looping, [{"role": "user", "content": "x"}], self.s.snapshot(), NOW, cancelled=lambda: True
             )
+
+    def test_the_trace_keeps_reasoning_tools_and_words_as_steps(self):
+        trace = A.Trace()
+        trace.delta("reasoning", "Which report? ")
+        trace.delta("reasoning", "Look it up.")
+        trace.delta("content", "Checking.")
+        trace.end_round({"content": "Checking.", "tool_calls": [{"name": "find_tickets"}], "reasoning": ""})
+        trace.tool("Looked up tickets (1 found)")
+        # A server without a reasoning parser writes the thinking inline.
+        trace.delta("content", "<think>It is due Wednesday")
+        version, steps, reply, _ = trace.view()
+        self.assertEqual(steps[-1], {"kind": "think", "text": "It is due Wednesday"})
+        self.assertEqual(reply, "")
+        trace.delta("content", "</think>Due on the 9th.")
+        self.assertEqual(trace.view()[2], "Due on the 9th.")
+        self.assertGreater(trace.view()[0], version)
+        trace.end_round({"content": "Due on the 9th.", "tool_calls": [], "reasoning": ""})
+        record = trace.record()
+        self.assertEqual(
+            record["steps"],
+            [
+                {"kind": "think", "text": "Which report? Look it up."},
+                {"kind": "note", "text": "Checking."},
+                {"kind": "tool", "text": "Looked up tickets (1 found)"},
+                {"kind": "think", "text": "It is due Wednesday"},
+            ],
+        )
+        # Reasoning that was not streamed still becomes a step.
+        plain = A.Trace()
+        plain.end_round({"content": "Hi", "tool_calls": [], "reasoning": "<think>short</think>"})
+        self.assertEqual(plain.record()["steps"], [{"kind": "think", "text": "short"}])
 
     def test_history_is_trimmed_to_whole_owner_turns(self):
         history = []
@@ -590,6 +705,59 @@ class WindowTests(unittest.TestCase):
         system = self.fake.requests[-1]["messages"][0]["content"]
         self.assertIn("undone: WRK-", system)
         self.assertIn("applied: New ticket “Book a room”", system)
+
+    def test_thinking_shows_while_answering_and_folds_with_the_reply(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        from dayframe.ui.views.thinking import ThinkingSection
+
+        self.w.navigate("Assistant")
+        self.fake.script = [
+            {"reasoning": "The owner asks about the report.", "hold": True, "tool_calls": [("overview", {})]},
+            {"reasoning": "Nothing is overdue.", "content": "Nothing is overdue."},
+        ]
+        box = self.w.assistant_input
+        QTest.keyClicks(box, "Anything overdue?")
+        QTest.keyClick(box, Qt.Key_Return)  # Enter starts a new line
+        self.assertIsNone(self.w.assistant_job)
+        QTest.keyClick(box, Qt.Key_Return, Qt.ShiftModifier)  # Shift+Enter sends
+        self.assertIsNotNone(self.w.assistant_job)
+        self.assertEqual(self.w.assistant_chat["items"][-1]["text"], "Anything overdue?")
+
+        def live():
+            section = self.w.findChild(ThinkingSection, "assistantLive")
+            return section if section is not None and section.labels else None
+
+        self.wait(live)
+        self.assertTrue(live().ladder.isVisible())
+        self.assertIn("The owner asks", live().labels[0].text())
+        self.assertTrue(live().toggle.text().startswith("Thinking…"))
+        self.fake.release.set()
+        self.wait(lambda: self.w.assistant_job is None)
+        self.settle()
+        chat = self.w.assistant_chat
+        thinking = next(i for i in chat["items"] if i["type"] == "thinking")
+        self.assertEqual(
+            [s["kind"] for s in thinking["steps"]], ["think", "tool", "think"], thinking["steps"]
+        )
+        self.assertEqual(
+            chat["items"][-1], {**chat["items"][-1], "type": "assistant", "text": "Nothing is overdue."}
+        )
+
+        def shown(name):
+            # A refreshed page leaves its old widgets hidden until they are deleted.
+            return [w for w in self.w.findChildren(ThinkingSection, name) if w.isVisible()]
+
+        self.assertEqual(shown("assistantLive"), [])
+        (folded,) = shown("assistantThinking")
+        self.assertFalse(folded.ladder.isVisible())
+        self.assertIn("3 steps", folded.toggle.text())
+        folded.toggle.click()
+        self.assertTrue(folded.ladder.isVisible())
+        self.w.refresh_page()
+        self.settle()
+        self.assertTrue(shown("assistantThinking")[0].ladder.isVisible())
 
     def test_a_failing_change_in_apply_all_applies_nothing(self):
         self.w.navigate("Assistant")

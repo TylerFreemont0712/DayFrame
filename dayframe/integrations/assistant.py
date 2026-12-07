@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 import uuid
 from datetime import date, datetime, timedelta
@@ -82,12 +83,90 @@ METHOD_KINDS = {
 NEW_IDS = ("project", "ticket", "section", "event", "block", "post", "entry")
 
 
+INLINE_THINKING = re.compile(r"\s*<think>(.*?)(?:</think>|$)(.*)", re.S)
+MAX_STEP_TEXT = 6000
+
+
 class ToolError(ValueError):
     """A mistake in the model's request; the message goes back to the model to correct."""
 
 
 class Cancelled(Exception):
     pass
+
+
+class Trace:
+    """The steps of one answer as they happen, for the thinking section on the Assistant page:
+    the model's reasoning, the tools it used and the reply being written. The worker adds to
+    it while answering; the page reads copies with view() on the GUI thread."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.steps = []
+        self.version = 0
+        self.started = time.monotonic()
+        self.raw = ""  # this round's content, which may begin with inline <think> text
+        self.reasoned = False  # reasoning arrived separately this round
+
+    def _think(self, text):
+        if not self.steps or self.steps[-1]["kind"] != "think" or self.steps[-1].get("done"):
+            self.steps.append({"kind": "think", "text": ""})
+        self.steps[-1]["text"] += text
+
+    def delta(self, kind, text):
+        with self.lock:
+            if kind == "reasoning":
+                self.reasoned = True
+                self._think(text)
+            else:
+                self.raw += text
+            self.version += 1
+
+    def end_round(self, result):
+        """A model turn ended. Reasoning that was not streamed, or was written inline, becomes a
+        step, and so do words said before using tools; the next reasoning starts a new step."""
+        with self.lock:
+            inline = INLINE_THINKING.match(self.raw)
+            if not self.reasoned:
+                text = result.get("reasoning") or (inline.group(1) if inline else "")
+                text = re.sub(r"</?think>", "", text or "").strip()
+                if text:
+                    self._think(text)
+            if self.steps and self.steps[-1]["kind"] == "think":
+                self.steps[-1]["done"] = True
+            if result.get("tool_calls") and (result.get("content") or "").strip():
+                self.steps.append({"kind": "note", "text": result["content"].strip()})
+            self.raw, self.reasoned = "", False
+            self.version += 1
+
+    def tool(self, line):
+        with self.lock:
+            self.steps.append({"kind": "tool", "text": line})
+            self.version += 1
+
+    def view(self):
+        """(version, steps, reply so far, seconds) for the page; the steps are copies."""
+        with self.lock:
+            steps = [dict(step) for step in self.steps]
+            reply = self.raw
+            inline = INLINE_THINKING.match(reply)
+            if inline:
+                if not self.reasoned and inline.group(1).strip():
+                    steps.append({"kind": "think", "text": inline.group(1)})
+                reply = inline.group(2)
+            return self.version, steps, reply.strip(), time.monotonic() - self.started
+
+    def record(self):
+        """The steps to keep with the reply: texts shortened, and how long the answer took."""
+        with self.lock:
+            steps = []
+            for step in self.steps:
+                text = step["text"].strip()
+                if len(text) > MAX_STEP_TEXT:
+                    text = text[: MAX_STEP_TEXT - 1].rstrip() + "…"
+                if text:
+                    steps.append({"kind": step["kind"], "text": text})
+            return {"steps": steps, "seconds": round(time.monotonic() - self.started)}
 
 
 def new_id():
@@ -1092,12 +1171,14 @@ def fit_history(history, budget=HISTORY_CHARS):
     return [shortened[i] for i in kept]
 
 
-def answer(client, history, snapshot, now_ms=None, cancelled=lambda: False, tools=None, notes=""):
+def answer(client, history, snapshot, now_ms=None, cancelled=lambda: False, tools=None, notes="", trace=None):
     """Run the model until it answers the latest owner message.
 
     history ends with that message. Returns {"messages": the new assistant and tool messages,
-    "proposals", "activity", "reply"}. Nothing is written.
+    "proposals", "activity", "reply", "thinking": Trace.record()}. The answer is streamed into
+    trace as it comes. Nothing is written.
     """
+    trace = trace or Trace()
     ctx = Context(snapshot, now_ms)
     names = tools or list(TOOLS)
     messages = [system_message(ctx, notes)] + fit_history(history)
@@ -1105,9 +1186,10 @@ def answer(client, history, snapshot, now_ms=None, cancelled=lambda: False, tool
     for _ in range(MAX_ROUNDS):
         if cancelled():
             raise Cancelled()
-        result = client.chat(messages, tools=schemas(names))
+        result = client.chat(messages, tools=schemas(names), on_delta=trace.delta)
+        trace.end_round(result)
         if not result["tool_calls"]:
-            return _finish(result["content"], added, ctx, activity)
+            return _finish(result["content"], added, ctx, activity, trace)
         message = {
             "role": "assistant",
             "content": result["content"],
@@ -1136,19 +1218,28 @@ def answer(client, history, snapshot, now_ms=None, cancelled=lambda: False, tool
             reply = {"role": "tool", "tool_call_id": call["id"], "content": text}
             messages.append(reply)
             added.append(reply)
-            activity.append(activity_line(call["name"], call["arguments"], output))
+            line = activity_line(call["name"], call["arguments"], output)
+            activity.append(line)
+            trace.tool(line)
     if cancelled():
         raise Cancelled()
     # Too many rounds: ask for an answer from what was found so far.
     messages.append({"role": "user", "content": "Answer now from what you found, without more tools."})
-    result = client.chat(messages)
-    return _finish(result["content"], added, ctx, activity)
+    result = client.chat(messages, on_delta=trace.delta)
+    trace.end_round(result)
+    return _finish(result["content"], added, ctx, activity, trace)
 
 
-def _finish(content, added, ctx, activity):
+def _finish(content, added, ctx, activity, trace):
     reply = content or ("I proposed the changes below." if ctx.proposals else "I have no answer to that.")
     added.append({"role": "assistant", "content": reply})
-    return {"messages": added, "proposals": ctx.proposals, "activity": activity, "reply": reply}
+    return {
+        "messages": added,
+        "proposals": ctx.proposals,
+        "activity": activity,
+        "reply": reply,
+        "thinking": trace.record(),
+    }
 
 
 # Applying and undoing -----------------------------------------------------------------------

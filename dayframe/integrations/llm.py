@@ -7,7 +7,9 @@ worker thread.
 
 from __future__ import annotations
 
+import functools
 import http.client
+import io
 import json
 import os
 import re
@@ -58,9 +60,37 @@ def check_address(url):
     return url.rstrip("/")
 
 
+class _Watched(io.RawIOBase):
+    """Reads a socket in short waits, so abort() or the time limit ends a read that is waiting
+    for the model. Closing or shutting down a socket from another thread does not wake a
+    blocked read on every platform (Windows in particular), so nothing here ever blocks long."""
+
+    def __init__(self, sock, client, timeout):
+        self.sock, self.client, self.timeout = sock, client, timeout
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        deadline = time.monotonic() + self.timeout
+        pending = getattr(self.sock, "pending", None)  # TLS keeps decrypted bytes of its own
+        while not ((pending and pending()) or select.select([self.sock], [], [], WAIT_SLICE)[0]):
+            if self.client.aborted:
+                raise Aborted("Stopped.")
+            if time.monotonic() > deadline:
+                raise TimeoutError()
+        return self.sock.recv_into(buffer)
+
+
+class _Response(http.client.HTTPResponse):
+    def __init__(self, sock, *args, client=None, timeout=CHAT_TIMEOUT, **kwargs):
+        super().__init__(sock, *args, **kwargs)
+        self.fp = io.BufferedReader(_Watched(sock, client, timeout))
+
+
 class Client:
     """Talks straight to the local server with http.client: no proxy can be involved, and
-    abort() from another thread ends a request that is still waiting for the model."""
+    abort() from another thread ends a request within a fraction of a second."""
 
     def __init__(self, url=DEFAULT_URL, model="", api_key=""):
         self.url = check_address(url)
@@ -75,33 +105,33 @@ class Client:
         self.aborted = False
 
     def abort(self):
-        """Stop the request in progress, if any, within a fraction of a second; later requests
-        fail with Aborted too. Closing a socket does not wake a blocked read on every platform,
-        so the waiting request watches this flag instead."""
+        """Stop the request in progress, if any; later requests fail with Aborted too. Every
+        read waits in slices of WAIT_SLICE and looks at this flag in between."""
         with self.lock:
             self.aborted = True
 
-    def _request(self, path, body=None, timeout=CHECK_TIMEOUT):
+    def _request(self, path, body=None, timeout=CHECK_TIMEOUT, on_delta=None):
+        """The server's JSON answer. With on_delta the answer is streamed: on_delta(kind, text)
+        gets each piece of "reasoning" and "content" as it arrives, from this thread, and the
+        pieces come back assembled like an answer that was not streamed. Without streaming the
+        server says nothing until the whole answer is ready, which can take minutes."""
         data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
-        headers = {"Accept": "application/json"}
+        headers = {"Accept": "text/event-stream" if on_delta else "application/json"}
         if data:
             headers["Content-Type"] = "application/json"
         if self.api_key:
             headers["Authorization"] = "Bearer " + self.api_key
         kind = http.client.HTTPSConnection if self.secure else http.client.HTTPConnection
         connection = kind(self.host, self.port, timeout=timeout)
+        connection.response_class = functools.partial(_Response, client=self, timeout=timeout)
         if self.aborted:
             raise Aborted("Stopped.")
         try:
             connection.request("POST" if data else "GET", self.base_path + path, data, headers)
-            # The server says nothing until the whole answer is ready, which can take minutes.
-            deadline = time.monotonic() + timeout
-            while not select.select([connection.sock], [], [], WAIT_SLICE)[0]:
-                if self.aborted:
-                    raise Aborted("Stopped.")
-                if time.monotonic() > deadline:
-                    raise TimeoutError()
             response = connection.getresponse()
+            streamed = "event-stream" in (response.getheader("Content-Type") or "")
+            if on_delta and streamed and response.status < 400:
+                return self._read_events(response, on_delta)
             raw = response.read(MAX_RESPONSE + 1)
             status = response.status
         except (TimeoutError, socket.timeout) as exc:
@@ -125,12 +155,60 @@ class Client:
                 raise LocalModelError("The local model answered with an error (%d)." % status) from exc
             raise LocalModelError("The local model's answer could not be read.") from exc
         if status >= 400:
-            error = payload.get("error") if isinstance(payload, dict) else None
-            detail = error.get("message", "") if isinstance(error, dict) else str(error or "")
             raise LocalModelError(
-                "The local model answered with an error (%d)%s" % (status, ": " + detail if detail else ".")
+                "The local model answered with an error (%d)%s" % (status, _detail(payload))
             )
         return payload
+
+    def _read_events(self, response, on_delta):
+        content, reasoning, calls, size = [], [], {}, 0
+        for line in response:
+            if self.aborted:
+                raise Aborted("Stopped.")
+            size += len(line)
+            if size > MAX_RESPONSE:
+                raise LocalModelError("The local model's answer was too large.")
+            line = line.strip()
+            if not line.startswith(b"data:"):
+                continue
+            data = line[5:].strip()
+            if data == b"[DONE]":
+                break
+            try:
+                event = json.loads(data.decode("utf-8"))
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get("error"):
+                raise LocalModelError("The local model answered with an error" + _detail(event))
+            choices = event.get("choices") or [{}]
+            delta = (choices[0] or {}).get("delta") or {}
+            for key, parts, name in (
+                ("reasoning_content", reasoning, "reasoning"),
+                ("content", content, "content"),
+            ):
+                text = delta.get(key)
+                if isinstance(text, str) and text:
+                    parts.append(text)
+                    on_delta(name, text)
+            for call in delta.get("tool_calls") or []:
+                slot = calls.setdefault(
+                    call.get("index", len(calls)), {"id": "", "function": {"name": "", "arguments": ""}}
+                )
+                slot["id"] = call.get("id") or slot["id"]
+                function = call.get("function") or {}
+                for key in ("name", "arguments"):
+                    if isinstance(function.get(key), str):
+                        slot["function"][key] += function[key]
+        if self.aborted:
+            raise Aborted("Stopped.")
+        message = {
+            "content": "".join(content),
+            "reasoning_content": "".join(reasoning),
+            "tool_calls": [calls[index] for index in sorted(calls)],
+        }
+        return {"choices": [{"message": message}]}
 
     def models(self):
         """[(id, loaded)] the server offers; llama-server's router also lists models not loaded yet."""
@@ -159,9 +237,12 @@ class Client:
         model = self.model if self.model in names else (loaded or names or [""])[0]
         return {"running": True, "models": names, "model": model, "error": ""}
 
-    def chat(self, messages, tools=None, temperature=None, max_tokens=None, timeout=CHAT_TIMEOUT):
-        """One completion; returns {"content", "tool_calls", "reasoning"}."""
-        body = {"messages": messages, "stream": False}
+    def chat(
+        self, messages, tools=None, temperature=None, max_tokens=None, timeout=CHAT_TIMEOUT, on_delta=None
+    ):
+        """One completion; returns {"content", "tool_calls", "reasoning"}. With on_delta the
+        answer is streamed and on_delta(kind, text) sees it arrive (see _request)."""
+        body = {"messages": messages, "stream": bool(on_delta)}
         if self.model:
             body["model"] = self.model
         if tools:
@@ -171,7 +252,7 @@ class Client:
             body["temperature"] = temperature
         if max_tokens:
             body["max_tokens"] = max_tokens
-        payload = self._request("/chat/completions", body, timeout)
+        payload = self._request("/chat/completions", body, timeout, on_delta)
         try:
             message = payload["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
@@ -202,6 +283,12 @@ class Client:
                 }
             )
         return {"content": content.strip(), "tool_calls": calls, "reasoning": reasoning.strip()}
+
+
+def _detail(payload):
+    error = payload.get("error") if isinstance(payload, dict) else None
+    detail = error.get("message", "") if isinstance(error, dict) else str(error or "")
+    return ": " + detail if detail else "."
 
 
 def launcher_folder(folder):

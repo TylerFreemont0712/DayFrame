@@ -13,7 +13,6 @@ import time
 import uuid
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QVBoxLayout
 
 from ...core import weekly as W
@@ -21,6 +20,7 @@ from ...integrations import assistant as A
 from ...integrations import llm
 from ..code_dialogs import confirm
 from ..theme import CURRENT, icon
+from ..views.thinking import ThinkingSection
 from ..widgets import button, column, combo, error, fit_combo_width, label, panel, row, scroll
 
 SUGGESTIONS = (
@@ -37,10 +37,29 @@ STATUS_TEXT = {
     "undone": "Undone",
 }
 CHECK_EVERY = 30
+# How often the open thinking section follows the answer, in milliseconds.
+FOLLOW_EVERY = 250
 
 
 def new_chat():
     return {"id": str(uuid.uuid4()), "title": "New chat", "messages": [], "items": [], "proposals": []}
+
+
+class PromptBox(QPlainTextEdit):
+    """The message box: Shift+Enter or Ctrl+Enter sends, Enter starts a new line."""
+
+    def __init__(self, text, send):
+        super().__init__(text)
+        self.send = send
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and event.modifiers() & (
+            Qt.ShiftModifier | Qt.ControlModifier
+        ):
+            event.accept()
+            self.send()
+            return
+        super().keyPressEvent(event)
 
 
 class AssistantPage:
@@ -50,6 +69,7 @@ class AssistantPage:
     assistant_checking = False
     assistant_job = None
     assistant_draft = ""
+    assistant_live = None
 
     # State ----------------------------------------------------------------------------------
 
@@ -82,6 +102,10 @@ class AssistantPage:
         job = self.assistant_job
         if job:
             job["client"].abort()
+
+    def opened_steps(self):
+        """Ids of finished thinking sections the owner opened, so a refresh keeps them open."""
+        return self.__dict__.setdefault("_opened_steps", set())
 
     # Page -----------------------------------------------------------------------------------
 
@@ -119,13 +143,20 @@ class AssistantPage:
                     button("Apply all (%d)" % len(pending), self.apply_all_proposals, "check-double", True),
                 )
             )
-        if self.assistant_job and self.assistant_job["chat_id"] == chat["id"]:
-            waiting = label(
-                "Thinking… The first answer after LLMLauncher unloads an idle model waits for it to load.",
-                "muted",
-            )
-            waiting.setWordWrap(True)
-            body.addWidget(row(waiting, None, button("Stop", self.stop_assistant, "stop")))
+        self.assistant_live = None
+        job = self.assistant_job
+        if job and job["chat_id"] == chat["id"]:
+            live = ThinkingSection([], live=True, on_stop=self.stop_assistant)
+            live.follow(job["trace"].view())
+            if not live.steps:
+                hint = label(
+                    "The first answer after LLMLauncher unloads an idle model waits for it to load.", "muted"
+                )
+                hint.setWordWrap(True)
+                hint.setObjectName("assistantWaitHint")
+                body.addWidget(hint)
+            body.addWidget(live)
+            self.assistant_live = live
         body.addStretch()
         area = scroll(content)
         area.setObjectName("assistantScroll")
@@ -176,6 +207,14 @@ class AssistantPage:
         if kind == "proposal":
             proposal = proposals.get(item["id"])
             return self.proposal_card(proposal) if proposal else None
+        if kind == "thinking":
+            opened = self.opened_steps()
+            key = item.get("id", "")
+
+            def remember(visible):
+                (opened.add if visible else opened.discard)(key)
+
+            return ThinkingSection(item["steps"], item.get("seconds", 0), key in opened, on_toggle=remember)
         if kind == "activity":
             line = label("· " + item["text"], "muted")
             line.setWordWrap(True)
@@ -257,14 +296,14 @@ class AssistantPage:
         return card
 
     def assistant_input_row(self):
-        box = QPlainTextEdit(self.assistant_draft)
+        box = PromptBox(self.assistant_draft, self.send_assistant)
         box.setObjectName("assistantInput")
         box.setAccessibleName("Message to the local AI")
-        box.setPlaceholderText("Ask about your work or ask for changes. Ctrl+Enter sends.")
+        box.setPlaceholderText(
+            "Ask about your work or ask for changes. Shift+Enter sends; Enter starts a new line."
+        )
         box.setFixedHeight(max(64, box.fontMetrics().height() * 4))
         box.textChanged.connect(lambda: setattr(self, "assistant_draft", box.toPlainText()))
-        for keys in ("Ctrl+Return", "Ctrl+Enter"):
-            QShortcut(QKeySequence(keys), box, activated=self.send_assistant, context=Qt.WidgetShortcut)
         self.assistant_input = box
         send = button("Send", self.send_assistant, "paper-plane", True)
         send.setEnabled(self.assistant_job is None)
@@ -377,7 +416,8 @@ class AssistantPage:
             chat["title"] = A.chat_title(text)
         self.assistant_draft = ""
         self.save_chat(chat)
-        job = {"chat_id": chat["id"], "client": client, "account": self.store.account["id"]}
+        trace = A.Trace()
+        job = {"chat_id": chat["id"], "client": client, "account": self.store.account["id"], "trace": trace}
         self.assistant_job = job
         history = list(chat["messages"])
         snapshot = self.data
@@ -387,7 +427,7 @@ class AssistantPage:
             try:
                 if not client.model:
                     client.model = client.status()["model"]
-                return A.answer(client, history, snapshot, notes=notes)
+                return A.answer(client, history, snapshot, notes=notes, trace=trace)
             except llm.Aborted:
                 return {"cancelled": True}
             except A.Cancelled:
@@ -396,7 +436,41 @@ class AssistantPage:
                 return {"error": str(exc)}
 
         self.run_async(work, lambda result: self.assistant_answered(job, result), guard=False)
+        timer = self.__dict__.get("_assistant_timer")
+        if timer is None:
+            timer = self.__dict__["_assistant_timer"] = QTimer(self)
+            timer.timeout.connect(self.follow_answer)
+        timer.start(FOLLOW_EVERY)
         self.refresh_page()
+
+    def follow_answer(self):
+        """Bring the open thinking section up to date with the answer in progress."""
+        job, live = self.assistant_job, self.assistant_live
+        if job is None:
+            self.__dict__["_assistant_timer"].stop()
+            return
+        if live is None or self.page != "Assistant":
+            return
+        view = job["trace"].view()
+        if view[0] == live.version and int(view[3]) == int(live.seconds):
+            return
+        area = getattr(self, "assistant_scroll", None)
+        try:
+            at_end = (
+                area is not None
+                and area.verticalScrollBar().value() >= area.verticalScrollBar().maximum() - 4
+            )
+            live.version = view[0]
+            live.follow(view)
+            if view[1]:
+                hint = self.findChild(QLabel, "assistantWaitHint")
+                if hint is not None:
+                    hint.hide()
+        except RuntimeError:
+            self.assistant_live = None
+            return
+        if at_end:
+            QTimer.singleShot(0, self.scroll_assistant_down)
 
     def stop_assistant(self):
         self.abort_assistant()
@@ -417,6 +491,11 @@ class AssistantPage:
         if chat is None:
             return
         now = int(time.time() * 1000)
+        # The steps go with the reply, folded; an answer that was stopped or failed keeps the
+        # steps it got to.
+        thinking = result.get("thinking") or job["trace"].record()
+        if thinking["steps"]:
+            chat["items"].append({"type": "thinking", "id": str(uuid.uuid4()), **thinking})
         if result.get("cancelled"):
             chat["items"].append({"type": "note", "text": "Stopped."})
         elif result.get("error"):
@@ -425,12 +504,6 @@ class AssistantPage:
             self.assistant_checked = 0.0
         else:
             chat["messages"].extend(result["messages"])
-            # Proposals get their own cards below the reply; the rest shows what the model looked up.
-            chat["items"] += [
-                {"type": "activity", "text": line}
-                for line in result["activity"]
-                if not line.startswith("Proposed: ")
-            ]
             chat["items"].append({"type": "assistant", "text": result["reply"], "at": now})
             chat["proposals"] += result["proposals"]
             chat["items"] += [{"type": "proposal", "id": p["id"]} for p in result["proposals"]]
