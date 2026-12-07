@@ -324,6 +324,24 @@ The Receipts page keeps receipts and the details the owner types: date, amount, 
 
 Every detail has a copy button, and Copy all puts the chosen fields on the clipboard as tab-separated text in the owner's order, with dates as yyyy/mm/dd or yyyy-mm-dd. Receipts (one or several) and their files drag out of DayFrame as the original files, for 楽楽精算's upload area in the browser; files can also be opened or shown in their folder. Open 楽楽精算 opens the company address set in Settings in the default browser. DayFrame never signs in to, fills in, scripts or reads 楽楽精算 and never asks for its password.
 
+## 14b. Local AI assistant
+
+### AI-01: the local model
+
+The Assistant page (rail entry below Time) talks to the model that LLMLauncher's llama-server runs on this computer, through its OpenAI-compatible address (default `http://127.0.0.1:9931/v1`). Only loopback addresses are accepted and requests never use a proxy, so work data never leaves the computer (D-090, D-095). The page shows whether the model is ready and which one; when it is not running, Start LLMLauncher opens LLMLauncher from its folder. Settings > Integrations > Local AI holds the address, an optional model name (empty uses the model already loaded) and the LLMLauncher folder, with Check connection and Start LLMLauncher.
+
+### AI-02: what the assistant can do
+
+The model reads DayFrame through tools: today's overview (projects, timer, work hours, today's plan, overdue and due tickets), ticket search, a ticket's full details with comments, links and time, the calendar for up to two months, and the weekly What I did sheet. It can propose new projects and tickets, ticket changes, comments, events, work blocks, finished work sessions (General work included), starting or stopping the timer, archiving tickets, events and projects, the week's summary, and any other allowed DayFrame command. Account, settings, imports and Clear workspace are never available to it.
+
+### AI-03: proposals, Apply and Undo
+
+Nothing the model asks for is saved until the owner applies it. Each change is a card with a one-line summary (old and new values for edits); Apply runs it, Skip sets it aside, and Apply all runs every waiting card together, or none of them if one fails. A record a proposal creates has its id from the start, so later proposals in the same answer can refer to it. Applied cards keep an Undo: edits restore the fields they changed and new records are archived; Undo refuses when the record was changed again afterwards, and time entries and work blocks cannot be undone here. The next question tells the model which of its proposals were applied, skipped or undone.
+
+### AI-04: conversations and drafts
+
+Conversations stay on this device, per account, never synced; the newest 50 are kept and deleting one leaves the applied changes in place. Stop ends an answer in progress, and closing DayFrame or logging out stops it too. On the Time page, Draft with local AI adds a summary draft for the week, in the sheet's language, to the summary box; it is saved only with Save summary.
+
 ## 15. Data reliability, accessibility, and quality
 
 - Transactional migrations, foreign keys, integrity constraints, and backups.

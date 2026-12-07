@@ -30,6 +30,9 @@ dayframe/
 │   ├── schema.sql       initial SQLite schema
 │   ├── demo.py          seeded large demo workspace (Settings > Local data, scripts/seed-demo.py)
 │   └── schema_definitions.json   entity field definitions used by validation and sync
+├── integrations/        other programs on this computer: no Qt, no SQLite
+│   ├── llm.py           loopback-only client for an OpenAI-compatible local model (LLMLauncher), Stop, starting LLMLauncher
+│   └── assistant.py     the local AI's tools: reads from a snapshot, proposals, undo plans, the answer loop, summary drafts
 ├── code/                version control for the Code page: no Qt, no SQLite
 │   ├── git.py           GitRepo: status, shelve/restore, stage/discard, history, refs, stashes, branches, commit, fetch/pull/push
 │   ├── diff.py          unified diff parser: files, hunks, numbered lines, folder tree, in-line edit spans
@@ -58,7 +61,7 @@ dayframe/
     └── dragdrop.py      TICKET_MIME, the drag contract shared by Kanban, Map and Unsorted
 ```
 
-Import direction is one way: `ui → sync → data → core`, `ui → code → core`, and `ui → data`, `ui → core`. Nothing in `core`, `data`, `sync` or `code` imports Qt or anything from `ui`. Keep it that way so the hub stays headless and the domain rules stay testable without a display.
+Import direction is one way: `ui → sync → data → core`, `ui → code → core`, `ui → integrations → core`, and `ui → data`, `ui → core`. Nothing in `core`, `data`, `sync`, `code` or `integrations` imports Qt or anything from `ui`. Keep it that way so the hub stays headless and the domain rules stay testable without a display.
 
 ## The main window
 
@@ -77,6 +80,7 @@ Import direction is one way: `ui → sync → data → core`, `ui → code → c
 | schedule.py | `CalendarPage` | `show_calendar`, opening and moving calendar items |
 | tracking.py | `TimePage` | `show_time` with Week (weekly sheet, summary, Export to Excel, clock-time corrections), To describe (describe, assign, split General work) and Sessions; manual time entry dialog |
 | workclock.py | `WorkClockMixin` | bottom-bar clock button and Working late, `work_tick` (automatic stop, end-of-day warning, idle nudge), work notices, the Work hours dialog |
+| assistant.py | `AssistantPage` | `show_assistant`, connection status and Start LLMLauncher, conversations (stored on the device), sending and Stop, proposal cards (Apply, Skip, Apply all, Undo), `draft_summary_with_ai` for the Time page |
 | receipts.py | `ReceiptsPage` | `show_receipts` (rail entry only when turned on), adding receipts with the already-stored check, saving, status, remove with Undo, copy buttons and Copy all, Open 楽楽精算 |
 | settings.py | `SettingsPage` | Settings host, backup, clear workspace, conflict review, automatic and manual sync |
 | capture.py | `CaptureMixin` | `quick_add` for new and existing tickets/events |
@@ -121,18 +125,18 @@ Each widget in `ui/views/` takes the window as its first argument and stores it 
 | diff_view.py `ChangeBrowser`, `DiffCanvas`, `StatBar` | code.py, code_repo.py | none; state dict owned by the page |
 | commit_graph.py `CommitGraph` | code_repo.py | none |
 | code_cards.py `TicketCards`, `ChangesetStrip` | code.py | `data`, `code_ticket`, `code_item` |
-| settings_panel.py `SettingsPanel` | settings.py | `execute`, `build_shell`, `refresh`, `backup`, `clear_workspace`, `sync_now`, `sync_finished`, `run_async`, `review_conflict`, `change_local_password`, `logout`, `settings_section`, `github_token`, `set_github_token` |
+| settings_panel.py `SettingsPanel` | settings.py | `execute`, `build_shell`, `refresh`, `backup`, `clear_workspace`, `sync_now`, `sync_finished`, `run_async`, `review_conflict`, `change_local_password`, `logout`, `settings_section`, `github_token`, `set_github_token`, `assistant_status` |
 
 ## Writes: one path into the database
 
-All user changes go through `Store.command(method, payload)` (usually via `window.execute`, which also refreshes the page and reports errors). Commands such as `ticket.save`, `ticket.capture`, `ticket.relate`, `section.save`, `section.remove`, `section.group`, `placement.save`, `placement.move_many`, `ticket.relate_many`, `ticket.set_links`, `map.save`, `map.restore`, `event.save`, `block.save`, `time.add`, `time.split`, `timer.action`, `schedule.save`, `workday.clock`, `workday.save`, `work.auto_stop`, `workweek.save`, `workspace.clear` and `settings.save` run inside `Store.atomic()`, which wraps the domain write and its outbox row in one SQLite transaction or savepoint. Sync later pushes the outbox. Do not write SQL from the UI or add a second write path.
+All user changes go through `Store.command(method, payload)` (usually via `window.execute`, which also refreshes the page and reports errors). Commands such as `ticket.save`, `ticket.capture`, `ticket.relate`, `section.save`, `section.remove`, `section.group`, `placement.save`, `placement.move_many`, `ticket.relate_many`, `ticket.set_links`, `map.save`, `map.restore`, `event.save`, `block.save`, `time.add`, `time.split`, `timer.action`, `schedule.save`, `workday.clock`, `workday.save`, `work.auto_stop`, `workweek.save`, `workspace.clear` and `settings.save` run inside `Store.atomic()`, which wraps the domain write and its outbox row in one SQLite transaction or savepoint. Sync later pushes the outbox. Do not write SQL from the UI or add a second write path. Device-only records that never sync have their own Store methods without outbox rows: notices (`add_notice`, `mark_notices_read`) and assistant conversations (`save_chat`, `remove_chat`). The assistant's proposals are applied with the same `Store.command` calls as the rest of the UI.
 
 ## Threads, timers and signals
 
 | What | Thread | Notes |
 |---|---|---|
 | All widgets, painting, `Store` reads/writes from the UI | GUI thread | Qt widgets are never touched off the GUI thread |
-| `window.run_async(fn, done)` | QThreadPool worker | used for login/register (password hashing), LAN import/pairing, local password change, sync runs, and reading and storing added files. `Worker.signals.done/failed` are queued back to the GUI thread, where `done(result)` runs |
+| `window.run_async(fn, done)` | QThreadPool worker | used for login/register (password hashing), LAN import/pairing, local password change, sync runs, and reading and storing added files. `Worker.signals.done/failed` are queued back to the GUI thread, where `done(result)` runs. `guard=False` (local AI answers and connection checks, which never use the Store) leaves the job out of `jobs`, so it does not block closing; its `done` checks the account and page itself |
 | `Store` | any | one SQLite connection with `check_same_thread=False`, guarded by `Store.lock` (RLock); `atomic()` holds it for the whole transaction |
 | `Sync` | worker | `Sync.guard` (Lock) prevents overlapping runs |
 | `Hub` | its own threads | `ThreadingHTTPServer` in a daemon thread; `Hub.lock` (RLock) serializes database work |
@@ -148,4 +152,4 @@ The window refuses to close or log out while `self.jobs` is non-empty, so a work
 
 ## Tests
 
-`tests/` mirrors the layers: `test_store.py`, `test_sync.py` (client and hub together), `test_palettes.py`, `test_preferences.py` (preferences, custom colors, time zones) for core/data; `test_ui.py`, `test_home.py`, `test_kanban.py`, `test_map_ui.py`, `test_calendar_map.py`, `test_map_layout.py` (map geometry and layout-only saves), `test_ticket_links.py` (blockers, blocked and related tickets: rules, `ticket.set_links`, sync, the link dialogs and pickers), `test_dialogs.py`, `test_settings.py`, `test_capture_polish.py`, `test_code_ui.py` for the window and views; `test_code.py` for the git runner, GitHub client and code records; `test_files.py` for schema 7 records (details, reminders, related links, templates, files, device-only files, notices), their sync, local file copies and the ticket Files panel; `test_kinds.py` for the kinds registry and the details form; `test_reminders.py` for reminder rules, notification preferences, the bell and the Integrations settings; `test_receipts.py` for receipt rules, device-only storage, the hub refusal and the Receipts page; `test_workhours.py` for work-hour rules, clocking, the automatic stop (also on two devices through the hub), splitting, the weekly sheet and its Excel file, the clock controls and the Time page; `test_branding.py` for stable runtime identifiers. `check_native_frame.py` is a manual Windows check, not part of discovery. Every test creates its own profile under `build/test-data/`.
+`tests/` mirrors the layers: `test_store.py`, `test_sync.py` (client and hub together), `test_palettes.py`, `test_preferences.py` (preferences, custom colors, time zones) for core/data; `test_ui.py`, `test_home.py`, `test_kanban.py`, `test_map_ui.py`, `test_calendar_map.py`, `test_map_layout.py` (map geometry and layout-only saves), `test_ticket_links.py` (blockers, blocked and related tickets: rules, `ticket.set_links`, sync, the link dialogs and pickers), `test_dialogs.py`, `test_settings.py`, `test_capture_polish.py`, `test_code_ui.py` for the window and views; `test_code.py` for the git runner, GitHub client and code records; `test_files.py` for schema 7 records (details, reminders, related links, templates, files, device-only files, notices), their sync, local file copies and the ticket Files panel; `test_kinds.py` for the kinds registry and the details form; `test_reminders.py` for reminder rules, notification preferences, the bell and the Integrations settings; `test_assistant.py` for the local AI client (loopback only, Stop), its tools, proposals and undo, stored conversations, the Assistant page and the summary draft, against a fake OpenAI-compatible server; `test_receipts.py` for receipt rules, device-only storage, the hub refusal and the Receipts page; `test_workhours.py` for work-hour rules, clocking, the automatic stop (also on two devices through the hub), splitting, the weekly sheet and its Excel file, the clock controls and the Time page; `test_branding.py` for stable runtime identifiers. `check_native_frame.py` is a manual Windows check, not part of discovery. Every test creates its own profile under `build/test-data/`.

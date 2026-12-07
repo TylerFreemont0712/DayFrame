@@ -88,7 +88,7 @@ class TicketRecordTests(unittest.TestCase):
             db.execute("DELETE FROM schema_migrations WHERE version>5")
         self.s = Store(root)
         self.assertTrue(self.s.restore_session())
-        self.assertEqual(self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 10)
+        self.assertEqual(self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 11)
         self.assertEqual(self.s.read("ticket", t["id"])["created_at"], 0)
         self.s.command("post.save", {"ticket_id": t["id"], "body": "After migration"})
 
@@ -185,7 +185,8 @@ class TicketsUiTests(unittest.TestCase):
         from dayframe.ui.views.charts import BarList, ColumnChart
 
         self.assertEqual(
-            list(self.w.nav), ["Today", "Projects", "Tickets", "Code", "Calendar", "Time", "Settings"]
+            list(self.w.nav),
+            ["Today", "Projects", "Tickets", "Code", "Calendar", "Time", "Assistant", "Settings"],
         )
         self.w.navigate("Tickets")
         self.settle()

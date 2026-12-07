@@ -417,9 +417,11 @@ Built and tested from source on Windows (UI tests offscreen): everything listed 
 Owner decision D-095.
 
 - `integrations/llm.py`: OpenAI-compatible client (models, chat with tools) for LLMLauncher's llama-server; loopback only.
-- `assistant/tools.py`: the tool list the model sees. Read tools answer from the snapshot; write tools return proposals (a `Store.command` method and payload with a readable summary). New records get their id when proposed, so later proposals can refer to them.
+- `integrations/assistant.py`: the tool list the model sees. Read tools answer from the snapshot; write tools return proposals (a `Store.command` method and payload with a readable summary). New records get their id when proposed, so later proposals can refer to them.
 - Assistant page: connection status, Start LLMLauncher, chat, proposal cards (Apply, Skip, Apply all), a log of applied changes with Undo. Settings > Integrations > Local AI holds the address, model and LLMLauncher folder.
 - Weekly sheet: Draft summary. LocForge: read the queue and submit draft translations as proposals (D-097).
+
+Progress: the client, tools, proposals with Undo, the Assistant page, the Local AI settings and Draft with local AI are built and tested against a fake server (schema 11 stores conversations on the device). Not yet tried with the real model. LocForge drafts come with the Translate page.
 
 ## Phase 3 and 4 updates (2026-12-07)
 

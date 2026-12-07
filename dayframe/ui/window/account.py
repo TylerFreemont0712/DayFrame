@@ -179,6 +179,7 @@ class AccountMixin:
             error(self, exc)
             return
         self.stop_notifications()
+        self.reset_assistant()
         self.sync.token = None
         self.selected = None
         self.search_text = ""

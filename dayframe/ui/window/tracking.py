@@ -258,6 +258,7 @@ class TimePage:
         layout.addWidget(editor)
         self.week_summary_actions = row(
             button("Draft from this week", self.draft_week_summary, "magic"),
+            button("Draft with local AI", self.draft_summary_with_ai, "robot"),
             None,
             button("Save summary", self.save_week_summary, "check", True),
         )

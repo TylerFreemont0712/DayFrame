@@ -121,7 +121,17 @@ SCHEMA10_TABLES = (
     "CREATE TABLE IF NOT EXISTS work_weeks(account_id TEXT NOT NULL,id TEXT NOT NULL,week_start TEXT NOT NULL,"
     "summary TEXT NOT NULL,updated_at REAL NOT NULL,PRIMARY KEY(account_id,id))",
 )
-SCHEMA_VERSION = 10
+# Schema 11: local AI assistant conversations (D-095). Device-only, like notices: never
+# queued for sync, removed by Clear workspace.
+SCHEMA11_TABLES = (
+    "CREATE TABLE IF NOT EXISTS assistant_chats(account_id TEXT NOT NULL,id TEXT NOT NULL,"
+    "title TEXT NOT NULL,created_at REAL NOT NULL,updated_at REAL NOT NULL,"
+    "data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(account_id,id))",
+    "CREATE INDEX IF NOT EXISTS assistant_chats_time ON assistant_chats(account_id,updated_at)",
+)
+SCHEMA_VERSION = 11
+MAX_CHATS = 50
+MAX_CHAT_BYTES = 2_000_000
 WINDOWS_RESERVED = {
     "CON",
     "PRN",
@@ -141,6 +151,7 @@ FIXED_FILE_FIELDS = {
 
 # Every table that holds workspace records, children before the rows they reference.
 WORKSPACE_TABLES = (
+    "assistant_chats",
     "work_weeks",
     "work_days",
     "work_schedules",
@@ -281,6 +292,11 @@ class Store:
                 for statement in SCHEMA10_TABLES:
                     self.db.execute(statement)
                 self.db.execute("INSERT INTO schema_migrations VALUES(10)")
+        if version < 11:
+            with self.atomic():
+                for statement in SCHEMA11_TABLES:
+                    self.db.execute(statement)
+                self.db.execute("INSERT INTO schema_migrations VALUES(11)")
 
     def remember_session(self):
         """Remember trusted local access without storing a password or syncing it.
@@ -786,6 +802,68 @@ class Store:
                     self.db.execute(
                         "UPDATE notices SET read=1 WHERE account_id=? AND id=?", (account["id"], notice_id)
                     )
+
+    # Assistant conversations: on this device only -------------------------------------------
+
+    def chats(self):
+        """This account's conversations on this device, newest first, without their messages."""
+        with self.lock:
+            account = self.auth()
+            return [
+                dict(row)
+                for row in self.db.execute(
+                    "SELECT id,title,created_at,updated_at FROM assistant_chats WHERE account_id=? "
+                    "ORDER BY updated_at DESC, id",
+                    (account["id"],),
+                )
+            ]
+
+    def chat(self, chat_id):
+        with self.lock:
+            account = self.auth()
+            row = self.db.execute(
+                "SELECT id,title,created_at,updated_at,data FROM assistant_chats WHERE account_id=? AND id=?",
+                (account["id"], chat_id),
+            ).fetchone()
+            if not row:
+                return None
+            return {
+                **json.loads(row["data"]),
+                **{k: row[k] for k in ("id", "title", "created_at", "updated_at")},
+            }
+
+    def save_chat(self, chat):
+        """Save a conversation ({"id", "title", ...}); only the newest MAX_CHATS are kept."""
+        chat_id = D.text(chat.get("id", ""), 120, True)
+        title = D.text(chat.get("title") or "New chat", 200)
+        data = json.dumps(
+            {k: v for k, v in chat.items() if k not in ("id", "title", "created_at", "updated_at")},
+            ensure_ascii=False,
+        )
+        if len(data.encode("utf-8")) > MAX_CHAT_BYTES:
+            raise ValueError("This conversation is too long to keep. Start a new chat.")
+        now = int(time.time() * 1000)
+        with self.atomic():
+            account = self.auth()
+            self.db.execute(
+                "INSERT INTO assistant_chats(account_id,id,title,created_at,updated_at,data) VALUES(?,?,?,?,?,?) "
+                "ON CONFLICT(account_id,id) DO UPDATE SET title=excluded.title,updated_at=excluded.updated_at,"
+                "data=excluded.data",
+                (account["id"], chat_id, title, int(chat.get("created_at") or now), now, data),
+            )
+            self.db.execute(
+                "DELETE FROM assistant_chats WHERE account_id=? AND id NOT IN (SELECT id FROM assistant_chats "
+                "WHERE account_id=? ORDER BY updated_at DESC, id LIMIT ?)",
+                (account["id"], account["id"], MAX_CHATS),
+            )
+        return self.chat(chat_id)
+
+    def remove_chat(self, chat_id):
+        with self.atomic():
+            account = self.auth()
+            self.db.execute(
+                "DELETE FROM assistant_chats WHERE account_id=? AND id=?", (account["id"], chat_id)
+            )
 
     def auto_placement(self, ticket):
         placement = next((p for p in self.list("placement") if p["ticket_id"] == ticket["id"]), None)

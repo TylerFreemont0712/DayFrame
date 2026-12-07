@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QToolButton,
 )
 from ...code.github import API_URL, TOKEN_PAGE, GitHub, check_api_url
+from ...integrations import llm
 from ...core import preferences as PREFS
 from ...core import receipts as RC
 from ...core import timezones as TZ
@@ -139,7 +140,7 @@ class SettingsPanel(QWidget):
             "integrations",
             "Integrations",
             "plug",
-            "Notifications and reminders. Connections to other programs will appear here as they are added.",
+            "Notifications and reminders, receipts, and the local AI on this computer.",
         ),
         ("account", "Account", "user", "Manage your local password and sign-in."),
     )
@@ -812,6 +813,7 @@ class SettingsPanel(QWidget):
         )
 
         self.build_receipts(body)
+        self.build_local_ai(body)
 
     def build_receipts(self, body):
         settings = self.window.data["settings"]
@@ -852,6 +854,98 @@ class SettingsPanel(QWidget):
         ):
             layout.addWidget(label(text, "muted"))
         body.addWidget(row(button("Apply receipt settings", self.apply_receipts, "check", True), None))
+
+    def build_local_ai(self, body):
+        settings = self.window.data["settings"]
+        layout, form = self.form(body, "Local AI")
+        address = self.field(form, "Address", "aiUrl", QLineEdit(settings["aiUrl"]))
+        address.setPlaceholderText(llm.DEFAULT_URL)
+        model = QComboBox()
+        model.setEditable(True)
+        model.setAccessibleName("Model")
+        model.lineEdit().setPlaceholderText("The model LLMLauncher has loaded")
+        if settings["aiModel"]:
+            model.addItem(settings["aiModel"])
+        model.setCurrentText(settings["aiModel"])
+        self.ai_model = model
+        form.addRow("Model", model)
+        folder = self.field(form, "LLMLauncher folder", "aiLauncher", QLineEdit(settings["aiLauncher"]))
+        default = llm.launcher_folder("")
+        folder.setPlaceholderText(str(default) if default else "The folder with launcher.pyw")
+        self.ai_state = label("", "muted")
+        self.ai_state.setWordWrap(True)
+        self.ai_state.hide()
+        layout.addWidget(self.ai_state)
+        for text in (
+            "The Assistant page talks to the model LLMLauncher runs on this computer. Only addresses on "
+            "this computer are accepted, so work data never leaves it. Leave the model empty to use "
+            "the one already loaded.",
+            "The assistant reads your workspace freely. Every change it suggests waits for you to apply "
+            "it, and conversations stay on this device.",
+        ):
+            layout.addWidget(label(text, "muted"))
+        body.addWidget(
+            row(
+                button("Apply local AI settings", self.apply_local_ai, "check", True),
+                button("Check connection", self.check_local_ai, "plug"),
+                button("Start LLMLauncher", self.start_local_ai, "play"),
+                None,
+            )
+        )
+
+    def ai_note(self, text):
+        self.ai_state.setText(text)
+        self.ai_state.setVisible(bool(text))
+
+    def local_ai_values(self):
+        return {
+            "aiUrl": self.fields["aiUrl"].text().strip() or llm.DEFAULT_URL,
+            "aiModel": self.ai_model.currentText().strip(),
+            "aiLauncher": self.fields["aiLauncher"].text().strip(),
+        }
+
+    def apply_local_ai(self):
+        self.window.assistant_status = None
+        self.window.assistant_checked = 0.0
+        self.save_preferences(self.local_ai_values())
+
+    def check_local_ai(self):
+        values = self.local_ai_values()
+        try:
+            client = llm.Client(values["aiUrl"], values["aiModel"])
+        except ValueError as exc:
+            self.ai_note(str(exc))
+            return
+        self.ai_note("Checking " + client.url + "…")
+        panel_ = self
+
+        def done(status):
+            try:
+                if status["running"]:
+                    names = status["models"]
+                    typed = panel_.ai_model.currentText()
+                    panel_.ai_model.clear()
+                    panel_.ai_model.addItems(names)
+                    panel_.ai_model.setCurrentText(typed or status["model"])
+                    panel_.ai_note(
+                        "Connected. Models: "
+                        + (", ".join(names) or "none listed")
+                        + (". Using " + status["model"] + "." if status["model"] else ".")
+                    )
+                else:
+                    panel_.ai_note(status["error"])
+            except RuntimeError:
+                pass  # the settings page was rebuilt meanwhile
+
+        self.window.run_async(client.status, done, guard=False)
+
+    def start_local_ai(self):
+        try:
+            llm.start_launcher(self.fields["aiLauncher"].text().strip())
+        except (ValueError, OSError) as exc:
+            self.ai_note(str(exc))
+            return
+        self.ai_note("Starting LLMLauncher… check the connection in a few seconds.")
 
     def apply_receipts(self):
         order = self.receipt_copy_order

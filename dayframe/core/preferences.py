@@ -4,6 +4,7 @@ Preferences are local to a device (they are not synchronized). Store.settings() 
 these defaults with the saved record and validates every patch here before writing.
 """
 
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from .receipts import DEFAULT_COPY_ORDER, valid_copy_order
@@ -59,6 +60,10 @@ DEFAULTS = {
     "receiptCategories": [],
     "receiptCopyOrder": list(DEFAULT_COPY_ORDER),
     "receiptDateSeparator": "/",
+    # Local AI (Settings > Integrations, D-095): LLMLauncher's llama-server on this computer.
+    "aiUrl": "http://127.0.0.1:9931/v1",
+    "aiModel": "",
+    "aiLauncher": "",
     # Map view per project on this device: collapsed and hidden section ids.
     "mapCollapsed": {},
     "mapHidden": {},
@@ -182,6 +187,19 @@ def validate(patch):
         type(patch["remindersCheckedAt"]) is not int or patch["remindersCheckedAt"] < 0
     ):
         raise ValueError("Invalid reminder check time.")
+    if "aiUrl" in patch and not _local_address(patch["aiUrl"]):
+        raise ValueError(
+            "The local AI address must be on this computer, such as http://127.0.0.1:9931/v1, "
+            "so work data never leaves it."
+        )
+    if "aiModel" in patch and not (
+        isinstance(patch["aiModel"], str) and len(patch["aiModel"]) <= 200 and patch["aiModel"].isprintable()
+    ):
+        raise ValueError("Invalid model name.")
+    if "aiLauncher" in patch and not (
+        isinstance(patch["aiLauncher"], str) and len(patch["aiLauncher"]) <= MAX_PATH
+    ):
+        raise ValueError("Invalid LLMLauncher folder.")
     for key in ("mapCollapsed", "mapHidden"):
         if key in patch and not _id_lists(patch[key]):
             raise ValueError("Invalid map view.")
@@ -210,6 +228,23 @@ def _web_address(value):
         return False
     return not value or (
         value.startswith("https://") and len(value) > 8 and value.isprintable() and " " not in value
+    )
+
+
+def _local_address(value):
+    """An http(s) address on this computer: loopback only (D-090)."""
+    if not isinstance(value, str) or len(value) > 300 or not value.isprintable():
+        return False
+    parsed = urlsplit(value)
+    try:
+        parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme in ("http", "https")
+        and parsed.hostname in ("127.0.0.1", "localhost", "::1")
+        and not parsed.username
+        and not parsed.password
     )
 
 

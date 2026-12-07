@@ -16,6 +16,7 @@ The package is split by layer. Lower layers never import higher ones: `core` has
 | data/store.py, schema.sql, schema_definitions.json | SQLite migrations, account scope, normalized relations, transactions/outbox, backup/import |
 | sync/client.py | Authenticated push/pull, certificate pinning, OS keyring, conflict reconciliation |
 | sync/hub.py | Optional private HTTP/TLS service with SQLite change feed and device registry |
+| integrations/llm.py, integrations/assistant.py | Loopback-only client for the local model (LLMLauncher's llama-server); the assistant's read tools, proposals, undo plans and conversation loop |
 | code/git.py, code/github.py | Git subprocess runner for local checkouts (never prompts, never force-pushes, fast-forward pulls only); GitHub REST client and keyring token storage |
 | ui/window/ | Main window: `main.py` owns state, async jobs and refresh; one mixin module per page or concern |
 | ui/views/ | Painted view widgets: Kanban lanes, project Map, Calendar, Today agenda, Settings panel |
@@ -26,7 +27,7 @@ The package is split by layer. Lower layers never import higher ones: `core` has
 
 Qt style sheets provide the native control appearance. User content is displayed as plain text or edited in QPlainTextEdit.
 
-Password hashing and network requests run through QThreadPool workers. Qt widgets are touched only on the GUI thread. SQLite access shares an RLock and transaction/savepoint boundary. Timer drawing uses a one-second GUI tick; durations come from persisted timestamps, not tick counts. Automatic sync polls every five seconds while open.
+Password hashing and network requests run through QThreadPool workers. Local AI answers run in workers that never touch the Store; they do not block closing, and Stop, closing or logging out ends them within a fraction of a second. Qt widgets are touched only on the GUI thread. SQLite access shares an RLock and transaction/savepoint boundary. Timer drawing uses a one-second GUI tick; durations come from persisted timestamps, not tick counts. Automatic sync polls every five seconds while open.
 
 Editor drafts block destructive navigation with Save/Discard/Cancel. Unrelated refreshes leave a dirty editor open. Ticket saves send changed fields rather than rewriting every field, reducing accidental overwrite of synchronized changes.
 
@@ -36,7 +37,7 @@ Each device has its own SQLite database, using foreign keys, WAL, schema version
 
 Native runtime paths are %LOCALAPPDATA%\TimeManager and $XDG_DATA_HOME/TimeManager. The source directory is never the default data directory. Window geometry and view settings are local preferences, not ticket entities.
 
-The hub synchronizes application-level changes between independent databases. The Python client and Python hub are integration-tested together. Schema 10 and sync protocol 1 are the current baseline. Schema 5 added repository and changeset records, schema 6 ticket lifecycle times, comments and screenshots, and schema 7 type details, reminders, section layout, related links, templates and files; a hub must be updated before clients sync these records. Schema 8 adds device-only receipts, which never sync, so the hub needs no change for it. Schema 9 adds section colors and section removal; sections with those fields need the updated hub, the same update schema 7 needs. Schema 10 adds work hours, work days and weekly summaries, which sync and need the updated hub.
+The hub synchronizes application-level changes between independent databases. The Python client and Python hub are integration-tested together. Schema 11 and sync protocol 1 are the current baseline. Schema 5 added repository and changeset records, schema 6 ticket lifecycle times, comments and screenshots, and schema 7 type details, reminders, section layout, related links, templates and files; a hub must be updated before clients sync these records. Schema 8 adds device-only receipts, which never sync, so the hub needs no change for it. Schema 9 adds section colors and section removal; sections with those fields need the updated hub, the same update schema 7 needs. Schema 10 adds work hours, work days and weekly summaries, which sync and need the updated hub. Schema 11 adds the local AI assistant's conversations, which are device-only, so the hub needs no change for it.
 
 ## Packaging and icons
 

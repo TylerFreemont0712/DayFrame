@@ -133,6 +133,10 @@ The hub pages `/pull` responses at about 2.5 MB, so a page of file parts and scr
 
 Layout-only map edits use `map.save`, which accepts only section `x`, `y`, `width`, `height`, `placed` and placement `x`, `y`, so a move or resize can never reclassify a ticket. `section.group` creates a section and places the chosen tickets in it in one step.
 
+## Assistant conversations in schema 11
+
+`assistant_chats` keeps the local AI assistant's conversations (D-095) per account: `id`, `title`, `created_at`, `updated_at` and `data`, a JSON object with the messages sent to the model, the transcript shown on the page and the proposals with their status and undo plans. Like notices, the table is device-only: it is written by `Store.save_chat` and `remove_chat` without outbox rows, never synced, kept to the newest 50 conversations of up to 2 MB each, and removed by Clear workspace. Version 10 profiles migrate by adding the table; the hub needs no update.
+
 ## Work hours in schema 10
 
 Three synced kinds hold work hours (D-092 to D-094):
@@ -141,7 +145,7 @@ Three synced kinds hold work hours (D-092 to D-094):
 - `work_days` (kind `workday`, id = the date): `spans`, the clock-in periods `[[in, out], ...]` in milliseconds and in order, with `out = 0` only on the last one while clocked in; `late` (Working late chosen that day), `auto_out` (the day was closed automatically) and `note`. Periods leave gaps, so clocking out at noon and back in at 19:00 counts neither the gap nor scheduled breaks.
 - `work_weeks` (kind `workweek`, id = the Sunday): `week_start`, `summary` (the written part of the weekly sheet, up to 100,000 characters) and `updated_at`.
 
-`timer.action` with `start` clocks in when work hours are on. `workday.clock` (in, out, late, on_time) and `workday.save` edit a day; clocking out also stops the timer. `work.auto_stop` stops the timer and closes open days whose cut-off has passed, using the persisted start times. The entry it writes has the id `auto-<device>-<start>`, so two devices that both stop the same timer write the same record and sync without a conflict. `time.split` turns one entry into several laid end to end (the first keeps the original id). Version 9 profiles migrate by adding the three tables; the hub must be updated before a client syncs them. Clear workspace removes them.
+`timer.action` with `start` clocks in when work hours are on. `workday.clock` (in, out, late, on_time) and `workday.save` edit a day; clocking out also stops the timer. `work.auto_stop` stops the timer and closes open days whose cut-off has passed, using the persisted start times. The entry it writes has the id `auto-<device>-<start>`, so two devices that both stop the same timer write the same record and sync without a conflict. `time.split` turns one entry into several laid end to end (the first keeps the original id). The Store and the hub both refuse a schedule, work day or week stored under any other id than `work`, its date or its Sunday. Version 9 profiles migrate by adding the three tables; the hub must be updated before a client syncs them. Clear workspace removes them.
 
 ## Receipts in schema 8
 

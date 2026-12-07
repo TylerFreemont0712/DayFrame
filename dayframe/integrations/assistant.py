@@ -1,0 +1,1230 @@
+"""The local AI assistant: the tools the model may use in DayFrame and the conversation loop.
+
+Read tools answer from a snapshot. Write tools never write: each returns a proposal (a
+Store command, its payload and a readable summary) that the owner applies or skips on the
+Assistant page (D-095). A record a proposal creates gets its id at once, so later proposals
+in the same answer can refer to it. No Qt and no SQLite here.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+import uuid
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from ..core import domain as D
+from ..core import planning, weekly
+from ..core import workhours as WH
+
+MAX_ROUNDS = 8
+DEFAULT_LIST = 30
+MAX_LIST = 100
+PREVIEW = 300
+MAX_TOOL_TEXT = 8000
+# The conversation sent with each request, in characters. LLMLauncher fits at least 16k
+# tokens of context; the tool list and the system message take part of that.
+HISTORY_CHARS = 24000
+OLD_TOOL_TEXT = 1500
+MAX_CALENDAR_DAYS = 62
+AUTHOR = "Local AI"
+
+STATUS_ALIASES = {
+    **{key: key for key in D.STATUSES},
+    **{name.casefold(): key for key, name in D.STATUS_NAMES.items()},
+    "todo": "inbox",
+    "to do": "inbox",
+    "new": "inbox",
+    "in progress": "ready",
+    "processing": "doing",
+    "complete": "done",
+    "completed": "done",
+    "finished": "done",
+}
+# Commands run_command may propose. Account, settings, imports and Clear workspace are left out.
+COMMANDS = (
+    "project.save",
+    "ticket.save",
+    "ticket.capture",
+    "ticket.relate",
+    "ticket.set_links",
+    "relation.save",
+    "section.save",
+    "event.save",
+    "block.save",
+    "post.save",
+    "time.add",
+    "time.split",
+    "timer.action",
+    "workday.clock",
+    "workday.save",
+    "schedule.save",
+    "workweek.save",
+)
+METHOD_KINDS = {
+    "project.save": "project",
+    "ticket.save": "ticket",
+    "ticket.capture": "ticket",
+    "relation.save": "relation",
+    "section.save": "section",
+    "event.save": "event",
+    "block.save": "block",
+    "post.save": "post",
+    "time.add": "entry",
+    "workday.save": "workday",
+    "schedule.save": "schedule",
+    "workweek.save": "workweek",
+}
+# Kinds whose new records get an id when proposed.
+NEW_IDS = ("project", "ticket", "section", "event", "block", "post", "entry")
+
+
+class ToolError(ValueError):
+    """A mistake in the model's request; the message goes back to the model to correct."""
+
+
+class Cancelled(Exception):
+    pass
+
+
+def new_id():
+    return str(uuid.uuid4())
+
+
+def preview(text, limit=PREVIEW):
+    text = (text or "").strip()
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+class Context:
+    """What one answer reads, and the proposals it has made so far."""
+
+    def __init__(self, snapshot, now_ms=None, extra=None):
+        self.data = snapshot
+        self.zone_name = snapshot["settings"]["timezone"]
+        self.zone = ZoneInfo(self.zone_name)
+        self.now_ms = now_ms or int(time.time() * 1000)
+        self.now = datetime.fromtimestamp(self.now_ms / 1000, self.zone)
+        self.today = self.now.date()
+        self.proposals = []
+        self.created = {}
+        # Other integrations (LocForge) put their own state here for their tools.
+        self.extra = extra or {}
+
+    # Lookups ------------------------------------------------------------------------------
+
+    def records(self, kind, archived=False):
+        found = list(self.data.get(kind, [])) + list(self.created.get(kind, {}).values())
+        return [r for r in found if archived or not r.get("archived")]
+
+    def project(self, reference):
+        reference = str(reference or "").strip()
+        projects = self.records("project")
+        if not reference:
+            if len(projects) == 1:
+                return projects[0]
+            raise ToolError("Say which project: " + ", ".join(p["name"] for p in projects) + ".")
+        folded = reference.casefold()
+        for match in (
+            lambda p: p["id"] == reference,
+            lambda p: p["project_key"].casefold() == folded,
+            lambda p: p["name"].casefold() == folded,
+            lambda p: folded in p["name"].casefold(),
+        ):
+            hits = [p for p in projects if match(p)]
+            if len(hits) == 1:
+                return hits[0]
+            if len(hits) > 1:
+                raise ToolError("Several projects match " + reference + "; use the project key.")
+        raise ToolError(
+            "No project matches "
+            + reference
+            + ". Projects: "
+            + ", ".join(p["name"] + " (" + p["project_key"] + ")" for p in projects)
+            + "."
+        )
+
+    def key(self, ticket):
+        project = next((p for p in self.records("project", True) if p["id"] == ticket["project_id"]), {})
+        return project.get("project_key", "T") + "-" + ticket["id"][:6].upper()
+
+    def ticket(self, reference, archived=False):
+        reference = str(reference or "").strip()
+        if not reference:
+            raise ToolError("Say which ticket (its key, such as WRK-1A2B3C).")
+        tickets = self.records("ticket", archived)
+        folded = reference.casefold().replace(" · ", "-").replace("·", "-")
+        short = folded.rsplit("-", 1)[-1] if "-" in folded else folded
+        for match in (
+            lambda t: t["id"] == reference,
+            lambda t: self.key(t).casefold() == folded,
+            lambda t: len(short) >= 6 and t["id"].casefold().startswith(short),
+            lambda t: t["title"].casefold() == reference.casefold(),
+        ):
+            hits = [t for t in tickets if match(t)]
+            if len(hits) == 1:
+                return hits[0]
+            if len(hits) > 1:
+                raise ToolError("Several tickets match " + reference + "; use the ticket key.")
+        raise ToolError("No ticket matches " + reference + ". Use find_tickets to look it up.")
+
+    def event(self, reference):
+        reference = str(reference or "").strip()
+        events = self.records("event")
+        for match in (
+            lambda e: e["id"] == reference,
+            lambda e: len(reference) >= 6 and e["id"].startswith(reference),
+            lambda e: e["title"].casefold() == reference.casefold(),
+        ):
+            hits = [e for e in events if match(e)]
+            if len(hits) == 1:
+                return hits[0]
+            if len(hits) > 1:
+                raise ToolError("Several events match " + reference + "; use the event id from calendar.")
+        raise ToolError("No event matches " + reference + ". Use calendar to look it up.")
+
+    # Values -------------------------------------------------------------------------------
+
+    def day(self, value, field="date"):
+        value = str(value or "").strip().casefold()
+        if value in ("today", "今日"):
+            return self.today
+        if value in ("tomorrow", "明日"):
+            return self.today + timedelta(days=1)
+        if value == "yesterday":
+            return self.today - timedelta(days=1)
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            raise ToolError(field + " must be a date written YYYY-MM-DD.") from None
+
+    def clock(self, value, field="time"):
+        value = str(value or "").strip()
+        match = re.fullmatch(r"(\d{1,2}):(\d{2})", value)
+        if not match or int(match.group(1)) > 23 or int(match.group(2)) > 59:
+            raise ToolError(field + " must be a 24-hour time written HH:MM.")
+        return "%02d:%02d" % (int(match.group(1)), int(match.group(2)))
+
+    def status(self, value):
+        key = STATUS_ALIASES.get(str(value or "").strip().casefold())
+        if not key:
+            raise ToolError("Status must be one of: " + ", ".join(D.STATUS_NAMES.values()) + ".")
+        return key
+
+    def stamp(self, ms):
+        if not ms:
+            return ""
+        return datetime.fromtimestamp(ms / 1000, self.zone).strftime("%Y-%m-%d %H:%M")
+
+    # Proposals ----------------------------------------------------------------------------
+
+    def propose(self, tool, method, payload, summary, kind="", record_id="", record=None):
+        proposal = {
+            "id": new_id(),
+            "tool": tool,
+            "method": method,
+            "payload": payload,
+            "summary": summary,
+            "kind": kind,
+            "record_id": record_id,
+            "status": "pending",
+            "error": "",
+            "undo": None,
+        }
+        self.proposals.append(proposal)
+        if record is not None and kind:
+            self.created.setdefault(kind, {})[record_id] = record
+        result = {"proposed": summary, "status": "waiting for the owner to apply it"}
+        if record is not None:
+            result["id"] = record_id
+            if kind == "ticket":
+                result["key"] = self.key(record)
+        return result
+
+
+# Briefs the model reads -------------------------------------------------------------------
+
+
+def ticket_brief(ctx, t):
+    brief = {
+        "key": ctx.key(t),
+        "title": t["title"],
+        "status": D.STATUS_NAMES.get(t["status"], t["status"]),
+        "priority": t["priority"],
+    }
+    if t.get("due_date"):
+        brief["due"] = t["due_date"]
+    if t.get("labels"):
+        brief["labels"] = t["labels"]
+    if t.get("ticket_type") and t["ticket_type"] != "task":
+        brief["kind"] = t["ticket_type"]
+    return brief
+
+
+def calendar_brief(ctx, item):
+    brief = {"date": item["date"], "title": item["title"], "kind": item["kind"]}
+    if item["end_date"] != item["date"]:
+        brief["end_date"] = item["end_date"]
+    if item["all_day"]:
+        brief["all_day"] = True
+    else:
+        brief["time"] = item["start_time"] + "–" + item["end_time"]
+    if item["kind"] == "event":
+        brief["id"] = item["id"]
+        brief["type"] = planning.TYPE_NAMES.get(item["event_type"], item["event_type"])
+        if item["location"]:
+            brief["location"] = item["location"]
+    elif item["ticket_id"]:
+        ticket = next((t for t in ctx.records("ticket") if t["id"] == item["ticket_id"]), None)
+        if ticket:
+            brief["ticket"] = ctx.key(ticket)
+    return brief
+
+
+# Tools ------------------------------------------------------------------------------------
+
+TOOLS = {}
+
+
+def tool(name, description, properties=None, required=(), write=False):
+    def register(run):
+        TOOLS[name] = {
+            "name": name,
+            "description": description,
+            "parameters": {"type": "object", "properties": properties or {}, "required": list(required)},
+            "run": run,
+            "write": write,
+        }
+        return run
+
+    return register
+
+
+TEXT = {"type": "string"}
+DATE = {"type": "string", "description": "YYYY-MM-DD"}
+TIME = {"type": "string", "description": "HH:MM, 24-hour"}
+TICKET = {"type": "string", "description": "Ticket key such as WRK-1A2B3C"}
+
+
+@tool("overview", "Today's date and time, projects, the timer, work hours, today's plan and urgent tickets.")
+def overview(ctx, args):
+    tickets = [t for t in ctx.records("ticket") if t["status"] != "done"]
+    today = ctx.today.isoformat()
+    week_end = (ctx.today + timedelta(days=7)).isoformat()
+    timer = WH.find(ctx.data, "timer", "active") or {}
+    schedule = WH.schedule_of(ctx.data)
+    workday = WH.workday_of(ctx.data, ctx.today)
+    running = bool(timer.get("start_at"))
+    result = {
+        "now": ctx.now.strftime("%Y-%m-%d %H:%M"),
+        "weekday": ctx.now.strftime("%A"),
+        "time_zone": ctx.zone_name,
+        "projects": [
+            {
+                "name": p["name"],
+                "key": p["project_key"],
+                "open_tickets": sum(t["project_id"] == p["id"] for t in tickets),
+            }
+            for p in ctx.records("project")
+        ],
+        "timer": {"running": running},
+        "today": [calendar_brief(ctx, item) for item in planning.items_between(ctx.data, today, today)],
+        "overdue": [ticket_brief(ctx, t) for t in tickets if t["due_date"] and t["due_date"] < today][:15],
+        "due_this_week": [
+            ticket_brief(ctx, t) for t in tickets if t["due_date"] and today <= t["due_date"] <= week_end
+        ][:15],
+        "in_progress": [ticket_brief(ctx, t) for t in tickets if t["status"] in ("ready", "doing", "review")][
+            :15
+        ],
+        "general_work_to_describe": sum(weekly.needs_description(e) for e in ctx.data.get("entry", [])),
+    }
+    if running:
+        ticket = next((t for t in ctx.records("ticket", True) if t["id"] == timer.get("ticket_id")), None)
+        result["timer"].update(
+            {
+                "on": ctx.key(ticket) + " " + ticket["title"] if ticket else "General work",
+                "since": ctx.stamp(timer["start_at"])[11:],
+            }
+        )
+    if schedule and schedule.get("enabled"):
+        result["work_hours"] = {
+            "clocked_in": WH.on_clock(workday),
+            "worked_today": weekly.hours(WH.worked_ms(schedule, workday, ctx.zone_name, ctx.now_ms)),
+        }
+        plan = WH.day_plan(schedule, ctx.today)
+        if plan:
+            result["work_hours"]["today"] = plan["start"] + "–" + plan["end"]
+    return result
+
+
+@tool(
+    "find_tickets",
+    "Search tickets. All filters are optional; finished tickets are left out unless include_done is true.",
+    {
+        "text": {"type": "string", "description": "Words in the title, description, labels or key"},
+        "project": {"type": "string", "description": "Project name or key"},
+        "status": TEXT,
+        "label": TEXT,
+        "due_before": DATE,
+        "include_done": {"type": "boolean"},
+        "limit": {"type": "integer"},
+    },
+)
+def find_tickets(ctx, args):
+    tickets = ctx.records("ticket")
+    if args.get("project"):
+        project = ctx.project(args["project"])
+        tickets = [t for t in tickets if t["project_id"] == project["id"]]
+    if args.get("status"):
+        status = ctx.status(args["status"])
+        tickets = [t for t in tickets if t["status"] == status]
+    elif not args.get("include_done"):
+        tickets = [t for t in tickets if t["status"] != "done"]
+    if args.get("label"):
+        label = str(args["label"]).casefold()
+        tickets = [t for t in tickets if any(x.casefold() == label for x in t["labels"])]
+    if args.get("due_before"):
+        limit_day = ctx.day(args["due_before"], "due_before").isoformat()
+        tickets = [t for t in tickets if t["due_date"] and t["due_date"] <= limit_day]
+    if args.get("text"):
+        words = str(args["text"]).casefold().split()
+        tickets = [
+            t
+            for t in tickets
+            if all(
+                w in " ".join([t["title"], t["description"], ctx.key(t), *t["labels"]]).casefold()
+                for w in words
+            )
+        ]
+    order = {p: i for i, p in enumerate(reversed(D.PRIORITIES))}
+    tickets.sort(
+        key=lambda t: (not t["due_date"], t["due_date"] or "", order.get(t["priority"], 9), t["title"])
+    )
+    limit = max(1, min(MAX_LIST, int(args.get("limit") or DEFAULT_LIST)))
+    return {"count": len(tickets), "tickets": [ticket_brief(ctx, t) for t in tickets[:limit]]}
+
+
+@tool(
+    "get_ticket",
+    "Everything about one ticket: description, checklist, links, comments and time.",
+    {"ticket": TICKET},
+    ["ticket"],
+)
+def get_ticket(ctx, args):
+    t = ctx.ticket(args.get("ticket"), archived=True)
+    tickets = {x["id"]: x for x in ctx.records("ticket", True)}
+    result = ticket_brief(ctx, t)
+    result.update(
+        {
+            "id": t["id"],
+            "project": next(
+                (p["name"] for p in ctx.records("project", True) if p["id"] == t["project_id"]), ""
+            ),
+            "description": preview(t["description"], 4000),
+        }
+    )
+    if t["archived"]:
+        result["archived"] = True
+    if t.get("estimate_min"):
+        result["estimate_minutes"] = t["estimate_min"]
+    if t.get("checklist"):
+        result["checklist"] = t["checklist"]
+    if t.get("details"):
+        result["details"] = t["details"]
+    if t.get("parent_id") in tickets:
+        result["parent"] = ctx.key(tickets[t["parent_id"]])
+    children = [ctx.key(x) for x in tickets.values() if x.get("parent_id") == t["id"] and not x["archived"]]
+    if children:
+        result["children"] = children
+    blockers = [ticket_brief(ctx, tickets[d]) for d in t["dependencies"] if d in tickets]
+    if blockers:
+        result["blocked_by"] = blockers
+    blocking = [ctx.key(x) for x in tickets.values() if t["id"] in x["dependencies"] and not x["archived"]]
+    if blocking:
+        result["blocks"] = blocking
+    related = []
+    for r in ctx.records("relation"):
+        other = (
+            r["other_id"] if r["ticket_id"] == t["id"] else r["ticket_id"] if r["other_id"] == t["id"] else ""
+        )
+        if other in tickets:
+            related.append(ctx.key(tickets[other]))
+    if related:
+        result["related"] = related
+    if t.get("created_at"):
+        result["created"] = ctx.stamp(t["created_at"])
+    if t.get("completed_at") and t["status"] == "done":
+        result["completed"] = ctx.stamp(t["completed_at"])
+    posts = sorted(
+        (p for p in ctx.records("post") if p["ticket_id"] == t["id"]), key=lambda p: p["created_at"]
+    )
+    if posts:
+        result["comments"] = [
+            {"by": p["author"], "at": ctx.stamp(p["created_at"]), "text": preview(p["body"], 1000)}
+            for p in posts[-20:]
+        ]
+    entries = [e for e in weekly.entries_with_timer(ctx.data, ctx.now_ms) if e["ticket_id"] == t["id"]]
+    if entries:
+        result["time_tracked"] = weekly.hours(sum(e["end_at"] - e["start_at"] for e in entries))
+        result["recent_sessions"] = [
+            {
+                "start": ctx.stamp(e["start_at"]),
+                "minutes": round((e["end_at"] - e["start_at"]) / 60000),
+                "note": e.get("note", ""),
+            }
+            for e in sorted(entries, key=lambda e: e["start_at"])[-5:]
+        ]
+    blocks = [
+        b for b in ctx.records("block") if b["ticket_id"] == t["id"] and b["date"] >= ctx.today.isoformat()
+    ]
+    if blocks:
+        result["planned_work"] = [b["date"] + " " + b["start_time"] + "–" + b["end_time"] for b in blocks]
+    return result
+
+
+@tool(
+    "calendar",
+    "Events, planned work and deadlines between two dates (at most two months).",
+    {"start": DATE, "end": DATE},
+    ["start", "end"],
+)
+def calendar(ctx, args):
+    start, end = ctx.day(args.get("start"), "start"), ctx.day(args.get("end"), "end")
+    if end < start:
+        start, end = end, start
+    if (end - start).days > MAX_CALENDAR_DAYS:
+        raise ToolError("Ask for at most two months at a time.")
+    items = planning.items_between(ctx.data, start, end)
+    return {"items": [calendar_brief(ctx, item) for item in items[:MAX_LIST]], "count": len(items)}
+
+
+@tool(
+    "time_report",
+    "The weekly What I did sheet: hours worked, time per ticket, completed tickets and the summary.",
+    {
+        "week_of": {"type": "string", "description": "Any date in the week, YYYY-MM-DD; default this week"},
+        "language": {"type": "string", "enum": ["en", "ja"]},
+    },
+)
+def time_report(ctx, args):
+    day = ctx.day(args["week_of"], "week_of") if args.get("week_of") else ctx.today
+    lang = args.get("language") if args.get("language") in ("en", "ja") else "en"
+    sheet = weekly.build(ctx.data, weekly.week_start(day), ctx.now_ms, lang)
+    return {"week_start": sheet["week_start"], "sheet": weekly.plain_text(sheet)}
+
+
+# Write tools: proposals ---------------------------------------------------------------------
+
+
+def _labels(value):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = [x for x in re.split(r"[,、]", value)]
+    if not isinstance(value, list):
+        raise ToolError("labels must be a list of words.")
+    return list(dict.fromkeys(str(x).strip() for x in value if str(x).strip()))
+
+
+def _priority(value):
+    value = str(value or "").strip().casefold()
+    if value not in D.PRIORITIES:
+        raise ToolError("priority must be one of: " + ", ".join(D.PRIORITIES) + ".")
+    return value
+
+
+def _ticket_fields(ctx, args):
+    fields = {}
+    if "title" in args:
+        fields["title"] = str(args["title"]).strip()
+        if not fields["title"]:
+            raise ToolError("A ticket needs a title.")
+    if "description" in args:
+        fields["description"] = str(args["description"] or "")
+    if args.get("status"):
+        fields["status"] = ctx.status(args["status"])
+    if args.get("priority"):
+        fields["priority"] = _priority(args["priority"])
+    if "due_date" in args:
+        fields["due_date"] = ctx.day(args["due_date"], "due_date").isoformat() if args["due_date"] else ""
+    if "labels" in args:
+        fields["labels"] = _labels(args["labels"])
+    if "estimate_minutes" in args:
+        try:
+            fields["estimate_min"] = max(0, int(args["estimate_minutes"] or 0))
+        except (TypeError, ValueError):
+            raise ToolError("estimate_minutes must be a whole number.") from None
+    return fields
+
+
+def _describe_changes(ctx, before, fields):
+    names = {"estimate_min": "estimate", "due_date": "due"}
+    parts = []
+    for key, value in fields.items():
+        old = before.get(key)
+        if key == "status":
+            old, value = D.STATUS_NAMES.get(old, old), D.STATUS_NAMES.get(value, value)
+        if key == "description":
+            parts.append("new description")
+            continue
+        if isinstance(value, list):
+            value, old = ", ".join(value) or "none", ", ".join(old or []) or "none"
+        parts.append(
+            "%s %s → %s"
+            % (names.get(key, key), old if old not in ("", None) else "—", value if value != "" else "—")
+        )
+    return "; ".join(parts)
+
+
+TICKET_FIELDS = {
+    "title": TEXT,
+    "description": TEXT,
+    "status": {"type": "string", "description": "Not Started, In Progress, Processed, Review or Complete"},
+    "priority": {"type": "string", "enum": list(D.PRIORITIES)},
+    "due_date": DATE,
+    "labels": {"type": "array", "items": TEXT},
+    "estimate_minutes": {"type": "integer"},
+}
+
+
+@tool(
+    "create_project",
+    "Propose a new project.",
+    {
+        "name": TEXT,
+        "key": {"type": "string", "description": "Short uppercase key such as WRK"},
+        "description": TEXT,
+    },
+    ["name"],
+    True,
+)
+def create_project(ctx, args):
+    name = str(args.get("name") or "").strip()
+    if not name:
+        raise ToolError("A project needs a name.")
+    if any(p["name"].casefold() == name.casefold() for p in ctx.records("project")):
+        raise ToolError("A project called " + name + " already exists.")
+    key = re.sub(r"[^A-Za-z0-9]", "", str(args.get("key") or "")).upper()[:8]
+    if not key:
+        key = (re.sub(r"[^A-Za-z0-9]", "", name).upper() or "PROJ")[:4]
+    record = {
+        "id": new_id(),
+        "name": name,
+        "project_key": key,
+        "description": str(args.get("description") or ""),
+        "archived": 0,
+    }
+    return ctx.propose(
+        "create_project",
+        "project.save",
+        dict(record),
+        "New project " + name + " (" + key + ")",
+        "project",
+        record["id"],
+        record,
+    )
+
+
+@tool(
+    "create_ticket",
+    "Propose a new ticket.",
+    {"project": {"type": "string", "description": "Project name or key"}, **TICKET_FIELDS, "parent": TICKET},
+    ["project", "title"],
+    True,
+)
+def create_ticket(ctx, args):
+    project = ctx.project(args.get("project"))
+    fields = _ticket_fields(ctx, {"title": args.get("title", ""), **args})
+    ticket = {"id": new_id(), "project_id": project["id"], **fields}
+    if args.get("parent"):
+        parent = ctx.ticket(args["parent"])
+        if parent["project_id"] != project["id"]:
+            raise ToolError("A parent ticket must be in the same project.")
+        ticket["parent_id"] = parent["id"]
+    record = {
+        **D.DEFINITIONS["ticket"]["defaults"],
+        **ticket,
+        "labels": ticket.get("labels") or [],
+        "dependencies": [],
+        "archived": 0,
+    }
+    extras = [
+        "due " + ticket["due_date"] if ticket.get("due_date") else "",
+        D.STATUS_NAMES[ticket["status"]] if ticket.get("status") else "",
+        ticket.get("priority", ""),
+    ]
+    summary = "New ticket “" + ticket["title"] + "” in " + project["name"]
+    if any(extras):
+        summary += " (" + ", ".join(x for x in extras if x) + ")"
+    return ctx.propose(
+        "create_ticket", "ticket.capture", {"ticket": ticket}, summary, "ticket", ticket["id"], record
+    )
+
+
+@tool(
+    "update_ticket",
+    "Propose changes to a ticket. Give only the fields to change; an empty due_date clears it.",
+    {"ticket": TICKET, **TICKET_FIELDS},
+    ["ticket"],
+    True,
+)
+def update_ticket(ctx, args):
+    t = ctx.ticket(args.get("ticket"))
+    fields = _ticket_fields(ctx, {k: v for k, v in args.items() if k != "ticket"})
+    fields = {k: v for k, v in fields.items() if t.get(k) != v}
+    if not fields:
+        raise ToolError("Nothing would change on " + ctx.key(t) + ".")
+    summary = ctx.key(t) + " “" + t["title"] + "”: " + _describe_changes(ctx, t, fields)
+    return ctx.propose("update_ticket", "ticket.save", {"id": t["id"], **fields}, summary, "ticket", t["id"])
+
+
+@tool(
+    "add_comment",
+    "Propose a comment on a ticket.",
+    {"ticket": TICKET, "text": TEXT},
+    ["ticket", "text"],
+    True,
+)
+def add_comment(ctx, args):
+    t = ctx.ticket(args.get("ticket"))
+    body = str(args.get("text") or "").strip()
+    if not body:
+        raise ToolError("Write the comment text.")
+    record = {"id": new_id(), "ticket_id": t["id"], "body": body, "author": AUTHOR, "created_at": ctx.now_ms}
+    return ctx.propose(
+        "add_comment",
+        "post.save",
+        dict(record),
+        "Comment on " + ctx.key(t) + ": " + preview(body, 120),
+        "post",
+        record["id"],
+        {**record, "archived": 0},
+    )
+
+
+@tool(
+    "save_event",
+    "Propose a new calendar event, or changes to one when event is given. Leave start_time empty for all day.",
+    {
+        "event": {"type": "string", "description": "Event id from calendar, to change an existing event"},
+        "title": TEXT,
+        "date": DATE,
+        "start_time": TIME,
+        "end_time": TIME,
+        "end_date": DATE,
+        "event_type": {"type": "string", "enum": [key for key, _, _ in planning.EVENT_TYPES]},
+        "location": TEXT,
+        "description": TEXT,
+    },
+    [],
+    True,
+)
+def save_event(ctx, args):
+    existing = ctx.event(args["event"]) if args.get("event") else None
+    fields = {}
+    if "title" in args:
+        fields["title"] = str(args["title"]).strip()
+    if args.get("date"):
+        fields["date"] = ctx.day(args["date"]).isoformat()
+    if "end_date" in args:
+        fields["end_date"] = ctx.day(args["end_date"], "end_date").isoformat() if args["end_date"] else ""
+    for key in ("start_time", "end_time"):
+        if key in args:
+            fields[key] = ctx.clock(args[key], key) if args[key] else ""
+    if fields.get("start_time") and not fields.get("end_time") and not existing:
+        start = datetime.combine(ctx.today, datetime.strptime(fields["start_time"], "%H:%M").time())
+        fields["end_time"] = min(start + timedelta(hours=1), start.replace(hour=23, minute=59)).strftime(
+            "%H:%M"
+        )
+    if "start_time" in fields and not fields["start_time"]:
+        fields["end_time"] = ""
+    if args.get("event_type"):
+        if args["event_type"] not in planning.TYPE_NAMES:
+            raise ToolError("Unknown event_type.")
+        fields["event_type"] = args["event_type"]
+    for key in ("location", "description"):
+        if key in args:
+            fields[key] = str(args[key] or "")
+    merged = {**(existing or D.DEFINITIONS["event"]["defaults"]), **fields}
+    if merged.get("start_time") and merged.get("end_time") and merged["end_time"] <= merged["start_time"]:
+        if not merged.get("end_date") or merged["end_date"] == merged.get("date"):
+            raise ToolError("end_time must be after start_time.")
+    if existing:
+        fields = {k: v for k, v in fields.items() if existing.get(k) != v}
+        if not fields:
+            raise ToolError("Nothing would change on that event.")
+        summary = "Event “" + existing["title"] + "”: " + _describe_changes(ctx, existing, fields)
+        return ctx.propose(
+            "save_event", "event.save", {"id": existing["id"], **fields}, summary, "event", existing["id"]
+        )
+    if not fields.get("title") or not fields.get("date"):
+        raise ToolError("A new event needs a title and a date.")
+    record = {"id": new_id(), **fields}
+    when = fields["date"] + (
+        " " + fields["start_time"] + "–" + fields["end_time"] if fields.get("start_time") else " (all day)"
+    )
+    return ctx.propose(
+        "save_event",
+        "event.save",
+        dict(record),
+        "New event “" + fields["title"] + "” on " + when,
+        "event",
+        record["id"],
+        {**D.DEFINITIONS["event"]["defaults"], **record, "archived": 0},
+    )
+
+
+@tool(
+    "schedule_work_block",
+    "Propose a block of time in the calendar to work on a ticket.",
+    {"ticket": TICKET, "date": DATE, "start_time": TIME, "end_time": TIME},
+    ["ticket", "date", "start_time", "end_time"],
+    True,
+)
+def schedule_work_block(ctx, args):
+    t = ctx.ticket(args.get("ticket"))
+    day = ctx.day(args.get("date")).isoformat()
+    start, end = ctx.clock(args.get("start_time"), "start_time"), ctx.clock(args.get("end_time"), "end_time")
+    if end <= start:
+        raise ToolError("end_time must be after start_time.")
+    record = {"id": new_id(), "ticket_id": t["id"], "date": day, "start_time": start, "end_time": end}
+    return ctx.propose(
+        "schedule_work_block",
+        "block.save",
+        dict(record),
+        "Work on " + ctx.key(t) + " “" + t["title"] + "” on " + day + " " + start + "–" + end,
+        "block",
+        record["id"],
+        record,
+    )
+
+
+@tool(
+    "log_time",
+    "Propose a finished work session. Leave ticket empty for General work, and say what was done in note.",
+    {"ticket": TICKET, "date": DATE, "start_time": TIME, "end_time": TIME, "note": TEXT},
+    ["date", "start_time", "end_time"],
+    True,
+)
+def log_time(ctx, args):
+    t = ctx.ticket(args["ticket"]) if args.get("ticket") else None
+    day = ctx.day(args.get("date"))
+    start = WH.instant(day, ctx.clock(args.get("start_time"), "start_time"), ctx.zone_name)
+    end = WH.instant(day, ctx.clock(args.get("end_time"), "end_time"), ctx.zone_name)
+    if end <= start:
+        raise ToolError("end_time must be after start_time.")
+    if end > ctx.now_ms + 60_000:
+        raise ToolError("A session cannot end in the future.")
+    note = str(args.get("note") or "").strip()[:500]
+    record = {
+        "id": new_id(),
+        "ticket_id": t["id"] if t else "",
+        "start_at": start,
+        "end_at": end,
+        "note": note,
+    }
+    what = ctx.key(t) + " “" + t["title"] + "”" if t else "General work"
+    summary = (
+        "Log "
+        + weekly.hours(end - start)
+        + " on "
+        + what
+        + ", "
+        + ctx.stamp(start)
+        + "–"
+        + ctx.stamp(end)[11:]
+    )
+    if note:
+        summary += ": " + preview(note, 80)
+    return ctx.propose("log_time", "time.add", dict(record), summary, "entry", record["id"], record)
+
+
+@tool(
+    "timer",
+    "Propose starting the timer (on a ticket, or General work without one) or stopping it.",
+    {"action": {"type": "string", "enum": ["start", "stop"]}, "ticket": TICKET},
+    ["action"],
+    True,
+)
+def timer(ctx, args):
+    action = args.get("action")
+    if action not in ("start", "stop"):
+        raise ToolError("action must be start or stop.")
+    if action == "stop":
+        return ctx.propose("timer", "timer.action", {"action": "stop"}, "Stop the timer")
+    t = ctx.ticket(args["ticket"]) if args.get("ticket") else None
+    payload = {"action": "start", "ticket_id": t["id"] if t else ""}
+    return ctx.propose(
+        "timer",
+        "timer.action",
+        payload,
+        "Start the timer on " + (ctx.key(t) + " “" + t["title"] + "”" if t else "General work"),
+    )
+
+
+ARCHIVE_KINDS = {"ticket": "ticket.save", "event": "event.save", "project": "project.save"}
+
+
+@tool(
+    "archive",
+    "Propose archiving a ticket, event or project. Archived records keep their history.",
+    {
+        "kind": {"type": "string", "enum": list(ARCHIVE_KINDS)},
+        "id": {"type": "string", "description": "Ticket key, event id or project key"},
+    },
+    ["kind", "id"],
+    True,
+)
+def archive(ctx, args):
+    kind = args.get("kind")
+    if kind not in ARCHIVE_KINDS:
+        raise ToolError("kind must be ticket, event or project.")
+    record = {"ticket": ctx.ticket, "event": ctx.event, "project": ctx.project}[kind](args.get("id"))
+    name = (
+        ctx.key(record) + " “" + record["title"] + "”"
+        if kind == "ticket"
+        else record.get("title") or record.get("name")
+    )
+    return ctx.propose(
+        "archive",
+        ARCHIVE_KINDS[kind],
+        {"id": record["id"], "archived": 1},
+        "Archive " + kind + " " + name,
+        kind,
+        record["id"],
+    )
+
+
+@tool(
+    "save_week_summary",
+    "Propose the written summary of a week on the weekly What I did sheet.",
+    {"text": TEXT, "week_of": {"type": "string", "description": "Any date in the week; default this week"}},
+    ["text"],
+    True,
+)
+def save_week_summary(ctx, args):
+    day = ctx.day(args["week_of"], "week_of") if args.get("week_of") else ctx.today
+    sunday = weekly.week_start(day).isoformat()
+    text = str(args.get("text") or "").strip()
+    if not text:
+        raise ToolError("Write the summary text.")
+    return ctx.propose(
+        "save_week_summary",
+        "workweek.save",
+        {"week_start": sunday, "summary": text},
+        "Summary for the week of " + sunday + ": " + preview(text, 120),
+        "workweek",
+        sunday,
+    )
+
+
+@tool(
+    "run_command",
+    "Propose any other DayFrame command, with the payload the command expects. Allowed: "
+    + ", ".join(COMMANDS)
+    + ".",
+    {
+        "method": {"type": "string", "enum": list(COMMANDS)},
+        "payload": {"type": "object"},
+        "summary": {"type": "string", "description": "One line saying what it does"},
+    },
+    ["method", "payload"],
+    True,
+)
+def run_command(ctx, args):
+    method = args.get("method")
+    payload = args.get("payload")
+    if method not in COMMANDS:
+        raise ToolError("That command is not available. Allowed: " + ", ".join(COMMANDS) + ".")
+    if not isinstance(payload, dict):
+        raise ToolError("payload must be an object.")
+    kind = METHOD_KINDS.get(method, "")
+    payload = json.loads(json.dumps(payload))
+    record_id = ""
+    target = payload.get("ticket") if method == "ticket.capture" else payload
+    if kind and isinstance(target, dict):
+        if kind in NEW_IDS and not target.get("id"):
+            target["id"] = new_id()
+        record_id = target.get("id", "")
+        if kind == "schedule":
+            record_id = WH.SCHEDULE_ID
+        elif kind == "workweek":
+            record_id = target.get("week_start", "")
+        elif kind == "workday":
+            record_id = target.get("id") or target.get("date", "")
+    summary = str(args.get("summary") or "").strip() or method + " " + preview(
+        json.dumps(payload, ensure_ascii=False), 160
+    )
+    return ctx.propose("run_command", method, payload, summary, kind, record_id)
+
+
+# Running tools ------------------------------------------------------------------------------
+
+
+def schemas(names=None):
+    return [
+        {"type": "function", "function": {k: TOOLS[name][k] for k in ("name", "description", "parameters")}}
+        for name in (names or TOOLS)
+    ]
+
+
+def run_tool(ctx, name, arguments):
+    entry = TOOLS.get(name)
+    if not entry:
+        return {"error": "There is no tool called " + str(name) + "."}
+    if "_unreadable" in arguments:
+        return {"error": "The arguments were not valid JSON."}
+    try:
+        return entry["run"](ctx, arguments)
+    except ToolError as exc:
+        return {"error": str(exc)}
+    except (ValueError, KeyError, TypeError) as exc:
+        return {"error": "That did not work: " + str(exc)}
+
+
+def activity_line(name, arguments, output):
+    """A short line for the transcript, such as "Looked up 12 tickets"."""
+    if "error" in output:
+        return "✗ " + name + ": " + output["error"]
+    if "proposed" in output:
+        return "Proposed: " + output["proposed"]
+    if name == "find_tickets":
+        return "Looked up tickets (%d found)" % output.get("count", 0)
+    if name == "get_ticket":
+        return "Read " + output.get("key", "a ticket")
+    if name == "calendar":
+        return "Read the calendar %s – %s" % (arguments.get("start", ""), arguments.get("end", ""))
+    if name == "time_report":
+        return "Read the weekly sheet for the week of " + output.get("week_start", "")
+    if name == "overview":
+        return "Read today's overview"
+    return "Used " + name
+
+
+def system_message(ctx, notes=""):
+    text = (
+        "You are the assistant inside DayFrame, the owner's private planner for projects, tickets, "
+        "calendar and work time. You run on the owner's own computer.\n"
+        "Now: %s (%s), time zone %s.\n"
+        "- Look things up with the tools before answering; never invent tickets, ids or numbers.\n"
+        "- Every change is a proposal the owner applies with one click. Propose changes with the write "
+        "tools, then say briefly what you proposed. Do not claim a change is saved.\n"
+        "- Dates are YYYY-MM-DD and times are 24-hour HH:MM in the owner's time zone.\n"
+        "- Refer to tickets by key, such as WRK-1A2B3C.\n"
+        "- Reply in the language the owner writes in. Keep replies short."
+    ) % (ctx.now.strftime("%Y-%m-%d %H:%M"), ctx.now.strftime("%A"), ctx.zone_name)
+    return {"role": "system", "content": text + ("\n" + notes if notes else "")}
+
+
+def _size(message):
+    return len(message.get("content") or "") + len(
+        json.dumps(message.get("tool_calls") or [], ensure_ascii=False)
+    )
+
+
+def fit_history(history, budget=HISTORY_CHARS):
+    """The latest messages that fit the budget, starting at an owner message. Tool output from
+    earlier answers is shortened first."""
+    if not history:
+        return []
+    last_user = max((i for i, m in enumerate(history) if m["role"] == "user"), default=0)
+    shortened = []
+    for index, message in enumerate(history):
+        if (
+            index < last_user
+            and message["role"] == "tool"
+            and len(message.get("content") or "") > OLD_TOOL_TEXT
+        ):
+            message = {**message, "content": message["content"][:OLD_TOOL_TEXT] + " …(shortened)"}
+        shortened.append(message)
+    kept, total = [], 0
+    for index in range(len(shortened) - 1, -1, -1):
+        total += _size(shortened[index])
+        if total > budget and index < last_user:
+            break
+        kept.append(index)
+    kept.reverse()
+    while kept and shortened[kept[0]]["role"] != "user":
+        kept.pop(0)
+    return [shortened[i] for i in kept]
+
+
+def answer(client, history, snapshot, now_ms=None, cancelled=lambda: False, extra=None, tools=None, notes=""):
+    """Run the model until it answers the latest owner message.
+
+    history ends with that message. Returns {"messages": the new assistant and tool messages,
+    "proposals", "activity", "reply"}. Nothing is written.
+    """
+    ctx = Context(snapshot, now_ms, extra)
+    names = tools or list(TOOLS)
+    messages = [system_message(ctx, notes)] + fit_history(history)
+    added, activity = [], []
+    for _ in range(MAX_ROUNDS):
+        if cancelled():
+            raise Cancelled()
+        result = client.chat(messages, tools=schemas(names))
+        if not result["tool_calls"]:
+            return _finish(result["content"], added, ctx, activity)
+        message = {
+            "role": "assistant",
+            "content": result["content"],
+            "tool_calls": [
+                {
+                    "id": call["id"],
+                    "type": "function",
+                    "function": {
+                        "name": call["name"],
+                        "arguments": json.dumps(call["arguments"], ensure_ascii=False),
+                    },
+                }
+                for call in result["tool_calls"]
+            ],
+        }
+        messages.append(message)
+        added.append(message)
+        for call in result["tool_calls"]:
+            name = call["name"] if call["name"] in names else ""
+            output = (
+                run_tool(ctx, name or call["name"], call["arguments"]) if name else {"error": "Unknown tool."}
+            )
+            text = json.dumps(output, ensure_ascii=False, default=str)
+            if len(text) > MAX_TOOL_TEXT:
+                text = text[:MAX_TOOL_TEXT] + " …(cut; ask for less)"
+            reply = {"role": "tool", "tool_call_id": call["id"], "content": text}
+            messages.append(reply)
+            added.append(reply)
+            activity.append(activity_line(call["name"], call["arguments"], output))
+    if cancelled():
+        raise Cancelled()
+    # Too many rounds: ask for an answer from what was found so far.
+    messages.append({"role": "user", "content": "Answer now from what you found, without more tools."})
+    result = client.chat(messages)
+    return _finish(result["content"], added, ctx, activity)
+
+
+def _finish(content, added, ctx, activity):
+    reply = content or ("I proposed the changes below." if ctx.proposals else "I have no answer to that.")
+    added.append({"role": "assistant", "content": reply})
+    return {"messages": added, "proposals": ctx.proposals, "activity": activity, "reply": reply}
+
+
+# Applying and undoing -----------------------------------------------------------------------
+
+
+def undo_plan(proposal, before, after):
+    """How to undo an applied proposal, or None. before/after are the record around the apply.
+
+    An edit restores the fields it changed; a new record is archived. The plan remembers the
+    values it applied, so a later edit by the owner is never silently overwritten.
+    """
+    kind, record_id = proposal.get("kind"), proposal.get("record_id")
+    if not kind or not record_id or not after or proposal["method"] == "timer.action":
+        return None
+    method = next((m for m, k in METHOD_KINDS.items() if k == kind and m.endswith(".save")), None)
+    if not method:
+        return None
+    if before is None:
+        if "archived" in D.DEFINITIONS[kind]["fields"]:
+            return {
+                "method": method,
+                "kind": kind,
+                "id": record_id,
+                "payload": {"id": record_id, "archived": 1},
+                "expect": {"archived": after.get("archived", 0)},
+            }
+        if kind == "workweek":
+            return {
+                "method": method,
+                "kind": kind,
+                "id": record_id,
+                "payload": {"week_start": record_id, "summary": ""},
+                "expect": {"summary": after.get("summary", "")},
+            }
+        return None
+    changed = [
+        k for k in D.DEFINITIONS[kind]["fields"] if k != "updated_at" and before.get(k) != after.get(k)
+    ]
+    if not changed:
+        return None
+    payload = {k: before.get(k) for k in changed}
+    payload["week_start" if kind == "workweek" else "id"] = record_id
+    return {
+        "method": method,
+        "kind": kind,
+        "id": record_id,
+        "payload": payload,
+        "expect": {k: after.get(k) for k in changed},
+    }
+
+
+def undo_blocker(plan, current):
+    """Why an undo cannot run now, or ""."""
+    if not plan:
+        return "This change cannot be undone here."
+    if current is None:
+        return "That record no longer exists."
+    changed = [k for k, v in plan["expect"].items() if current.get(k) != v]
+    if changed:
+        return "It was changed again after this (" + ", ".join(changed) + "), so undo it by hand."
+    return ""
+
+
+def chat_title(text):
+    line = " ".join(str(text or "").split())
+    return preview(line, 60) or "New chat"
+
+
+def proposal_notes(proposals, limit=12):
+    """What became of earlier proposals, so the model does not propose them again."""
+    names = {
+        "applied": "applied",
+        "skipped": "skipped",
+        "failed": "failed",
+        "undone": "undone",
+        "pending": "waiting",
+    }
+    lines = [names.get(p["status"], p["status"]) + ": " + p["summary"] for p in proposals[-limit:]]
+    return "Your earlier proposals in this chat:\n" + "\n".join(lines) if lines else ""
+
+
+def compact_messages(messages, keep_turns=3):
+    """Shorten tool output older than the last few owner messages, for storage."""
+    users = [i for i, m in enumerate(messages) if m["role"] == "user"]
+    cut = users[-keep_turns] if len(users) >= keep_turns else 0
+    result = []
+    for index, message in enumerate(messages):
+        if index < cut and message["role"] == "tool" and len(message.get("content") or "") > OLD_TOOL_TEXT:
+            message = {**message, "content": message["content"][:OLD_TOOL_TEXT] + " …(shortened)"}
+        result.append(message)
+    return result
+
+
+SUMMARY_PROMPT = {
+    "en": (
+        "Write the summary for this weekly work report in English: three to six short bullet points "
+        "on what was done and achieved, then one line on what comes next. Use only facts from the "
+        "sheet. No heading, no preamble."
+    ),
+    "ja": (
+        "この週次業務報告のまとめを日本語で書いてください。実施・達成した内容を3〜6個の短い箇条書きにし、"
+        "最後に来週の予定を1行で書いてください。シートにある事実だけを使い、見出しや前置きは不要です。"
+    ),
+}
+
+
+def summary_messages(sheet_text, lang="en"):
+    """Messages asking the model for a weekly summary draft from the sheet's text."""
+    return [
+        {"role": "system", "content": "You write concise weekly work reports from the data you are given."},
+        {"role": "user", "content": SUMMARY_PROMPT.get(lang, SUMMARY_PROMPT["en"]) + "\n\n" + sheet_text},
+    ]
+
+
+def clean_summary(text):
+    """Drop a code fence or a heading line the model added anyway."""
+    lines = [line for line in (text or "").strip().splitlines() if not line.strip().startswith("```")]
+    while lines and lines[0].lstrip().startswith("#"):
+        lines.pop(0)
+    return "\n".join(lines).strip()

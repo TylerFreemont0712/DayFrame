@@ -31,6 +31,7 @@ from .tickets import TicketsPage
 from .files import FilesMixin
 from .notifications import NotificationsMixin
 from .workclock import WorkClockMixin
+from .assistant import AssistantPage
 
 
 class DayFrame(
@@ -44,6 +45,7 @@ class DayFrame(
     CalendarPage,
     TimePage,
     ReceiptsPage,
+    AssistantPage,
     SettingsPage,
     CodePage,
     CodeRepoViews,
@@ -75,6 +77,7 @@ class DayFrame(
         self.undo_action = None
         self.busy = False
         self.jobs = set()
+        self.loose_jobs = set()
         self.rebuilding = False
         self.draft_reader = None
         self.draft_save = None
@@ -95,15 +98,18 @@ class DayFrame(
         QShortcut(QKeySequence("Ctrl+N"), self, activated=lambda: self.quick_add() if self.data else None)
         QShortcut(QKeySequence("Ctrl+Z"), self, activated=self.undo)
 
-    def run_async(self, fn, done, owner=None):
+    def run_async(self, fn, done, owner=None, guard=True):
+        # guard=False is for jobs that never use the Store (the local AI), so a slow answer does
+        # not stop the window from closing; their done callback checks the window state itself.
         job = Worker(fn)
-        self.jobs.add(job)
+        (self.jobs if guard else self.loose_jobs).add(job)
         job.signals.done.connect(lambda result: self._job_done(job, done, result))
         job.signals.failed.connect(lambda message: self._job_error(job, message))
         QThreadPool.globalInstance().start(job)
 
     def _job_done(self, job, done, result):
         self.jobs.discard(job)
+        self.loose_jobs.discard(job)
         try:
             done(result)
         except Exception as exc:
@@ -111,6 +117,7 @@ class DayFrame(
 
     def _job_error(self, job, message):
         self.jobs.discard(job)
+        self.loose_jobs.discard(job)
         self.busy = False
         if hasattr(self, "auth_submit"):
             self.auth_submit.setEnabled(True)
@@ -219,6 +226,8 @@ class DayFrame(
         return True
 
     def closeEvent(self, event):
+        # A local AI answer can take minutes and never touches the database: stop it.
+        self.abort_assistant()
         if self.jobs:
             self.toast.setText("Finishing a database or sync operation. Close again once it completes.")
             event.ignore()

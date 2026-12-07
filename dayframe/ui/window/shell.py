@@ -35,6 +35,7 @@ class ShellMixin:
             ("Code", "code"),
             ("Calendar", "calendar-alt"),
             ("Time", "clock"),
+            ("Assistant", "robot"),
         ]
         if self.data["settings"]["receiptsEnabled"]:
             pages.append(("Receipts", "receipt"))
