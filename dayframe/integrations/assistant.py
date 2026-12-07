@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 from ..core import domain as D
 from ..core import planning, weekly
 from ..core import translation as TR
+from ..core import workcodes as WC
 from ..core import workhours as WH
 
 MAX_ROUNDS = 8
@@ -62,6 +63,7 @@ COMMANDS = (
     "time.remove",
     "time.restore",
     "timer.action",
+    "workcode.save",
     "workday.clock",
     "workday.save",
     "schedule.save",
@@ -80,11 +82,12 @@ METHOD_KINDS = {
     "workday.save": "workday",
     "schedule.save": "schedule",
     "workweek.save": "workweek",
+    "workcode.save": "workcode",
 }
 # Commands that put a record back, for kinds without a .save command of their own.
 UNDO_METHODS = {"entry": "time.add"}
 # Kinds whose new records get an id when proposed.
-NEW_IDS = ("project", "ticket", "section", "event", "block", "post", "entry")
+NEW_IDS = ("project", "ticket", "section", "event", "block", "post", "entry", "workcode")
 
 
 INLINE_THINKING = re.compile(r"\s*<think>(.*?)(?:</think>|$)(.*)", re.S)
@@ -277,6 +280,26 @@ class Context:
         if len(hits) == 1:
             return hits[0]
         raise ToolError("No work block matches " + reference + ". Use calendar to look up its id.")
+
+    def code(self, reference, code_type, field):
+        """A work code id from its code (such as 669B) or id; "" for "default", "none" or empty,
+        which lets the record follow its defaults again."""
+        reference = str(reference or "").strip()
+        if reference.casefold() in ("", "default", "none", "clear"):
+            return ""
+        library = [c for c in self.records("workcode") if c["code_type"] == code_type]
+        hits = [c for c in library if c["id"] == reference or c["code"].casefold() == reference.casefold()]
+        if len(hits) == 1:
+            return hits[0]["id"]
+        heading = WC.HEADINGS[code_type][0]
+        raise ToolError(
+            "No %s %s in the library (%s). Use work_codes to look codes up, or save_work_code to add one."
+            % (heading, reference, field)
+        )
+
+    def code_text(self, code_id):
+        code = next((c for c in self.records("workcode", True) if c["id"] == code_id), None)
+        return WC.label(code) if code else "the default"
 
     def instant(self, value, field):
         """A local "YYYY-MM-DD HH:MM" as milliseconds."""
@@ -685,6 +708,100 @@ def translation_jobs(ctx, args):
     return {"count": len(jobs), "jobs": found}
 
 
+CODE = {"type": "string", "description": 'A code such as 669B or 3860202; "default" to follow the defaults'}
+
+
+def code_brief(code):
+    brief = {"id": code["id"], "type": "PJCD" if code["code_type"] == WC.PROJECT else "業務CD"}
+    brief.update(code=code["code"], name=code["name"])
+    for field, value in (
+        ("classification", WC.VARIANT_SHORT[code["variant"]]),
+        ("work_type", code["work_type"]),
+        ("when_to_use", code["note"]),
+    ):
+        if value:
+            brief[field] = value
+    return brief
+
+
+@tool(
+    "work_codes",
+    "The company timesheet's codes: PJCD (company project) and 業務CD (kind of work), with 開発 (B, "
+    "development) or なし (9) classification, and which codes each project and General work book by default.",
+    {
+        "type": {"type": "string", "enum": ["PJCD", "業務CD"]},
+        "search": {"type": "string", "description": "Part of a code, name, work type or note"},
+    },
+)
+def work_codes(ctx, args):
+    types = [WC.PROJECT, WC.TASK]
+    if args.get("type") in ("PJCD", "業務CD"):
+        types = [WC.PROJECT if args["type"] == "PJCD" else WC.TASK]
+    search = str(args.get("search") or "").strip().casefold()
+    found = []
+    for code_type in types:
+        for code in WC.codes(ctx.data, code_type):
+            text = " ".join(str(code[k]) for k in ("code", "name", "work_type", "note")).casefold()
+            if not search or search in text:
+                found.append(code_brief(code))
+    projects = []
+    for project in ctx.records("project"):
+        projects.append(
+            {
+                "project": project["name"],
+                "pj_code": ctx.code_text(project.get("pj_code", "")) if project.get("pj_code") else "not set",
+                "default_task_code": ctx.code_text(project.get("task_code", ""))
+                if project.get("task_code")
+                else "not set",
+            }
+        )
+    settings = ctx.data.get("settings", {})
+    general = {
+        "pj_code": ctx.code_text(settings.get("generalPjCode"))
+        if settings.get("generalPjCode")
+        else "not set",
+        "task_code": ctx.code_text(settings.get("generalTaskCode"))
+        if settings.get("generalTaskCode")
+        else "not set",
+    }
+    return {
+        "codes": found,
+        "project_defaults": projects,
+        "general_work_defaults": general,
+        "rule": "A session books its own codes, else its ticket's 業務CD, else the ticket kind's work type "
+        "(Translation tickets: 669B with a 開発 PJCD, 6699 with なし), else its project's defaults.",
+    }
+
+
+@tool(
+    "timesheet",
+    "The week's company timesheet: one row per PJCD + 業務CD with hours per day rounded to half hours, "
+    "the totals, rows still missing a code, and the session ids behind each row.",
+    {"week_of": DATE},
+)
+def timesheet(ctx, args):
+    day = ctx.day(args["week_of"], "week_of") if args.get("week_of") else ctx.today
+    sheet = WC.timesheet(ctx.data, weekly.week_start(day), ctx.now_ms)
+    rows = []
+    for row in sheet["rows"]:
+        rows.append(
+            {
+                "no": row["number"],
+                "pj_code": row["pj"]["code"] + " " + row["pj"]["name"] if row["pj"] else "missing",
+                "task_code": row["task"]["code"] + " " + row["task"]["name"] if row["task"] else "missing",
+                "hours": {d["date"]: h for d, h in zip(sheet["days"], row["hours"]) if h},
+                "total": row["total"],
+                "sessions": [i for i in row["entries"] if i != "running"][:40],
+            }
+        )
+    return {
+        "week_start": sheet["week_start"],
+        "total_hours": sheet["total"],
+        "rows_missing_codes": sheet["missing"],
+        "rows": rows,
+    }
+
+
 # Write tools: proposals ---------------------------------------------------------------------
 
 
@@ -1084,9 +1201,17 @@ def find_sessions(ctx, args):
 
 @tool(
     "update_session",
-    "Propose changes to a recorded session: its ticket (empty for General work), start, end or note. "
-    "Give only what changes.",
-    {"session": SESSION, "ticket": TICKET, "start": STAMP, "end": STAMP, "note": TEXT},
+    "Propose changes to a recorded session: its ticket (empty for General work), start, end, note, or "
+    "the PJCD and 業務CD it books on the timesheet. Give only what changes.",
+    {
+        "session": SESSION,
+        "ticket": TICKET,
+        "start": STAMP,
+        "end": STAMP,
+        "note": TEXT,
+        "pj_code": CODE,
+        "task_code": CODE,
+    },
     ["session"],
     True,
 )
@@ -1102,7 +1227,10 @@ def update_session(ctx, args):
         patch["end_at"] = ctx.instant(args["end"], "end")
     if "note" in args:
         patch["note"] = str(args["note"] or "").strip()[:500]
-    patch = {k: v for k, v in patch.items() if e.get(k) != v}
+    for field, code_type in (("pj_code", WC.PROJECT), ("task_code", WC.TASK)):
+        if field in args:
+            patch[field] = ctx.code(args[field], code_type, field)
+    patch = {k: v for k, v in patch.items() if e.get(k, "") != v}
     if not patch:
         raise ToolError("Nothing would change on that session.")
     after = {**e, **patch}
@@ -1110,9 +1238,15 @@ def update_session(ctx, args):
         raise ToolError("The end must be after the start.")
     if after["end_at"] > ctx.now_ms + 60_000:
         raise ToolError("A session cannot end in the future.")
-    summary = "Change session " + ctx.session_text(e) + " to " + ctx.session_text(after)
+    if any(k in patch for k in ("ticket_id", "start_at", "end_at")):
+        summary = "Change session " + ctx.session_text(e) + " to " + ctx.session_text(after)
+    else:
+        summary = "Change session " + ctx.session_text(e)
     if "note" in patch:
         summary += ", note “" + preview(patch["note"], 60) + "”"
+    for field, heading in (("pj_code", "PJCD"), ("task_code", "業務CD")):
+        if field in patch:
+            summary += ", " + heading + " " + ctx.code_text(patch[field])
     return ctx.propose("update_session", "time.add", {"id": e["id"], **patch}, summary, "entry", e["id"])
 
 
@@ -1157,6 +1291,218 @@ def remove_work_block(ctx, args):
     )
     return ctx.propose(
         "remove_work_block", "block.save", {"id": b["id"], "archived": 1}, summary, "block", b["id"]
+    )
+
+
+@tool(
+    "book_sessions",
+    "Propose the PJCD and 業務CD that sessions book on the timesheet (ids from find_sessions or "
+    'timesheet). Give "default" to let them follow their ticket and project again. One card per session.',
+    {"sessions": {"type": "array", "items": SESSION}, "pj_code": CODE, "task_code": CODE},
+    ["sessions"],
+    True,
+)
+def book_sessions(ctx, args):
+    references = args.get("sessions")
+    if isinstance(references, str):
+        references = [references]
+    if not references:
+        raise ToolError("Say which sessions to book (ids from find_sessions or timesheet).")
+    if "pj_code" not in args and "task_code" not in args:
+        raise ToolError("Give pj_code, task_code or both.")
+    codes = {}
+    for field, code_type in (("pj_code", WC.PROJECT), ("task_code", WC.TASK)):
+        if field in args:
+            codes[field] = ctx.code(args[field], code_type, field)
+    summaries = []
+    for reference in list(dict.fromkeys(references))[:40]:
+        e = ctx.entry(reference)
+        patch = {k: v for k, v in codes.items() if e.get(k, "") != v}
+        if not patch:
+            continue
+        summary = (
+            "Book session "
+            + ctx.session_text(e)
+            + " to "
+            + " / ".join(
+                ("PJCD " if k == "pj_code" else "業務CD ") + ctx.code_text(v) for k, v in patch.items()
+            )
+        )
+        ctx.propose("book_sessions", "time.add", {"id": e["id"], **patch}, summary, "entry", e["id"])
+        summaries.append(summary)
+    if not summaries:
+        raise ToolError("Those sessions already book these codes.")
+    return {"proposed": "; ".join(summaries), "status": "waiting for the owner to apply it"}
+
+
+@tool(
+    "save_work_code",
+    "Propose adding a PJCD or 業務CD to the code library, or editing one (give existing). "
+    "classification: 開発 for development codes (業務CD ending in B), なし for others (ending in 9).",
+    {
+        "existing": {"type": "string", "description": "The code to edit, such as 669B"},
+        "type": {"type": "string", "enum": ["PJCD", "業務CD"]},
+        "code": TEXT,
+        "name": {"type": "string", "description": "PJ名 or 業務内容"},
+        "classification": {"type": "string", "enum": ["開発", "なし", "either"]},
+        "work_type": {
+            "type": "string",
+            "description": "Shared by a work's 開発 and なし codes, such as Translation",
+        },
+        "when_to_use": TEXT,
+    },
+    [],
+    True,
+)
+def save_work_code(ctx, args):
+    variants = {"開発": "dev", "なし": "other", "either": ""}
+    code_type = None
+    if args.get("type") in ("PJCD", "業務CD"):
+        code_type = WC.PROJECT if args["type"] == "PJCD" else WC.TASK
+    before = None
+    if args.get("existing"):
+        reference = str(args["existing"]).strip().casefold()
+        hits = [
+            c
+            for c in ctx.records("workcode")
+            if (c["id"] == args["existing"] or c["code"].casefold() == reference)
+            and (code_type is None or c["code_type"] == code_type)
+        ]
+        if len(hits) != 1:
+            raise ToolError(
+                "No single code matches " + str(args["existing"]) + ("; say its type." if hits else ".")
+            )
+        before = hits[0]
+        code_type = before["code_type"]
+    if code_type is None:
+        raise ToolError("Say whether it is a PJCD or a 業務CD.")
+    patch = {}
+    for field, key in (
+        ("code", "code"),
+        ("name", "name"),
+        ("work_type", "work_type"),
+        ("note", "when_to_use"),
+    ):
+        if key in args:
+            patch[field] = str(args[key] or "").strip()[:500]
+    if "classification" in args:
+        if args["classification"] not in variants:
+            raise ToolError("classification is 開発, なし or either.")
+        patch["variant"] = variants[args["classification"]]
+    if before:
+        patch = {k: v for k, v in patch.items() if before.get(k) != v}
+        if not patch:
+            raise ToolError("Nothing would change on that code.")
+    elif not patch.get("code") or not patch.get("name"):
+        raise ToolError("A new code needs its code and its name.")
+    code = patch.get("code", before["code"] if before else "")
+    clash = next(
+        (
+            c
+            for c in ctx.records("workcode")
+            if c["code_type"] == code_type
+            and c["code"].casefold() == code.casefold()
+            and (not before or c["id"] != before["id"])
+        ),
+        None,
+    )
+    if clash:
+        raise ToolError("The library already has " + WC.label(clash) + ".")
+    try:
+        D.validate("workcode", {"code_type": code_type, **patch})
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    heading = WC.HEADINGS[code_type][0]
+    if before:
+        summary = "Change %s %s: %s" % (
+            heading,
+            WC.label(before),
+            ", ".join("%s → “%s”" % (k, preview(str(v), 60)) for k, v in patch.items()),
+        )
+        return ctx.propose(
+            "save_work_code",
+            "workcode.save",
+            {"id": before["id"], **patch},
+            summary,
+            "workcode",
+            before["id"],
+        )
+    record = {**D.DEFINITIONS["workcode"]["defaults"], "code_type": code_type, **patch, "id": new_id()}
+    summary = "Add %s %s" % (heading, WC.label(record))
+    return ctx.propose(
+        "save_work_code", "workcode.save", dict(record), summary, "workcode", record["id"], record
+    )
+
+
+@tool(
+    "remove_work_code",
+    "Propose removing a code from the library's lists. Sessions booked to it keep it.",
+    {"code": TEXT, "type": {"type": "string", "enum": ["PJCD", "業務CD"]}},
+    ["code"],
+    True,
+)
+def remove_work_code(ctx, args):
+    reference = str(args.get("code") or "").strip().casefold()
+    hits = [
+        c
+        for c in ctx.records("workcode")
+        if (c["id"] == args.get("code") or c["code"].casefold() == reference)
+        and (
+            args.get("type") not in ("PJCD", "業務CD")
+            or c["code_type"] == (WC.PROJECT if args["type"] == "PJCD" else WC.TASK)
+        )
+    ]
+    if len(hits) != 1:
+        raise ToolError(
+            "No single code matches " + str(args.get("code")) + ("; say its type." if hits else ".")
+        )
+    code = hits[0]
+    summary = "Remove %s %s from the code library" % (WC.HEADINGS[code["code_type"]][0], WC.label(code))
+    return ctx.propose(
+        "remove_work_code",
+        "workcode.save",
+        {"id": code["id"], "archived": 1},
+        summary,
+        "workcode",
+        code["id"],
+    )
+
+
+@tool(
+    "set_default_codes",
+    "Propose the codes a project's sessions book by default (PJCD and 業務CD), or a ticket's own 業務CD. "
+    'Give "default" to clear one.',
+    {"project": TEXT, "ticket": TICKET, "pj_code": CODE, "task_code": CODE},
+    [],
+    True,
+)
+def set_default_codes(ctx, args):
+    if bool(args.get("project")) == bool(args.get("ticket")):
+        raise ToolError("Give a project or a ticket.")
+    patch = {}
+    if args.get("ticket"):
+        record, kind, method = ctx.ticket(args["ticket"]), "ticket", "ticket.save"
+        if "pj_code" in args:
+            raise ToolError("A ticket only has a 業務CD; its PJCD comes from its project.")
+        what = ctx.key(record) + " “" + record["title"] + "”"
+    else:
+        record, kind, method = ctx.project(args["project"]), "project", "project.save"
+        what = "project " + record["name"]
+        if "pj_code" in args:
+            patch["pj_code"] = ctx.code(args["pj_code"], WC.PROJECT, "pj_code")
+    if "task_code" in args:
+        patch["task_code"] = ctx.code(args["task_code"], WC.TASK, "task_code")
+    patch = {k: v for k, v in patch.items() if record.get(k, "") != v}
+    if not patch:
+        raise ToolError("Nothing would change.")
+    summary = (
+        "Set "
+        + what
+        + " to book "
+        + " / ".join(("PJCD " if k == "pj_code" else "業務CD ") + ctx.code_text(v) for k, v in patch.items())
+    )
+    return ctx.propose(
+        "set_default_codes", method, {"id": record["id"], **patch}, summary, kind, record["id"]
     )
 
 
@@ -1323,6 +1669,10 @@ def activity_line(name, arguments, output):
         return "Looked up sessions (%d found)" % output.get("count", 0)
     if name == "translation_jobs":
         return "Looked up translation jobs (%d found)" % output.get("count", 0)
+    if name == "work_codes":
+        return "Read the work codes (%d)" % len(output.get("codes", []))
+    if name == "timesheet":
+        return "Read the timesheet for the week of " + output.get("week_start", "")
     return "Used " + name
 
 
@@ -1336,6 +1686,8 @@ def system_message(ctx, notes=""):
         "tools, then say briefly what you proposed. Do not claim a change is saved.\n"
         "- Dates are YYYY-MM-DD and times are 24-hour HH:MM in the owner's time zone.\n"
         "- Refer to tickets by key, such as WRK-1A2B3C.\n"
+        "- Work time goes on the company timesheet under a PJCD (company project) and a 業務CD (kind of "
+        "work); work_codes and timesheet show them, book_sessions books sessions.\n"
         "- Reply in the language the owner writes in. Keep replies short."
     ) % (ctx.now.strftime("%Y-%m-%d %H:%M"), ctx.now.strftime("%A"), ctx.zone_name)
     return {"role": "system", "content": text + ("\n" + notes if notes else "")}

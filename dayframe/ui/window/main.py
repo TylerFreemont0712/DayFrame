@@ -33,6 +33,7 @@ from .notifications import NotificationsMixin
 from .workclock import WorkClockMixin
 from .assistant import AssistantPage
 from .translate import TranslatePage
+from .workcodes import WorkCodesMixin
 
 
 class DayFrame(
@@ -45,6 +46,7 @@ class DayFrame(
     InspectorMixin,
     CalendarPage,
     TimePage,
+    WorkCodesMixin,
     ReceiptsPage,
     TranslatePage,
     AssistantPage,

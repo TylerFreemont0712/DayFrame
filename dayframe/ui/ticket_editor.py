@@ -19,9 +19,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from ..core import domain as D
+from ..core import workcodes as WC
 from .labels import LabelsEditor, label_choices
 from .reminder_picker import ReminderPicker
 from .status import add_status_icons
+from .views.workcodes import CodeField
 from .widgets import FormDialog, button, combo, error, label, row
 
 
@@ -71,6 +73,17 @@ class TicketEditor(QWidget):
         self.milestone.setAccessibleName("Milestone")
         self.pin = QCheckBox("Pin to Today")
         self.pin.setChecked(bool(ticket["pinned"]))
+        found = WC.ticket_default(data, ticket)
+        code = WC.all_codes(data).get(found["task"])
+        self.task_code = CodeField(
+            window,
+            WC.TASK,
+            ticket.get("task_code", ""),
+            ("Default · " + WC.label(code) + " (from " + WC.SOURCE_TEXT[found["task_from"]] + ")")
+            if code
+            else "Not set · sessions follow the project",
+        )
+        self.task_code.setToolTip("The 業務CD this ticket's sessions book on the Timesheet")
         fields = [
             ("Status", self.status),
             ("Priority", self.priority),
@@ -80,6 +93,7 @@ class TicketEditor(QWidget):
             ("Estimate", self.estimate),
             ("Component", self.component),
             ("Milestone", self.milestone),
+            ("業務CD", self.task_code),
             ("", self.pin),
         ]
         if wide:
@@ -182,6 +196,7 @@ class TicketEditor(QWidget):
                 if self.dependencies.item(i).checkState() == Qt.Checked
             ],
             "parent_id": self.parent.currentData(),
+            "task_code": self.task_code.value or "",
         }
 
     def payload(self):

@@ -61,6 +61,8 @@ class AccountMixin:
             except RuntimeError:
                 pass
         self.data = self.store.snapshot()
+        self.synced_once = False
+        self.seed_work_codes()
         apply_theme(self.data["settings"])
         self.day = D.day_key(self.data["settings"]["timezone"])
         if self.data["settings"].get("layoutRevision", 0) < 3:

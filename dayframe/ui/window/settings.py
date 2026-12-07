@@ -94,6 +94,11 @@ class SettingsPage:
         )
 
     def sync_finished(self, result, quiet=False):
+        if isinstance(result, dict) and result.get("connected") and not result.get("error"):
+            # The hub's codes are here now; the starter codes are added only if it had none.
+            self.synced_once = True
+            if self.data and not self.store.list("workcode"):
+                self.store.command("workcode.seed")
         latest = self.store.snapshot()
         changed = (
             any(latest[k] != self.data[k] for k in (*D.SNAPSHOT_KINDS, "conflicts")) if self.data else True

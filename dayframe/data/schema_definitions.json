@@ -5,13 +5,17 @@
       "name",
       "project_key",
       "description",
-      "archived"
+      "archived",
+      "pj_code",
+      "task_code"
     ],
     "defaults": {
       "name": "",
       "project_key": "PROJ",
       "description": "",
-      "archived": 0
+      "archived": 0,
+      "pj_code": "",
+      "task_code": ""
     }
   },
   "ticket": {
@@ -36,7 +40,8 @@
       "completed_at",
       "ticket_type",
       "details",
-      "reminders"
+      "reminders",
+      "task_code"
     ],
     "json": [
       "checklist",
@@ -67,7 +72,8 @@
       "completed_at": 0,
       "ticket_type": "task",
       "details": {},
-      "reminders": []
+      "reminders": [],
+      "task_code": ""
     }
   },
   "event": {
@@ -187,7 +193,9 @@
       "end_at",
       "device_id",
       "note",
-      "archived"
+      "archived",
+      "pj_code",
+      "task_code"
     ],
     "defaults": {
       "ticket_id": "",
@@ -195,7 +203,9 @@
       "end_at": 0,
       "device_id": "",
       "note": "",
-      "archived": 0
+      "archived": 0,
+      "pj_code": "",
+      "task_code": ""
     }
   },
   "block": {
@@ -575,6 +585,29 @@
       "week_start": "",
       "summary": "",
       "updated_at": 0
+    }
+  },
+  "workcode": {
+    "table": "work_codes",
+    "fields": [
+      "code_type",
+      "code",
+      "name",
+      "note",
+      "variant",
+      "work_type",
+      "pinned",
+      "archived"
+    ],
+    "defaults": {
+      "code_type": "task",
+      "code": "",
+      "name": "",
+      "note": "",
+      "variant": "",
+      "work_type": "",
+      "pinned": 0,
+      "archived": 0
     }
   }
 }

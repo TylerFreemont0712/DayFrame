@@ -70,6 +70,9 @@ DEFAULTS = {
     "locforgeFolder": "",
     "locforgeWorkspace": "",
     "locforgeActor": "",
+    # Work codes (D-098) that General work (the timer with no ticket) books on this device.
+    "generalPjCode": "",
+    "generalTaskCode": "",
     # Map view per project on this device: collapsed and hidden section ids.
     "mapCollapsed": {},
     "mapHidden": {},
@@ -172,6 +175,9 @@ def validate(patch):
             raise ValueError("Quiet hours must be times such as 22:00.")
     if "allDayReminderAt" in patch and not _clock(patch["allDayReminderAt"]):
         raise ValueError("The reminder time for all-day items must be a time such as 09:00.")
+    for key in ("generalPjCode", "generalTaskCode"):
+        if key in patch and (not isinstance(patch[key], str) or len(patch[key]) > 120):
+            raise ValueError("Invalid work code.")
     if "receiptsEnabled" in patch and not isinstance(patch["receiptsEnabled"], bool):
         raise ValueError("Invalid receipts switch.")
     if "rakurakuUrl" in patch and not _web_address(patch["rakurakuUrl"]):

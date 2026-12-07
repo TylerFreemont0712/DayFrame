@@ -133,6 +133,12 @@ The hub pages `/pull` responses at about 2.5 MB, so a page of file parts and scr
 
 Layout-only map edits use `map.save`, which accepts only section `x`, `y`, `width`, `height`, `placed` and placement `x`, `y`, so a move or resize can never reclassify a ticket. `section.group` creates a section and places the chosen tickets in it in one step.
 
+## Work codes in schema 13
+
+`work_codes` (kind `workcode`) is the code library for the company timesheet (D-098): `code_type` (`project` for a PJCD, `task` for a 業務CD), `code` (up to 20 characters, no spaces around it), `name` (PJ名 or 業務内容, required), `note`, `variant` (`dev` for 開発, `other` for なし, empty for either), `work_type` (shared by a work's 開発 and なし codes, such as Translation), `pinned` and `archived`. A device refuses a second active code with the same code and type; removed codes stay in the snapshot so sessions keep their label. `workcode.seed` adds the starter codes under fixed ids (`seed-<type>-<code>`), only those whose id is missing, so two devices that both seed write identical records. The window seeds an empty library at sign-in, or on a device set up for sync only after a successful sync, so codes already on the hub are not added again under edits.
+
+`projects` gain `pj_code` and `task_code`, `tickets` gain `task_code`, and `time_entries` gain `pj_code` and `task_code`, each a `workcode` id or empty to follow the defaults. Local edits must name a code of the right type that exists; synced records are taken as they come. `time.codes` sets only these two fields on several sessions in one transaction. General work's codes are device preferences (`generalPjCode`, `generalTaskCode`). Everything else syncs, so the hub must be updated before a client sends it. Version 12 profiles migrate by adding the table and the five columns.
+
 ## Removing sessions and work blocks in schema 12
 
 `time_entries` (kind `entry`) and `work_blocks` (kind `block`) gain `archived`. `time.remove` and `time.restore` archive or bring back sessions by id in one transaction; a block is removed with `block.save` and `archived: 1`. The snapshot leaves archived entries and blocks out, so no view, total or sheet counts them, while the records stay for Undo and for other devices. The flag syncs, so the hub must be updated before a client sends it. Version 11 profiles migrate by adding the two columns.

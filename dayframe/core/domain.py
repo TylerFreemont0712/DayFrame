@@ -39,6 +39,11 @@ RECEIPT_STATES = ("to_submit", "submitted", "reimbursed")
 RECEIPT_LINKS = ("", "ticket", "event", "project")
 # Section colors are names; each theme decides the shade.
 SECTION_COLORS = ("", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "grey")
+# Work codes (D-098): a PJCD names the company project, a 業務CD the kind of work. A code is
+# for development work (開発, B), other work (なし, 9) or either ("").
+WORK_CODE_TYPES = ("project", "task")
+WORK_CODE_VARIANTS = ("dev", "other", "")
+MAX_WORK_CODE = 20
 # blocked_by: the ticket's own dependencies; blocks: tickets that depend on it;
 # related: symmetric ticket_relations records that never block.
 LINK_KINDS = ("blocked_by", "blocks", "related")
@@ -441,6 +446,23 @@ def validate(kind, data):
     if kind == "workday":
         if "date" in data and not data["date"]:
             raise ValueError("A work day needs its date.")
+    if kind == "workcode":
+        if "code_type" in data and data["code_type"] not in WORK_CODE_TYPES:
+            raise ValueError("A work code is a PJCD or a 業務CD.")
+        if "code" in data and (
+            not isinstance(data["code"], str)
+            or not data["code"].strip()
+            or data["code"] != data["code"].strip()
+            or len(data["code"]) > MAX_WORK_CODE
+        ):
+            raise ValueError("Enter the code, up to %d characters, without spaces around it." % MAX_WORK_CODE)
+        if "name" in data:
+            text(data["name"], 500, True)
+        if "variant" in data and data["variant"] not in WORK_CODE_VARIANTS:
+            raise ValueError("Choose 開発, なし or either.")
+    for key in ("pj_code", "task_code"):
+        if key in data:
+            text(data[key], 120)
     if kind == "workweek" and data.get("week_start"):
         if date.fromisoformat(data["week_start"]).weekday() != 6:
             raise ValueError("A week starts on a Sunday.")

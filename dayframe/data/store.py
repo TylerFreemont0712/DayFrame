@@ -19,6 +19,7 @@ from pathlib import Path
 from ..core import domain as D
 from ..core import map_layout as ML
 from ..core import preferences
+from ..core import workcodes as WC
 from ..core import workhours as WH
 
 
@@ -135,9 +136,25 @@ SCHEMA12_COLUMNS = (
     ("time_entries", "archived", "INTEGER NOT NULL DEFAULT 0"),
     ("work_blocks", "archived", "INTEGER NOT NULL DEFAULT 0"),
 )
+# Schema 13: the work-code library for the company timesheet (D-098). PJCD and 業務CD codes
+# are records of their own; projects, tickets and sessions carry the ids of their codes. All
+# of it syncs, so the hub needs the update before a client sends it.
+SCHEMA13_TABLES = (
+    "CREATE TABLE IF NOT EXISTS work_codes(account_id TEXT NOT NULL,id TEXT NOT NULL,code_type TEXT NOT NULL,"
+    "code TEXT NOT NULL,name TEXT NOT NULL,note TEXT NOT NULL,variant TEXT NOT NULL,work_type TEXT NOT NULL,"
+    "pinned INTEGER NOT NULL,archived INTEGER NOT NULL,PRIMARY KEY(account_id,id))",
+)
+SCHEMA13_COLUMNS = (
+    ("projects", "pj_code", "TEXT NOT NULL DEFAULT ''"),
+    ("projects", "task_code", "TEXT NOT NULL DEFAULT ''"),
+    ("tickets", "task_code", "TEXT NOT NULL DEFAULT ''"),
+    ("time_entries", "pj_code", "TEXT NOT NULL DEFAULT ''"),
+    ("time_entries", "task_code", "TEXT NOT NULL DEFAULT ''"),
+)
 # Kinds whose removed (archived) records the snapshot leaves out: nothing shows or counts them.
+# Removed work codes stay in it, so sessions booked to them keep their label.
 HIDDEN_WHEN_ARCHIVED = ("entry", "block")
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 MAX_CHATS = 50
 MAX_CHAT_BYTES = 2_000_000
 WINDOWS_RESERVED = {
@@ -160,6 +177,7 @@ FIXED_FILE_FIELDS = {
 # Every table that holds workspace records, children before the rows they reference.
 WORKSPACE_TABLES = (
     "assistant_chats",
+    "work_codes",
     "work_weeks",
     "work_days",
     "work_schedules",
@@ -312,6 +330,15 @@ class Store:
                     if field not in columns:
                         self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
                 self.db.execute("INSERT INTO schema_migrations VALUES(12)")
+        if version < 13:
+            with self.atomic():
+                for statement in SCHEMA13_TABLES:
+                    self.db.execute(statement)
+                for table, field, definition in SCHEMA13_COLUMNS:
+                    columns = {row[1] for row in self.db.execute("PRAGMA table_info(" + table + ")")}
+                    if field not in columns:
+                        self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
+                self.db.execute("INSERT INTO schema_migrations VALUES(13)")
 
     def remember_session(self):
         """Remember trusted local access without storing a password or syncing it.
@@ -527,6 +554,23 @@ class Store:
         D.validate(kind, next_record)
         if kind in D.KEYED_KINDS:
             D.check_record_id(kind, record_id, next_record)
+        if queue and kind in ("project", "ticket", "entry"):
+            # Codes set here must be in the library; a synced record may name one that has
+            # not arrived yet, so only local edits are checked.
+            for key, code_type in (("pj_code", "project"), ("task_code", "task")):
+                if patch.get(key):
+                    code = self.read("workcode", patch[key])
+                    if not code or code["code_type"] != code_type:
+                        raise ValueError("Choose a code from the library.")
+        if kind == "workcode" and queue and not next_record["archived"]:
+            for other in self.list("workcode"):
+                if (
+                    other["id"] != record_id
+                    and not other["archived"]
+                    and other["code_type"] == next_record["code_type"]
+                    and other["code"].casefold() == next_record["code"].casefold()
+                ):
+                    raise ValueError("The library already has the code " + other["code"] + ".")
         if kind in ("ticket", "section") and not self.read("project", next_record["project_id"]):
             raise ValueError("Choose an existing project.")
         if kind in ("ticket", "section"):
@@ -1334,6 +1378,16 @@ class Store:
                         self._save("entry", {"id": entry_id, "archived": 1 if method == "time.remove" else 0})
                     )
                 return removed
+            if method == "time.codes":
+                # The PJCD and 業務CD of several sessions at once ("" = follow the defaults).
+                saved = []
+                for item in p["items"]:
+                    if set(item) - {"id", "pj_code", "task_code"}:
+                        raise ValueError("Only a session's codes can be set here.")
+                    if not self.read("entry", item.get("id", "")):
+                        raise ValueError("That session no longer exists.")
+                    saved.append(self._save("entry", item))
+                return saved
             if method == "time.split":
                 # One session becomes several, end to end; the first part keeps the original id.
                 entry = self.read("entry", p["id"])
@@ -1372,6 +1426,16 @@ class Store:
                     raise ValueError("A work day is saved under its date.")
                 D.calendar_date(p["id"])
                 return self._save("workday", {**p, "date": p["id"]})
+            if method == "workcode.save":
+                return self._save("workcode", p)
+            if method == "workcode.seed":
+                # The starter codes (D-098) under fixed ids: only those missing are added, so
+                # a removed or edited starter code is never brought back or overwritten.
+                added = []
+                for record in WC.seed_records():
+                    if not self.read("workcode", record["id"]):
+                        added.append(self._save("workcode", record))
+                return added
             if method == "workweek.save":
                 D.calendar_date(p.get("week_start", ""))
                 return self._save(

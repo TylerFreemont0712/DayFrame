@@ -36,13 +36,14 @@ from PySide6.QtWidgets import (
 from ...core import domain as D
 from ...core import planning
 from ...core import weekly as W
+from ...core import workcodes as WC
 from ...core import workhours as WH
 from ...core import xlsx
 from ..theme import CURRENT, icon
 from ..views.charts import stat_tile
 from ..widgets import FormDialog, button, column, combo, error, label, panel, row, scroll
 
-VIEWS = ("Week", "To describe", "Sessions")
+VIEWS = ("Week", "Timesheet", "To describe", "Sessions")
 
 
 def read_only_table(headers, rows):
@@ -122,11 +123,13 @@ class TimePage:
         tabs.setAccessibleName("Time views")
         tabs.setCurrentIndex(VIEWS.index(self.time_view))
         tabs.currentChanged.connect(lambda index: self.change_time_view(VIEWS[index]))
+        self.page_header.layout().addWidget(button("Work codes…", lambda: self.open_code_library(), "book"))
         self.page_header.layout().addWidget(button("Work hours…", self.edit_work_hours, "business-time"))
         self.page_header.layout().addWidget(button("Add time", self.manual_time, "plus"))
         self.page_header.layout().addWidget(tabs)
         {
             "Week": self.time_week_view,
+            "Timesheet": self.time_timesheet_view,
             "To describe": self.time_describe_view,
             "Sessions": self.time_sessions_view,
         }[self.time_view]()
@@ -309,7 +312,7 @@ class TimePage:
         if not path.lower().endswith(".xlsx"):
             path += ".xlsx"
         try:
-            xlsx.write(path, W.rows(sheet))
+            xlsx.write(path, W.rows(sheet) + [WC.xlsx_sheet(self.timesheet())])
         except (OSError, ValueError) as exc:
             error(self, exc)
             return None
@@ -427,6 +430,7 @@ class TimePage:
                 None,
                 button("Describe…", lambda: self.describe_time(selected()), "pen"),
                 button("Assign to ticket…", lambda: self.assign_time(selected()), "ticket-alt"),
+                button("Codes…", lambda: self.set_session_codes(selected()), "tags"),
                 button("Split…", lambda: single(self.split_time), "cut"),
             )
         )
@@ -599,6 +603,7 @@ class TimePage:
             if len(chosen) == 1:
                 actions.addAction(icon("pen"), "Edit…", lambda: self.manual_time(chosen[0]))
                 actions.addAction(icon("cut"), "Split…", lambda: self.split_time(chosen[0]))
+            actions.addAction(icon("tags"), "Set codes…", lambda: self.set_session_codes(chosen))
             actions.addAction(
                 icon("trash-alt"),
                 "Remove %d sessions" % len(chosen) if len(chosen) > 1 else "Remove",
@@ -619,6 +624,7 @@ class TimePage:
                 None,
                 review,
                 button("Edit…", lambda: one(self.manual_time), "pen"),
+                button("Codes…", lambda: self.set_session_codes(selected()), "tags"),
                 button("Split…", lambda: one(self.split_time), "cut"),
                 button("Remove", lambda: self.remove_time(selected()), "trash-alt"),
             )
@@ -673,6 +679,14 @@ class TimePage:
         f.addRow("End", end)
         note = QLineEdit(e.get("note", ""))
         f.addRow("Note", note)
+        pj, task, follow = self.code_fields(
+            e.get("ticket_id", ""), e.get("pj_code", ""), e.get("task_code", "")
+        )
+        ticket.currentIndexChanged.connect(lambda _: follow(chosen_ticket(ticket)))
+        f.addRow("PJCD", pj)
+        f.addRow("業務CD", task)
+        d.code_fields = (pj, task)
+        self.time_dialog = d
         if existing:
 
             def later(action):
@@ -706,10 +720,15 @@ class TimePage:
                 "start_at": stamp(start),
                 "end_at": stamp(end),
                 "note": note.text(),
+                "pj_code": pj.value or "",
+                "task_code": task.value or "",
             }
             if existing:
                 payload["id"] = e["id"]
-                before = {k: e[k] for k in ("ticket_id", "start_at", "end_at", "note")}
+                before = {
+                    k: e.get(k, "")
+                    for k in ("ticket_id", "start_at", "end_at", "note", "pj_code", "task_code")
+                }
             result = self.execute("time.add", payload)
             if result and existing:
                 self.undo_action = lambda: self.execute("time.add", {"id": e["id"], **before})
