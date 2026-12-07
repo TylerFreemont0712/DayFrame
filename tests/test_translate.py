@@ -6,6 +6,7 @@ in the test's own folder; no test runs the real LocForge or opens a real workspa
 
 import json
 import sys
+import threading
 import time
 import unittest
 import uuid
@@ -302,11 +303,175 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(len(skipped), 3)
         packet = self.lf.packet(project, document, limit=5)
         self.assertEqual((packet["id"], packet["segments"]), ("P1", 2))
-        result = self.lf.import_reply("## seg 0\ntarget: Riera.\n## seg 1\ntarget: Wake up!\n")
-        self.assertEqual((result["accepted"], result["rejected"]), (2, 0))
+        self.assertEqual(
+            [r["id"] for r in self.lf.queue(project, document)], [document * 1000 + 1, document * 1000 + 2]
+        )
+        reply = {"packet_id": "P1", "results": [{"segment_id": document * 1000 + 1, "target": "Riera."}]}
+        result = self.lf.import_reply(json.dumps(reply))
+        self.assertEqual((result["accepted"], result["rejected"]), (1, 0))
         last = fake_state(self.workspace)["calls"][-1]
         self.assertIn("claude:dayframe-local", last["args"])
-        self.assertIn("target: Riera.", last["stdin"])
+        self.assertIn('"target": "Riera."', last["stdin"])
+        self.assertEqual(self.lf.pending_segments(project), {document * 1000 + 1})
+        packet = self.lf.packet(project, document, segments=[document * 1000 + 2])
+        self.assertEqual(packet["segments"], 1)
+        call = fake_state(self.workspace)["calls"][-1]["args"]
+        self.assertEqual(call[call.index("--segment") + 1], str(document * 1000 + 2))
+
+
+def items_of(markdown):
+    """The items of a packet from fake_locforge.py."""
+    body = markdown[markdown.index("```json") + 7 :]
+    return json.loads(body[: body.index("```")])["items"]
+
+
+class StubModel:
+    """Stands in for llm.Client: answers each packet from a script of reply makers."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.requests = []
+        self.aborted = False
+        self.released = threading.Event()
+
+    def chat(self, messages, **options):
+        from dayframe.integrations import llm
+
+        self.requests.append(messages)
+        if self.aborted:
+            raise llm.Aborted("Stopped.")
+        answer = self.answers.pop(0) if self.answers else "translate"
+        if isinstance(answer, Exception):
+            raise answer
+        if answer == "wait":
+            # A slow answer: it ends only when Stop aborts the request.
+            self.released.wait(20)
+            raise llm.Aborted("Stopped.")
+        if answer == "translate":
+            items = items_of(messages[1]["content"])
+            results = [
+                {
+                    "segment_id": i["segment_id"],
+                    "source_hash": i["source_hash"],
+                    "target": "EN " + i["source"],
+                }
+                for i in items
+            ]
+            answer = "```json\n" + json.dumps({"packet_id": "made-up", "results": results}) + "\n```"
+        return {"content": answer, "tool_calls": [], "reasoning": ""}
+
+    def abort(self):
+        self.aborted = True
+        self.released.set()
+
+
+class DraftTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(LF, "program", fake_program)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.root = BASE / uuid.uuid4().hex
+        self.folder, self.workspace = fake_workspace(self.root)
+        self.lf = LF.LocForge(self.folder, self.workspace, "human:tester")
+        source = self.root / "long.txt"
+        source.write_text("".join("行%d\n" % i for i in range(20)), encoding="utf-8")
+        sent = LF.send_document(self.lf, source, "Acme", "ja>en", "game", "")
+        self.project, self.document = sent["project"]["id"], sent["document"]
+        self.first = self.document * 1000 + 10  # Translate filled lines 0–9
+
+    def test_replies_are_cleaned_for_locforge(self):
+        from dayframe.integrations import drafts as DR
+
+        reply = 'Here it is:\n```json\n{"packet_id": "x", "results": [{"segment_id": 3, "target": "Hi"}, {"segment_id": 4, "target": " "}]}\n```'
+        cleaned = json.loads(DR.reply_json(reply, "P7"))
+        self.assertEqual(cleaned, {"packet_id": "P7", "results": [{"segment_id": 3, "target": "Hi"}]})
+        for unusable in (
+            "",
+            "no json here",
+            '{"results": "none"}',
+            '{"results": [{"target": "no id"}]}',
+            "{broken",
+        ):
+            self.assertIsNone(DR.reply_json(unusable, "P7"))
+        self.assertIn("video games", DR.system_message("ja>en", "game"))
+        self.assertIn("English into Japanese", DR.system_message("en>ja", "business"))
+
+    def test_drafting_skips_waiting_lines_and_retries_an_unusable_answer(self):
+        from dayframe.integrations import drafts as DR
+
+        change_fake(self.workspace, lambda s: s.update(proposals=[self.first, self.first + 1]))
+        model = StubModel("Sorry, I cannot.", "translate")
+        seen = []
+        result = DR.draft(
+            self.lf, model, self.project, self.document, "ja>en", "game", progress=lambda *a: seen.append(a)
+        )
+        self.assertEqual(result["waiting"], 2)
+        self.assertEqual((result["lines"], result["accepted"], result["unusable"]), (8, 8, 0))
+        self.assertEqual(seen, [(8, 8)])
+        self.assertEqual(len(model.requests), 2)
+        self.assertEqual(model.requests[1][-1]["content"], DR.RETRY)
+        self.assertIn("video games", model.requests[0][0]["content"])
+        imported = json.loads(fake_state(self.workspace)["calls"][-1]["stdin"])
+        self.assertEqual(imported["packet_id"], "P1")
+        self.assertEqual(
+            [r["segment_id"] for r in imported["results"]], list(range(self.first + 2, self.first + 10))
+        )
+        self.assertIn("8 lines", DR.summary(result))
+        # Everything left has a proposal waiting now.
+        again = DR.draft(self.lf, StubModel(), self.project, self.document, "ja>en", "game")
+        self.assertEqual((again["lines"], again["waiting"]), (0, 10))
+        self.assertEqual(DR.summary(again), "Every line left already has a proposal waiting in LocForge.")
+
+    def test_stopping_and_model_errors(self):
+        from dayframe.integrations import drafts as DR
+        from dayframe.integrations import llm
+
+        change_fake(self.workspace, lambda s: s["documents"][0].update(segments=40))
+        unusable = DR.draft(
+            self.lf,
+            StubModel("no", "still no", "translate", "translate"),
+            self.project,
+            self.document,
+            "ja>en",
+            "game",
+            limit=16,
+        )
+        self.assertEqual((unusable["unusable"], unusable["accepted"]), (8, 8))
+        model = StubModel()
+        stopped = DR.draft(
+            self.lf,
+            model,
+            self.project,
+            self.document,
+            "ja>en",
+            "game",
+            cancelled=lambda: len(model.requests) >= 1,
+        )
+        self.assertTrue(stopped["stopped"])
+        self.assertEqual(stopped["accepted"], 0)
+        self.assertTrue(DR.summary(stopped).startswith("Stopped."))
+        with self.assertRaisesRegex(llm.LocalModelError, "not running"):
+            DR.draft(
+                self.lf,
+                StubModel(llm.LocalModelError("The local model is not running.")),
+                self.project,
+                self.document,
+                "ja>en",
+                "game",
+            )
+        late = DR.draft(
+            self.lf,
+            StubModel("translate", llm.LocalModelError("The local model is not running.")),
+            self.project,
+            self.document,
+            "ja>en",
+            "game",
+        )
+        self.assertEqual(late["accepted"], 8)
+        self.assertIn("not running", late["error"])
+        aborted = StubModel()
+        aborted.abort()
+        self.assertTrue(DR.draft(self.lf, aborted, self.project, self.document, "ja>en", "game")["stopped"])
 
 
 class WindowTests(unittest.TestCase):
@@ -506,6 +671,39 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: not self.w.translate_running)
         self.assertEqual(len(fake_state(self.workspace)["documents"]), 1)
         self.assertTrue(self.w.find_ticket(job["id"])["details"]["locforge_document"])
+
+    def test_drafting_with_the_local_ai_and_stopping(self):
+        from PySide6.QtWidgets import QPushButton
+
+        job, _, _ = self.intake()
+        model = StubModel()
+        self.w.ai_client = lambda: model
+        self.w.translate_job = job["id"]
+        self.w.draft_job(job["id"])
+        self.assertEqual(self.w.draft_run["job_id"], job["id"])
+        self.wait(lambda: not self.w.translate_running)
+        self.assertIsNone(self.w.draft_run)
+        self.assertEqual(
+            self.w.toast.text(), "Local AI drafted 2 lines. Review them in LocForge's proposals inbox."
+        )
+        document = job["details"]["locforge_document"]
+        self.assertEqual(fake_state(self.workspace)["proposals"], [document * 1000 + 1, document * 1000 + 2])
+        # Drafts are proposals: the job's progress is unchanged until they are accepted in LocForge.
+        self.assertEqual(self.w.find_ticket(job["id"])["details"]["translated"], 1)
+        # A slow answer is stopped from the page.
+        change_fake(self.workspace, lambda s: s["documents"][0].update(segments=6))
+        slow = StubModel("wait")
+        self.w.ai_client = lambda: slow
+        self.w.draft_job(job["id"])
+        self.wait(lambda: slow.requests)
+        self.w.refresh_page()
+        stop = next(b for b in self.w.findChildren(QPushButton) if b.text() == "Stop drafting")
+        self.assertTrue(stop.isEnabled())
+        stop.click()
+        self.wait(lambda: not self.w.translate_running)
+        self.assertTrue(self.w.toast.text().startswith("Stopped."))
+        self.assertIsNone(self.w.draft_run)
+        self.assertEqual(self.errors, [])
 
     def test_saving_the_form_keeps_progress_read_meanwhile(self):
         job, _, _ = self.intake()

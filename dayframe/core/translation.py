@@ -276,6 +276,21 @@ def progress(details):
     return round(100 * min(total, (details or {}).get("approved", 0)) / total)
 
 
+def state(job):
+    """A short word for where a job stands."""
+    details = job.get("details") or {}
+    if job["status"] == "done":
+        return "Delivered"
+    if not details.get("locforge_document"):
+        return "Not in LocForge"
+    total = details.get("segments") or 0
+    if total and details.get("approved", 0) >= total:
+        return "Ready to export"
+    if total and details.get("translated", 0) >= total:
+        return "Reviewing"
+    return "Translating"
+
+
 def describe(record, today):
     details = record.get("details") or {}
     parts = [DIRECTION_SHORT.get(details.get("direction"), "")]

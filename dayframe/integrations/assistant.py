@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from ..core import domain as D
 from ..core import planning, weekly
+from ..core import translation as TR
 from ..core import workhours as WH
 
 MAX_ROUNDS = 8
@@ -101,7 +102,7 @@ def preview(text, limit=PREVIEW):
 class Context:
     """What one answer reads, and the proposals it has made so far."""
 
-    def __init__(self, snapshot, now_ms=None, extra=None):
+    def __init__(self, snapshot, now_ms=None):
         self.data = snapshot
         self.zone_name = snapshot["settings"]["timezone"]
         self.zone = ZoneInfo(self.zone_name)
@@ -110,8 +111,6 @@ class Context:
         self.today = self.now.date()
         self.proposals = []
         self.created = {}
-        # Other integrations (LocForge) put their own state here for their tools.
-        self.extra = extra or {}
 
     # Lookups ------------------------------------------------------------------------------
 
@@ -513,6 +512,46 @@ def time_report(ctx, args):
     lang = args.get("language") if args.get("language") in ("en", "ja") else "en"
     sheet = weekly.build(ctx.data, weekly.week_start(day), ctx.now_ms, lang)
     return {"week_start": sheet["week_start"], "sheet": weekly.plain_text(sheet)}
+
+
+@tool(
+    "translation_jobs",
+    "Translation jobs: client, direction, deadline, estimate and how far along they are in LocForge. "
+    "Delivered jobs are left out unless include_delivered is true.",
+    {
+        "client": {"type": "string", "description": "Part of the client's name"},
+        "include_delivered": {"type": "boolean"},
+        "limit": {"type": "integer"},
+    },
+)
+def translation_jobs(ctx, args):
+    jobs = TR.visible(ctx.records("ticket"), "all" if args.get("include_delivered") else "open")
+    if args.get("client"):
+        client = str(args["client"]).strip().casefold()
+        jobs = [j for j in jobs if client in (j.get("details") or {}).get("client", "").casefold()]
+    limit = max(1, min(MAX_LIST, int(args.get("limit") or DEFAULT_LIST)))
+    found = []
+    for job in jobs[:limit]:
+        details = job.get("details") or {}
+        brief = {"key": ctx.key(job), "title": job["title"], "state": TR.state(job)}
+        for field, value in (
+            ("client", details.get("client")),
+            ("direction", TR.DIRECTION_SHORT.get(details.get("direction"))),
+            ("document_type", TR.TYPE_NAMES.get(details.get("document_type"))),
+            ("characters", details.get("characters")),
+            ("due", job.get("due_date")),
+            ("estimate", TR.duration(job["estimate_min"]) if job.get("estimate_min") else ""),
+            ("locforge_project", details.get("locforge_project")),
+        ):
+            if value:
+                brief[field] = value
+        if TR.progress(details) is not None:
+            brief["lines"] = {k: details.get(k, 0) for k in ("segments", "translated", "approved")}
+            brief["approved_percent"] = TR.progress(details)
+            if details.get("qa_issues"):
+                brief["qa_issues"] = details["qa_issues"]
+        found.append(brief)
+    return {"count": len(jobs), "jobs": found}
 
 
 # Write tools: proposals ---------------------------------------------------------------------
@@ -1000,6 +1039,8 @@ def activity_line(name, arguments, output):
         return "Read the weekly sheet for the week of " + output.get("week_start", "")
     if name == "overview":
         return "Read today's overview"
+    if name == "translation_jobs":
+        return "Looked up translation jobs (%d found)" % output.get("count", 0)
     return "Used " + name
 
 
@@ -1051,13 +1092,13 @@ def fit_history(history, budget=HISTORY_CHARS):
     return [shortened[i] for i in kept]
 
 
-def answer(client, history, snapshot, now_ms=None, cancelled=lambda: False, extra=None, tools=None, notes=""):
+def answer(client, history, snapshot, now_ms=None, cancelled=lambda: False, tools=None, notes=""):
     """Run the model until it answers the latest owner message.
 
     history ends with that message. Returns {"messages": the new assistant and tool messages,
     "proposals", "activity", "reply"}. Nothing is written.
     """
-    ctx = Context(snapshot, now_ms, extra)
+    ctx = Context(snapshot, now_ms)
     names = tools or list(TOOLS)
     messages = [system_message(ctx, notes)] + fit_history(history)
     added, activity = [], []

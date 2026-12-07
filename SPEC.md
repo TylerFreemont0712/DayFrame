@@ -332,7 +332,7 @@ The Assistant page (rail entry below Time) talks to the model that LLMLauncher's
 
 ### AI-02: what the assistant can do
 
-The model reads DayFrame through tools: today's overview (projects, timer, work hours, today's plan, overdue and due tickets), ticket search, a ticket's full details with comments, links and time, the calendar for up to two months, and the weekly What I did sheet. It can propose new projects and tickets, ticket changes, comments, events, work blocks, finished work sessions (General work included), starting or stopping the timer, archiving tickets, events and projects, the week's summary, and any other allowed DayFrame command. Account, settings, imports and Clear workspace are never available to it.
+The model reads DayFrame through tools: today's overview (projects, timer, work hours, today's plan, overdue and due tickets), ticket search, a ticket's full details with comments, links and time, the calendar for up to two months, the weekly What I did sheet, and translation jobs with their client, deadline, estimate and LocForge progress. It can propose new projects and tickets, ticket changes, comments, events, work blocks, finished work sessions (General work included), starting or stopping the timer, archiving tickets, events and projects, the week's summary, and any other allowed DayFrame command. Account, settings, imports and Clear workspace are never available to it.
 
 ### AI-03: proposals, Apply and Undo
 
@@ -363,6 +363,10 @@ The page reads the progress of open jobs from LocForge at most once a minute, on
 ### TRN-05: settings
 
 Settings > Integrations > Translation holds the LocForge folder and workspace (empty uses the default installation and its workspace folder) and the owner's LocForge name, with Check LocForge, which reports the version, workspace and projects. These are device settings, never synced; a job keeps using the workspace it was sent to.
+
+### TRN-06: drafts from the local AI
+
+Draft with local AI sends the lines of a job's LocForge document that still need translating, and have no proposal waiting, to the local model (AI-01): LocForge work packets of eight lines, at most 200 lines a run. A packet carries LocForge's own rules, glossary hits, neighbouring lines and reply schema; DayFrame asks once more after an unusable reply and otherwise skips those lines. Replies go back to LocForge as `claude:dayframe-local` (D-097), so every draft passes LocForge's checks and waits in its proposals inbox for the owner; DayFrame approves nothing. The job shows how many lines are done, and other LocForge commands wait until the run ends. Stop drafting ends it at once, and closing DayFrame or logging out stops it too; drafts already sent stay in the inbox. The report gives the lines drafted, rejected by LocForge's checks, left without a usable answer and with questions.
 
 ## 15. Data reliability, accessibility, and quality
 

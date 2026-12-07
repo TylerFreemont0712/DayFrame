@@ -234,6 +234,44 @@ class ToolTests(unittest.TestCase):
         self.assertIn("error", A.run_tool(ctx, "get_ticket", {"ticket": "WRK-000000"}))
         self.assertIn("error", A.run_tool(ctx, "no_such_tool", {}))
 
+    def test_translation_jobs_show_where_each_job_stands(self):
+        for title, client, status, details in (
+            ("Manual", "Acme", "ready", {"segments": 40, "translated": 40, "approved": 10, "qa_issues": 2}),
+            ("Menu", "Kaiju Games", "ready", {}),
+            ("Letter", "Acme", "done", {"segments": 5, "translated": 5, "approved": 5}),
+        ):
+            if details:
+                details["locforge_document"] = "7"
+            self.s.command(
+                "ticket.save",
+                {
+                    "project_id": self.project["id"],
+                    "title": title,
+                    "status": status,
+                    "due_date": "2026-12-10" if title == "Manual" else "",
+                    "estimate_min": 90,
+                    "ticket_type": "translation",
+                    "details": {"client": client, "direction": "ja>en", **details},
+                },
+            )
+        ctx = self.context()
+        jobs = A.run_tool(ctx, "translation_jobs", {})
+        self.assertEqual([j["title"] for j in jobs["jobs"]], ["Manual", "Menu"])
+        manual, menu = jobs["jobs"]
+        self.assertEqual(manual["state"], "Reviewing")
+        self.assertEqual(manual["approved_percent"], 25)
+        self.assertEqual(manual["qa_issues"], 2)
+        self.assertEqual(
+            (manual["due"], manual["direction"], manual["estimate"]), ("2026-12-10", "JA→EN", "1h 30m")
+        )
+        self.assertEqual(menu["state"], "Not in LocForge")
+        self.assertNotIn("lines", menu)
+        acme = A.run_tool(ctx, "translation_jobs", {"client": "acme", "include_delivered": True})
+        self.assertEqual(sorted(j["state"] for j in acme["jobs"]), ["Delivered", "Reviewing"])
+        self.assertEqual(
+            A.activity_line("translation_jobs", {}, acme), "Looked up translation jobs (2 found)"
+        )
+
     def test_write_tools_only_propose_and_later_proposals_see_new_records(self):
         ctx = self.context()
         created = A.run_tool(

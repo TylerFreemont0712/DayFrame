@@ -17,7 +17,7 @@ The package is split by layer. Lower layers never import higher ones: `core` has
 | sync/client.py | Authenticated push/pull, certificate pinning, OS keyring, conflict reconciliation |
 | sync/hub.py | Optional private HTTP/TLS service with SQLite change feed and device registry |
 | integrations/llm.py, integrations/assistant.py | Loopback-only client for the local model (LLMLauncher's llama-server); the assistant's read tools, proposals, undo plans and conversation loop |
-| integrations/locforge.py | LocForge's JSON command line run as a subprocess (never its database); core/translation.py holds the job rules |
+| integrations/locforge.py, integrations/drafts.py | LocForge's JSON command line run as a subprocess (never its database), and the local model's drafts sent to LocForge's proposals inbox; core/translation.py holds the job rules |
 | code/git.py, code/github.py | Git subprocess runner for local checkouts (never prompts, never force-pushes, fast-forward pulls only); GitHub REST client and keyring token storage |
 | ui/window/ | Main window: `main.py` owns state, async jobs and refresh; one mixin module per page or concern |
 | ui/views/ | Painted view widgets: Kanban lanes, project Map, Calendar, Today agenda, Settings panel |

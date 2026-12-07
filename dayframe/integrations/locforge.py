@@ -243,22 +243,46 @@ class LocForge:
 
     # Drafts from the local model (D-097) ------------------------------------------------------------
 
-    def packet(self, project, document, limit=20):
-        """A work packet of lines that still need translating: {"id", "markdown", "segments"}."""
-        packet = self.run(
-            "packet",
-            "export",
+    def queue(self, project, document, flag="needs_translation", limit=500):
+        """The document's lines with a flag, in document order: [{"id", "source"}]."""
+        rows = self.run(
+            "queue",
             "--project",
             str(project),
             "--document",
             int(document),
             "--flag",
-            "needs_translation",
+            flag,
+            "--order",
+            "document",
             "--limit",
             int(limit),
             timeout=LONG,
-            actor=True,
-        )["packet"]
+        ).get("rows", [])
+        return [{"id": r["id"], "source": r.get("source") or ""} for r in rows if isinstance(r, dict)]
+
+    def pending_segments(self, project, limit=10_000):
+        """Ids of the lines that already have a proposal waiting in LocForge's inbox."""
+        proposals = self.run(
+            "proposals", "list", "--project", str(project), "--status", "pending", "--limit", int(limit)
+        ).get("proposals", [])
+        return {
+            p["entity_id"]
+            for p in proposals
+            if isinstance(p, dict) and p.get("entity") == "segment" and p.get("entity_id") is not None
+        }
+
+    def packet(self, project, document, limit=20, segments=()):
+        """A work packet: {"id", "markdown", "segments"}. With segments, exactly those lines;
+        otherwise up to limit lines that still need translating. A line with a proposal
+        waiting stays flagged, so drafting passes explicit lines (see integrations/drafts.py)."""
+        args = ["packet", "export", "--project", str(project), "--document", int(document)]
+        for segment in segments:
+            args += ["--segment", int(segment)]
+        if not segments:
+            args += ["--flag", "needs_translation"]
+        args += ["--limit", int(len(segments) or limit)]
+        packet = self.run(*args, timeout=LONG, actor=True)["packet"]
         return {
             "id": packet["id"],
             "markdown": packet.get("markdown", ""),

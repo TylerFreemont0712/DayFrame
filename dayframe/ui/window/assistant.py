@@ -382,13 +382,12 @@ class AssistantPage:
         history = list(chat["messages"])
         snapshot = self.data
         notes = A.proposal_notes(chat["proposals"])
-        extra, tools = self.assistant_extensions()
 
         def work():
             try:
                 if not client.model:
                     client.model = client.status()["model"]
-                return A.answer(client, history, snapshot, notes=notes, extra=extra, tools=tools)
+                return A.answer(client, history, snapshot, notes=notes)
             except llm.Aborted:
                 return {"cancelled": True}
             except A.Cancelled:
@@ -398,10 +397,6 @@ class AssistantPage:
 
         self.run_async(work, lambda result: self.assistant_answered(job, result), guard=False)
         self.refresh_page()
-
-    def assistant_extensions(self):
-        """Extra context and the tool list for this answer; LocForge adds its own when set up."""
-        return None, None
 
     def stop_assistant(self):
         self.abort_assistant()

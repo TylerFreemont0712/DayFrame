@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import shutil
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
+    QLabel,
     QDialog,
     QFileDialog,
     QLineEdit,
@@ -30,6 +32,7 @@ from PySide6.QtWidgets import (
 from ...core import domain as D
 from ...core import kinds as K
 from ...core import translation as TR
+from ...integrations import drafts as DR
 from ...integrations import locforge as LF
 from ..code_dialogs import confirm
 from ..details_form import DetailsForm
@@ -99,6 +102,7 @@ class TranslatePage:
     translate_progress_at = 0.0
     translate_progress_busy = False
     locforge_busy = False
+    draft_run = None
 
     @property
     def translate_running(self):
@@ -116,6 +120,7 @@ class TranslatePage:
         self.translate_progress_at = 0.0
         self.translate_running.clear()
         self.__dict__.setdefault("_locforge_queue", []).clear()
+        self.stop_draft(quiet=True)
 
     def same_account(self, account):
         return bool(self.data) and self.store.account is not None and self.data["account"]["id"] == account
@@ -220,6 +225,8 @@ class TranslatePage:
         def finished(outcome):
             self.locforge_busy = False
             self.translate_running.pop(job_id, None)
+            if (self.draft_run or {}).get("job_id") == job_id:
+                self.draft_run = None
             if self.same_account(account):
                 if outcome["ok"]:
                     done(outcome["result"])
@@ -356,6 +363,7 @@ class TranslatePage:
         bl.addWidget(self.job_actions(job))
         if running:
             busy = label(running + " DayFrame waits for LocForge before closing.", "muted")
+            busy.setObjectName("translateBusy")
             busy.setWordWrap(True)
             bl.addWidget(busy)
         bl.addWidget(label("Details", "section"))
@@ -414,11 +422,18 @@ class TranslatePage:
         resend = button("", lambda: self.send_job(job["id"]), "file-import")
         resend.setToolTip("Send the job's newest source file again; LocForge keeps the work done")
         resend.setAccessibleName("Send the source again")
-        items = [open_lf, again, check, export]
-        items += self.draft_buttons(job) if hasattr(self, "draft_buttons") else []
-        for widget in items[1:] + [resend]:
-            widget.setEnabled(ready)
-        return row(*items, resend, None)
+        drafting = (self.draft_run or {}).get("job_id") == job["id"]
+        if drafting:
+            draft = button("Stop drafting", self.stop_draft, "stop")
+        else:
+            draft = button("Draft with local AI", lambda: self.draft_job(job["id"]), "robot")
+            draft.setToolTip(
+                "The local model drafts the lines that still need translating, a few at a time, into "
+                "LocForge's proposals inbox. Nothing is approved until you accept it in LocForge."
+            )
+        for widget in (again, check, export, draft, resend):
+            widget.setEnabled(ready or widget is draft and drafting)
+        return row(open_lf, again, check, export, draft, resend, None)
 
     def job_actions(self, job):
         timer = button(
@@ -901,6 +916,68 @@ class TranslatePage:
             self.toast.setText(message + ". Drag it out or use Save a copy.")
 
         return work, done
+
+    # Drafts from the local model (D-097) ---------------------------------------------------------
+
+    def draft_job(self, job_id):
+        if self.draft_run:
+            self.toast.setText("The local AI is already drafting a job.")
+            return
+        if self.job_target(self.find_ticket(job_id)):
+            self.locforge_task(job_id, "Drafting with local AI…", lambda: self.prepare_draft(job_id))
+
+    def prepare_draft(self, job_id):
+        job = self.find_ticket(job_id)
+        target = self.job_target(job)
+        if not target:
+            return None
+        details = job.get("details") or {}
+        lf = self.locforge(job)
+        client = self.ai_client()
+        stop = threading.Event()
+        run = {"job_id": job_id, "client": client, "stop": stop, "done": 0, "total": 0}
+        direction, kit = details.get("direction", ""), TR.kit(details.get("document_type"))
+
+        def progress(done, total):
+            run["done"], run["total"] = done, total
+
+        def work():
+            return DR.draft(lf, client, *target, direction, kit, stop.is_set, progress)
+
+        def done(result):
+            self.toast.setText(DR.summary(result))
+
+        self.draft_run = run
+        timer = self.__dict__.get("_draft_timer")
+        if timer is None:
+            timer = self.__dict__["_draft_timer"] = QTimer(self)
+            timer.timeout.connect(self.draft_tick)
+        timer.start(1000)
+        return work, done
+
+    def draft_tick(self):
+        run = self.draft_run
+        if not run:
+            self.__dict__["_draft_timer"].stop()
+            return
+        if not run["total"] or run["stop"].is_set():
+            return
+        text = "Drafting with local AI: %d of %d lines…" % (run["done"], run["total"])
+        if self.translate_running.get(run["job_id"]) != text:
+            self.translate_running[run["job_id"]] = text
+            busy = self.findChild(QLabel, "translateBusy")
+            if busy is not None and self.translate_job == run["job_id"]:
+                busy.setText(text + " DayFrame waits for LocForge before closing.")
+
+    def stop_draft(self, quiet=False):
+        """Stop drafting after the lines in progress; closing and logging out stop it too."""
+        run = self.draft_run
+        if not run:
+            return
+        run["stop"].set()
+        run["client"].abort()
+        if not quiet:
+            self.toast.setText("Stopping the local AI…")
 
     def open_job_in_locforge(self, job_id):
         job = self.find_ticket(job_id) if job_id else None

@@ -230,6 +230,7 @@ class DayFrame(
     def closeEvent(self, event):
         # A local AI answer can take minutes and never touches the database: stop it.
         self.abort_assistant()
+        self.stop_draft(quiet=True)
         if self.jobs:
             self.toast.setText(
                 "Finishing a database, sync or LocForge operation. Close again once it completes."

@@ -161,34 +161,61 @@ def main():
         save()
         skipped = [1] * (d["segments"] - d["approved"]) if "--approved-only" in args else []
         reply({"ok": True, "written": [str(target)], "skipped": skipped})
+    if command == "queue":
+        # Line ids are document id * 1000 + line number; the untranslated ones are flagged.
+        d = document(option(args, "--document"))
+        limit = int(option(args, "--limit", "50"))
+        rows = [
+            {"id": d["id"] * 1000 + i, "source": "行%d" % i, "flags": ["needs_translation"]}
+            for i in range(d["translated"], d["segments"])
+        ]
+        save()
+        reply({"ok": True, "rows": rows[:limit]})
+    if command == "proposals" and args[1] == "list":
+        save()
+        proposals = [
+            {"entity": "segment", "entity_id": i, "status": "pending"} for i in state.get("proposals", [])
+        ]
+        reply({"ok": True, "proposals": proposals})
     if command == "packet" and args[1] == "export":
         d = document(option(args, "--document"))
         limit = int(option(args, "--limit", "20"))
-        waiting = min(limit, d["segments"] - d["translated"])
+        explicit = [int(args[i + 1]) for i, a in enumerate(args) if a == "--segment"]
+        ids = explicit or [d["id"] * 1000 + i for i in range(d["translated"], d["segments"])][:limit]
         state.setdefault("packets", 0)
         state["packets"] += 1
-        markdown = "# Packet P%d\n" % state["packets"] + "".join(
-            "\n## seg %d\nsource: 行%d\n" % (i, i) for i in range(waiting)
+        packet_id = "P%d" % state["packets"]
+        items = [{"segment_id": i, "source_hash": "h%d" % i, "source": "行%d" % (i % 1000)} for i in ids]
+        markdown = (
+            "# LocForge work packet "
+            + packet_id
+            + "\n\nRules…\n\nItems:\n\n```json\n"
+            + json.dumps({"packet_id": packet_id, "items": items}, ensure_ascii=False)
+            + "\n```\n"
         )
         save()
-        reply(
-            {
-                "ok": True,
-                "packet": {"id": "P%d" % state["packets"], "markdown": markdown, "segments": waiting},
-            }
-        )
+        reply({"ok": True, "packet": {"id": packet_id, "markdown": markdown, "segments": len(ids)}})
     if command == "packet" and args[1] == "import":
         text = sys.stdin.read()
         state["calls"][-1]["stdin"] = text
-        accepted = text.count("target:")
+        body = text.strip().strip("`").removeprefix("json").strip()
+        try:
+            results = json.loads(body)["results"]
+        except (ValueError, KeyError, TypeError):
+            fail("the reply is not a packet reply")
+        accepted = [r for r in results if r.get("target") and "REJECT" not in r["target"]]
+        rejected = [r for r in results if r not in accepted]
+        state.setdefault("proposals", []).extend(r["segment_id"] for r in accepted)
         save()
         reply(
             {
                 "ok": True,
                 "import": {
-                    "accepted": [{"segment": i} for i in range(accepted)],
-                    "rejected": [{"reason": "missing target"}] if "REJECT" in text else [],
-                    "queries": [],
+                    "accepted": [{"segment_id": r["segment_id"]} for r in accepted],
+                    "rejected": [
+                        {"segment_id": r["segment_id"], "reason": "QA: placeholders"} for r in rejected
+                    ],
+                    "queries": [{"segment_id": r["segment_id"]} for r in results if r.get("queries")],
                 },
             }
         )

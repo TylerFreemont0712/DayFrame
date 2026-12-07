@@ -421,7 +421,7 @@ Owner decision D-095.
 - Assistant page: connection status, Start LLMLauncher, chat, proposal cards (Apply, Skip, Apply all), a log of applied changes with Undo. Settings > Integrations > Local AI holds the address, model and LLMLauncher folder.
 - Weekly sheet: Draft summary. LocForge: read the queue and submit draft translations as proposals (D-097).
 
-Progress: the client, tools, proposals with Undo, the Assistant page, the Local AI settings and Draft with local AI are built and tested against a fake server (schema 11 stores conversations on the device). Not yet tried with the real model. LocForge drafts come with the Translate page.
+Progress: the client, tools, proposals with Undo, the Assistant page, the Local AI settings and Draft with local AI are built and tested against a fake server (schema 11 stores conversations on the device). Not yet tried with the real model. LocForge drafts are Draft with local AI on the Translate page (TRN-06), tested against stand-ins and run once against LocForge's real command line on a scratch workspace with a stub model; the Assistant reads translation jobs too.
 
 ## Phase 3 and 4 updates (2026-12-07)
 

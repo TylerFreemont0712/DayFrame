@@ -17,20 +17,9 @@ COLUMNS = ("Job", "Client", "Direction", "Due", "Approved", "State")
 
 
 def job_state(job, running=""):
-    """A short word for where a job stands, for the list and the panel."""
-    if running:
-        return running
-    details = job.get("details") or {}
-    if job["status"] == "done":
-        return "Delivered"
-    if not details.get("locforge_document"):
-        return "Not in LocForge"
-    total = details.get("segments") or 0
-    if total and details.get("approved", 0) >= total:
-        return "Ready to export"
-    if total and details.get("translated", 0) >= total:
-        return "Reviewing"
-    return "Translating"
+    """A short word for where a job stands, for the list and the panel; running is a LocForge
+    command in progress for it."""
+    return running or TR.state(job)
 
 
 class JobList(QTreeWidget):
