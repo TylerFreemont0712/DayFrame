@@ -353,6 +353,76 @@ class ToolTests(unittest.TestCase):
             A.activity_line("translation_jobs", {}, acme), "Looked up translation jobs (2 found)"
         )
 
+    def test_sessions_and_work_blocks_can_be_found_changed_and_removed(self):
+        def ms(day, clock):
+            return int(datetime.fromisoformat(day + "T" + clock).replace(tzinfo=TOKYO).timestamp() * 1000)
+
+        runaway = self.s.command(
+            "time.add",
+            {
+                "ticket_id": self.report["id"],
+                "start_at": ms("2026-12-01", "15:32"),
+                "end_at": ms("2026-12-06", "09:31"),
+            },
+        )
+        real = self.s.command(
+            "time.add",
+            {
+                "ticket_id": self.report["id"],
+                "start_at": ms("2026-12-01", "14:03"),
+                "end_at": ms("2026-12-01", "15:31"),
+            },
+        )
+        block = self.s.command(
+            "block.save",
+            {
+                "ticket_id": self.report["id"],
+                "date": "2026-12-08",
+                "start_time": "10:00",
+                "end_time": "11:00",
+            },
+        )
+        ctx = self.context()
+        self.assertEqual(A.run_tool(ctx, "overview", {})["sessions_to_review"], 1)
+        found = A.run_tool(ctx, "find_sessions", {"needs_review": True})
+        self.assertEqual([s["id"] for s in found["sessions"]], [runaway["id"]])
+        self.assertEqual(found["sessions"][0]["minutes"], 6839)  # Tue 15:32 to Sun 09:31
+        self.assertEqual(
+            A.run_tool(ctx, "find_sessions", {"start": "2026-12-01", "end": "2026-12-01"})["count"], 2
+        )
+        self.assertEqual(A.run_tool(ctx, "find_sessions", {"general": True})["count"], 0)
+        moved = A.run_tool(ctx, "update_session", {"session": runaway["id"][:8], "end": "2026-12-01 18:00"})
+        self.assertIn("2026-12-01 15:32–18:00", moved["proposed"])
+        self.assertIn(
+            "error", A.run_tool(ctx, "update_session", {"session": real["id"], "end": "2026-12-01 13:00"})
+        )
+        removed = A.run_tool(ctx, "remove_sessions", {"sessions": [runaway["id"], real["id"]]})
+        self.assertEqual(removed["proposed"].count("Remove session"), 2)
+        week = A.run_tool(ctx, "calendar", {"start": "2026-12-06", "end": "2026-12-12"})
+        work = next(i for i in week["items"] if i["kind"] == "block")
+        self.assertEqual(work["id"], block["id"])
+        A.run_tool(
+            ctx,
+            "schedule_work_block",
+            {"block": block["id"], "date": "2026-12-09", "start_time": "13:00", "end_time": "14:00"},
+        )
+        A.run_tool(ctx, "remove_work_block", {"block": block["id"]})
+        self.assertEqual(
+            [p["method"] for p in ctx.proposals],
+            ["time.add", "time.remove", "time.remove", "block.save", "block.save"],
+        )
+        self.assertEqual(self.s.read("entry", runaway["id"])["end_at"], runaway["end_at"])
+        # Applying a removal, then undoing it, brings the session back.
+        p = ctx.proposals[1]
+        before = self.s.read("entry", runaway["id"])
+        self.s.command(p["method"], p["payload"])
+        after = self.s.read("entry", runaway["id"])
+        self.assertNotIn(runaway["id"], [e["id"] for e in self.s.snapshot()["entry"]])
+        plan = A.undo_plan(p, before, after)
+        self.assertEqual(A.undo_blocker(plan, after), "")
+        self.s.command(plan["method"], plan["payload"])
+        self.assertIn(runaway["id"], [e["id"] for e in self.s.snapshot()["entry"]])
+
     def test_write_tools_only_propose_and_later_proposals_see_new_records(self):
         ctx = self.context()
         created = A.run_tool(
@@ -424,7 +494,8 @@ class ToolTests(unittest.TestCase):
             self.s.command(p["method"], p["payload"])
             plans.append(A.undo_plan(p, before, self.s.read(p["kind"], p["record_id"])))
         undo_update, undo_event, undo_summary, undo_entry = plans
-        self.assertIsNone(undo_entry, "time entries cannot be removed")
+        self.assertEqual(undo_entry["method"], "time.add")
+        self.assertEqual(undo_entry["payload"], {"id": entry["record_id"], "archived": 1})
         self.assertEqual(undo_event["payload"], {"id": event["record_id"], "archived": 1})
         for plan in (undo_update, undo_event, undo_summary):
             current = self.s.read(plan["kind"], plan["id"])
@@ -598,7 +669,7 @@ class ChatStoreTests(unittest.TestCase):
         self.s.close()
         with closing(sqlite3.connect(self.root / "timemanager.db")) as db:
             db.execute("DROP TABLE assistant_chats")
-            db.execute("DELETE FROM schema_migrations WHERE version=11")
+            db.execute("DELETE FROM schema_migrations WHERE version>10")
             db.commit()
         self.s = Store(self.root)
         self.assertEqual(

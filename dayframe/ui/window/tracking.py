@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from PySide6.QtCore import QDateTime, Qt, QTimer
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHeaderView,
     QLineEdit,
+    QMenu,
     QPlainTextEdit,
     QSpinBox,
     QTabBar,
@@ -36,6 +38,7 @@ from ...core import planning
 from ...core import weekly as W
 from ...core import workhours as WH
 from ...core import xlsx
+from ..theme import CURRENT, icon
 from ..views.charts import stat_tile
 from ..widgets import FormDialog, button, column, combo, error, label, panel, row, scroll
 
@@ -547,16 +550,14 @@ class TimePage:
     # Sessions ----------------------------------------------------------------------------------
 
     def time_sessions_view(self):
-        self.work_layout.addWidget(label("Recorded sessions · click one to edit or split it", "muted"))
-        entries = sorted(self.data["entry"], key=lambda e: e["start_at"], reverse=True)
+        all_entries = sorted(self.data["entry"], key=lambda e: e["start_at"], reverse=True)
+        notes = W.review_notes(all_entries)
+        flagged = getattr(self, "time_review_only", False) and bool(notes)
+        entries = [e for e in all_entries if e["id"] in notes] if flagged else all_entries
         zone = D.ZoneInfo(self.data["settings"]["timezone"])
         values = []
         for e in entries:
             ticket = self.find_ticket(e["ticket_id"])
-            overlap = any(
-                x["id"] != e["id"] and x["start_at"] < e["end_at"] and x["end_at"] > e["start_at"]
-                for x in entries
-            )
             values.append(
                 [
                     ticket["title"] if ticket else "General work",
@@ -564,15 +565,85 @@ class TimePage:
                     datetime.fromtimestamp(e["end_at"] / 1000, zone).strftime("%Y-%m-%d %H:%M"),
                     D.short_time(e["end_at"] - e["start_at"]),
                     e.get("note", ""),
-                    "Overlaps another session" if overlap else "",
+                    notes.get(e["id"], ""),
                 ]
             )
         table = read_only_table(["Ticket / activity", "Start", "End", "Duration", "Note", "Review"], values)
         table.setObjectName("sessions")
+        table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
-        table.cellClicked.connect(lambda r, c: self.manual_time(entries[r]))
+        for r, e in enumerate(entries):
+            if e["id"] in notes:
+                table.item(r, 5).setForeground(QColor(CURRENT["warning"]))
+        table.cellDoubleClicked.connect(lambda r, c: self.manual_time(entries[r]))
+
+        def selected():
+            return [entries[r] for r in sorted({i.row() for i in table.selectedIndexes()})]
+
+        def one(action):
+            chosen = selected()
+            if len(chosen) != 1:
+                self.toast.setText("Choose one session.")
+                return
+            action(chosen[0])
+
+        QShortcut(QKeySequence.Delete, table, lambda: self.remove_time(selected()), context=Qt.WidgetShortcut)
+        table.setContextMenuPolicy(Qt.CustomContextMenu)
+
+        def menu(point):
+            if table.itemAt(point) is None:
+                return
+            chosen = selected()
+            actions = QMenu(table)
+            if len(chosen) == 1:
+                actions.addAction(icon("pen"), "Edit…", lambda: self.manual_time(chosen[0]))
+                actions.addAction(icon("cut"), "Split…", lambda: self.split_time(chosen[0]))
+            actions.addAction(
+                icon("trash-alt"),
+                "Remove %d sessions" % len(chosen) if len(chosen) > 1 else "Remove",
+                lambda: self.remove_time(chosen),
+            )
+            actions.exec(table.viewport().mapToGlobal(point))
+
+        table.customContextMenuRequested.connect(menu)
+        self.sessions_table = table
+        review = button("Needs review (%d)" % len(notes), self.toggle_time_review, "exclamation-triangle")
+        review.setCheckable(True)
+        review.setChecked(flagged)
+        review.setEnabled(bool(notes))
+        review.setToolTip("Sessions longer than 12 hours, usually a timer left running, and overlapping ones")
+        self.work_layout.addWidget(
+            row(
+                label("Double-click a session to edit it. Delete removes the selected ones.", "muted"),
+                None,
+                review,
+                button("Edit…", lambda: one(self.manual_time), "pen"),
+                button("Split…", lambda: one(self.split_time), "cut"),
+                button("Remove", lambda: self.remove_time(selected()), "trash-alt"),
+            )
+        )
         self.work_layout.addWidget(table, 1)
+
+    def toggle_time_review(self):
+        self.time_review_only = not getattr(self, "time_review_only", False)
+        QTimer.singleShot(0, self.refresh_page)
+
+    def remove_time(self, entries):
+        """Remove sessions, with Undo; they stay archived so other devices follow."""
+        if not entries:
+            self.toast.setText("Choose the sessions to remove.")
+            return False
+        ids = [e["id"] for e in entries]
+        total = D.short_time(sum(e["end_at"] - e["start_at"] for e in entries))
+        if not self.execute("time.remove", {"ids": ids}):
+            return False
+        self.undo_action = lambda: self.execute("time.restore", {"ids": ids})
+        self.toast.setText(
+            "Removed %s (%s) · Ctrl+Z to undo"
+            % ("%d sessions" % len(ids) if len(ids) > 1 else "the session", total)
+        )
+        return True
 
     def manual_time(self, existing=None):
         if isinstance(existing, bool):
@@ -603,12 +674,18 @@ class TimePage:
         note = QLineEdit(e.get("note", ""))
         f.addRow("Note", note)
         if existing:
-            split = button(
-                "Split this session…",
-                lambda: (d.reject(), QTimer.singleShot(0, lambda: self.split_time(e))),
-                "cut",
+
+            def later(action):
+                d.reject()
+                QTimer.singleShot(0, action)
+
+            d.layout.addWidget(
+                row(
+                    button("Split this session…", lambda: later(lambda: self.split_time(e)), "cut"),
+                    button("Remove this session", lambda: later(lambda: self.remove_time([e])), "trash-alt"),
+                    None,
+                )
             )
-            d.layout.addWidget(row(split, None))
         d.finish_form()
         while d.exec() == QDialog.Accepted:
             ticket_id = chosen_ticket(ticket)
@@ -632,5 +709,10 @@ class TimePage:
             }
             if existing:
                 payload["id"] = e["id"]
-            return self.execute("time.add", payload)
+                before = {k: e[k] for k in ("ticket_id", "start_at", "end_at", "note")}
+            result = self.execute("time.add", payload)
+            if result and existing:
+                self.undo_action = lambda: self.execute("time.add", {"id": e["id"], **before})
+                self.toast.setText("Session saved · Ctrl+Z to undo")
+            return result
         return None

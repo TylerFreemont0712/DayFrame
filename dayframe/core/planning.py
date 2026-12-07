@@ -86,7 +86,7 @@ def items_between(snapshot, start, end, include_deadlines=True):
     tickets = {t["id"]: t for t in snapshot.get("ticket", []) if not t["archived"]}
     for b in snapshot.get("block", []):
         ticket = tickets.get(b["ticket_id"])
-        if ticket and start.isoformat() <= b["date"] <= end.isoformat():
+        if ticket and not b.get("archived") and start.isoformat() <= b["date"] <= end.isoformat():
             result.append(
                 {
                     "key": "block:" + b["id"],

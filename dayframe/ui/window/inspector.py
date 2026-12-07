@@ -254,7 +254,8 @@ class InspectorMixin:
                 links.append(
                     button("Open in Code", lambda: jump(lambda: self.open_code(ticket["id"])), "code")
                 )
-            d.layout.addWidget(row(*links, None))
+            links += [None, button("Remove", lambda: jump(lambda: self.remove_block(existing)), "trash-alt")]
+            d.layout.addWidget(row(*links))
         d.finish_form()
         if d.exec() == QDialog.Accepted:
             payload = {
@@ -265,4 +266,13 @@ class InspectorMixin:
             }
             if existing:
                 payload["id"] = existing["id"]
-            self.execute("block.save", payload)
+                before = {k: existing[k] for k in ("date", "start_time", "end_time")}
+            if self.execute("block.save", payload) and existing:
+                self.undo_action = lambda: self.execute("block.save", {"id": existing["id"], **before})
+                self.toast.setText("Work block saved · Ctrl+Z to undo")
+
+    def remove_block(self, block):
+        """Remove a planned work block, with Undo; it stays archived so other devices follow."""
+        if self.execute("block.save", {"id": block["id"], "archived": 1}):
+            self.undo_action = lambda: self.execute("block.save", {"id": block["id"], "archived": 0})
+            self.toast.setText("Work block removed · Ctrl+Z to undo")

@@ -139,6 +139,32 @@ def needs_description(entry):
     return not entry["ticket_id"] and not entry.get("note", "").strip()
 
 
+# A session longer than this is flagged on the Time page: usually a timer left running.
+LONG_SESSION_MS = 12 * 3_600_000
+
+
+def review_notes(entries):
+    """{entry id: why it needs a look} for sessions that are suspiciously long or overlap
+    another session."""
+    notes = {}
+    ordered = sorted(entries, key=lambda e: (e["start_at"], e["end_at"]))
+    latest = None  # the session that ends last among those seen so far
+    for entry in ordered:
+        if latest is not None and entry["start_at"] < latest["end_at"]:
+            notes.setdefault(entry["id"], "Overlaps another session")
+            notes.setdefault(latest["id"], "Overlaps another session")
+        if latest is None or entry["end_at"] > latest["end_at"]:
+            latest = entry
+    for entry in entries:
+        length = entry["end_at"] - entry["start_at"]
+        if length > LONG_SESSION_MS:
+            notes[entry["id"]] = "Longer than %d hours: %s" % (
+                LONG_SESSION_MS // 3_600_000,
+                D.short_time(length),
+            )
+    return notes
+
+
 def entries_with_timer(snapshot, now_ms):
     """Saved sessions plus the running timer's current segment, marked running."""
     entries = list(snapshot["entry"])

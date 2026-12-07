@@ -246,7 +246,7 @@ Before the end of the day a notification (bell and desktop) says when the day en
 
 ### TIME-06: General work and To describe
 
-The timer without a ticket is General work. General work without a note is listed under To describe on the Time page, with its count on the tab, where sessions are described, assigned to a ticket (several at once) or split into parts with their own ticket, minutes and note. Every session can be edited or split from the Sessions list.
+The timer without a ticket is General work. General work without a note is listed under To describe on the Time page, with its count on the tab, where sessions are described, assigned to a ticket (several at once) or split into parts with their own ticket, minutes and note. Every session can be edited, split or removed from the Sessions list: double-click to edit; Remove (or Delete) takes away the selected sessions with Undo. Sessions longer than 12 hours, usually a timer left running, and sessions that overlap another are marked under Review, and Needs review shows only those. A planned work block opened from the calendar or agenda can be removed the same way. Removed sessions and blocks are kept archived, so the removal syncs and Undo brings them back; nothing shows or counts them.
 
 ### TIME-07: weekly "What I did" sheet
 
@@ -332,11 +332,11 @@ The Assistant page (rail entry below Time) talks to the model that LLMLauncher's
 
 ### AI-02: what the assistant can do
 
-The model reads DayFrame through tools: today's overview (projects, timer, work hours, today's plan, overdue and due tickets), ticket search, a ticket's full details with comments, links and time, the calendar for up to two months, the weekly What I did sheet, and translation jobs with their client, deadline, estimate and LocForge progress. It can propose new projects and tickets, ticket changes, comments, events, work blocks, finished work sessions (General work included), starting or stopping the timer, archiving tickets, events and projects, the week's summary, and any other allowed DayFrame command. Account, settings, imports and Clear workspace are never available to it.
+The model reads DayFrame through tools: today's overview (projects, timer, work hours, today's plan, overdue and due tickets), ticket search, a ticket's full details with comments, links and time, the calendar for up to two months, the weekly What I did sheet, recorded sessions with their ids (those that need review included), and translation jobs with their client, deadline, estimate and LocForge progress. It can propose new projects and tickets, ticket changes, comments, events, work blocks, finished work sessions (General work included), changing or removing recorded sessions, moving or removing work blocks, starting or stopping the timer, archiving tickets, events and projects, the week's summary, and any other allowed DayFrame command. Account, settings, imports and Clear workspace are never available to it.
 
 ### AI-03: proposals, Apply and Undo
 
-Nothing the model asks for is saved until the owner applies it. Each change is a card with a one-line summary (old and new values for edits); Apply runs it, Skip sets it aside, and Apply all runs every waiting card together, or none of them if one fails. A record a proposal creates has its id from the start, so later proposals in the same answer can refer to it. Applied cards keep an Undo: edits restore the fields they changed and new records are archived; Undo refuses when the record was changed again afterwards, and time entries and work blocks cannot be undone here. The next question tells the model which of its proposals were applied, skipped or undone.
+Nothing the model asks for is saved until the owner applies it. Each change is a card with a one-line summary (old and new values for edits); Apply runs it, Skip sets it aside, and Apply all runs every waiting card together, or none of them if one fails. A record a proposal creates has its id from the start, so later proposals in the same answer can refer to it. Applied cards keep an Undo: edits restore the fields they changed and new records are archived; Undo refuses when the record was changed again afterwards. Removed sessions and work blocks come back with Undo. The next question tells the model which of its proposals were applied, skipped or undone.
 
 ### AI-04: conversations and drafts
 

@@ -4,7 +4,7 @@ import sqlite3
 import unittest
 import uuid
 from pathlib import Path
-from dayframe.data.store import Store
+from dayframe.data.store import SCHEMA_VERSION, Store
 from dayframe.core import domain as D
 
 BASE = Path("build/test-data")
@@ -233,7 +233,7 @@ class StoreTests(unittest.TestCase):
         self.store = Store(root)
         self.assertTrue(self.store.restore_session())
         self.assertEqual(
-            self.store.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 11
+            self.store.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], SCHEMA_VERSION
         )
         self.assertEqual(self.store.read("ticket", t["id"])["due_date"], "2026-12-20")
         self.assertEqual(self.store.snapshot()["block"], [])
@@ -252,7 +252,8 @@ class StoreTests(unittest.TestCase):
             self.assertFalse(imported.restore_session())
             imported.login("tester", "test-password-123")
             self.assertEqual(
-                imported.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 11
+                imported.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0],
+                SCHEMA_VERSION,
             )
             self.assertEqual(imported.read("ticket", t["id"])["due_date"], "2026-12-20")
             imported.command("block.save", {"ticket_id": t["id"], "date": "2026-11-12"})

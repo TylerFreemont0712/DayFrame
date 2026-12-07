@@ -133,6 +133,10 @@ The hub pages `/pull` responses at about 2.5 MB, so a page of file parts and scr
 
 Layout-only map edits use `map.save`, which accepts only section `x`, `y`, `width`, `height`, `placed` and placement `x`, `y`, so a move or resize can never reclassify a ticket. `section.group` creates a section and places the chosen tickets in it in one step.
 
+## Removing sessions and work blocks in schema 12
+
+`time_entries` (kind `entry`) and `work_blocks` (kind `block`) gain `archived`. `time.remove` and `time.restore` archive or bring back sessions by id in one transaction; a block is removed with `block.save` and `archived: 1`. The snapshot leaves archived entries and blocks out, so no view, total or sheet counts them, while the records stay for Undo and for other devices. The flag syncs, so the hub must be updated before a client sends it. Version 11 profiles migrate by adding the two columns.
+
 ## Assistant conversations in schema 11
 
 `assistant_chats` keeps the local AI assistant's conversations (D-095) per account: `id`, `title`, `created_at`, `updated_at` and `data`, a JSON object with the messages sent to the model, the transcript shown on the page and the proposals with their status and undo plans. Like notices, the table is device-only: it is written by `Store.save_chat` and `remove_chat` without outbox rows, never synced, kept to the newest 50 conversations of up to 2 MB each, and removed by Clear workspace. Version 10 profiles migrate by adding the table; the hub needs no update.

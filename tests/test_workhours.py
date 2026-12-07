@@ -12,6 +12,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from dayframe.core import domain as D
+from dayframe.core import planning
 from dayframe.core import weekly as W
 from dayframe.core import workhours as WH
 from dayframe.core import xlsx
@@ -219,6 +220,73 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.s.command("workday.save", {"id": "2026-12-07", "date": "2026-12-08", "spans": []})
 
+    def test_sessions_and_work_blocks_are_removed_and_restored(self):
+        long = self.s.command(
+            "time.add",
+            {
+                "ticket_id": self.ticket["id"],
+                "start_at": at(2026, 12, 1, 15, 32),
+                "end_at": at(2026, 12, 6, 9, 31),
+            },
+        )
+        short = self.s.command(
+            "time.add",
+            {
+                "ticket_id": self.ticket["id"],
+                "start_at": at(2026, 12, 1, 14, 3),
+                "end_at": at(2026, 12, 1, 15, 31),
+            },
+        )
+        overlap = self.s.command(
+            "time.add",
+            {"ticket_id": "", "start_at": at(2026, 12, 2, 10, 0), "end_at": at(2026, 12, 2, 11, 0)},
+        )
+        notes = W.review_notes(self.s.snapshot()["entry"])
+        self.assertTrue(notes[long["id"]].startswith("Longer than 12 hours"))
+        self.assertEqual(notes[overlap["id"]], "Overlaps another session")
+        self.assertNotIn(short["id"], notes)
+        self.s.command("time.remove", {"ids": [long["id"]]})
+        snapshot = self.s.snapshot()
+        self.assertEqual({e["id"] for e in snapshot["entry"]}, {short["id"], overlap["id"]})
+        self.assertEqual(W.review_notes(snapshot["entry"]), {})
+        self.assertEqual(self.s.read("entry", long["id"])["archived"], 1)
+        self.s.command("time.restore", {"ids": [long["id"]]})
+        self.assertEqual(len(self.s.snapshot()["entry"]), 3)
+        with self.assertRaisesRegex(ValueError, "no longer exists"):
+            self.s.command("time.remove", {"ids": ["missing"]})
+        block = self.s.command(
+            "block.save",
+            {
+                "ticket_id": self.ticket["id"],
+                "date": "2026-12-08",
+                "start_time": "10:00",
+                "end_time": "11:00",
+            },
+        )
+        self.s.command("block.save", {"id": block["id"], "archived": 1})
+        snapshot = self.s.snapshot()
+        self.assertEqual(snapshot["block"], [])
+        self.assertEqual(planning.items_between(snapshot, date(2026, 12, 8), date(2026, 12, 8)), [])
+
+    def test_v11_profiles_gain_removable_sessions_and_blocks(self):
+        entry = self.s.command(
+            "time.add", {"ticket_id": "", "start_at": at(2026, 12, 7, 9, 0), "end_at": at(2026, 12, 7, 10, 0)}
+        )
+        root = self.s.root
+        self.s.close()
+        with closing(sqlite3.connect(root / "timemanager.db")) as db, db:
+            for table in ("time_entries", "work_blocks"):
+                db.execute("ALTER TABLE " + table + " DROP COLUMN archived")
+            db.execute("DELETE FROM schema_migrations WHERE version>11")
+        self.s = Store(root)
+        self.assertTrue(self.s.restore_session())
+        self.assertEqual(
+            self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], SCHEMA_VERSION
+        )
+        self.assertEqual(self.s.read("entry", entry["id"])["archived"], 0)
+        self.s.command("time.remove", {"ids": [entry["id"]]})
+        self.assertEqual(self.s.snapshot()["entry"], [])
+
     def test_v9_migration_adds_work_hours_and_clear_workspace_removes_them(self):
         self.enable()
         root = self.s.root
@@ -280,6 +348,20 @@ class SyncTests(unittest.TestCase):
             self.assertEqual(store.read("workday", "2026-12-07")["auto_out"], 1)
         self.assertEqual(self.a.snapshot()["conflicts"], [])
         self.assertEqual(self.b.snapshot()["conflicts"], [])
+
+    def test_a_removed_session_is_removed_on_the_other_device(self):
+        entry = self.a.command(
+            "time.add",
+            {"ticket_id": "", "start_at": at(2026, 12, 1, 15, 32), "end_at": at(2026, 12, 6, 9, 31)},
+        )
+        self.run_ok(self.sa)
+        self.run_ok(self.sb)
+        self.assertEqual(len(self.b.snapshot()["entry"]), 1)
+        self.b.command("time.remove", {"ids": [entry["id"]]})
+        self.run_ok(self.sb)
+        self.run_ok(self.sa)
+        self.assertEqual(self.a.snapshot()["entry"], [])
+        self.assertEqual(self.a.read("entry", entry["id"])["archived"], 1)
 
     def test_hub_refuses_a_work_day_under_another_id(self):
         self.run_ok(self.sa)
@@ -517,6 +599,22 @@ class WindowTests(unittest.TestCase):
         self.w.change_time_view("Sessions")
         self.settle()
         self.assertIsNotNone(self.w.findChild(QTableWidget, "sessions"))
+        runaway = self.w.execute(
+            "time.add", {"ticket_id": "", "start_at": now - 40 * 3600_000, "end_at": now - 3 * 3600_000}
+        )
+        self.w.time_review_only = True
+        self.w.refresh_page()
+        self.settle()
+        (table,) = [t for t in self.w.findChildren(QTableWidget, "sessions") if t.isVisible()]
+        notes = [table.item(r, 5).text() for r in range(table.rowCount())]
+        self.assertTrue(notes and all(notes), "only sessions that need a look")
+        self.assertEqual(sum(n.startswith("Longer than 12 hours") for n in notes), 1)
+        before = len(self.w.data["entry"])
+        self.assertTrue(self.w.remove_time([runaway]))
+        self.assertEqual(len(self.w.data["entry"]), before - 1)
+        self.w.undo()
+        self.assertEqual(len(self.w.data["entry"]), before)
+        self.w.time_review_only = False
 
     def test_work_hours_dialog_saves(self):
         from dayframe.ui.widgets import FormDialog

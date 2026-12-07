@@ -129,7 +129,15 @@ SCHEMA11_TABLES = (
     "data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(account_id,id))",
     "CREATE INDEX IF NOT EXISTS assistant_chats_time ON assistant_chats(account_id,updated_at)",
 )
-SCHEMA_VERSION = 11
+# Schema 12: time entries and work blocks can be removed (archived) and restored. The flag
+# syncs, so the hub needs the update before a client sends it.
+SCHEMA12_COLUMNS = (
+    ("time_entries", "archived", "INTEGER NOT NULL DEFAULT 0"),
+    ("work_blocks", "archived", "INTEGER NOT NULL DEFAULT 0"),
+)
+# Kinds whose removed (archived) records the snapshot leaves out: nothing shows or counts them.
+HIDDEN_WHEN_ARCHIVED = ("entry", "block")
+SCHEMA_VERSION = 12
 MAX_CHATS = 50
 MAX_CHAT_BYTES = 2_000_000
 WINDOWS_RESERVED = {
@@ -297,6 +305,13 @@ class Store:
                 for statement in SCHEMA11_TABLES:
                     self.db.execute(statement)
                 self.db.execute("INSERT INTO schema_migrations VALUES(11)")
+        if version < 12:
+            with self.atomic():
+                for table, field, definition in SCHEMA12_COLUMNS:
+                    columns = {row[1] for row in self.db.execute("PRAGMA table_info(" + table + ")")}
+                    if field not in columns:
+                        self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
+                self.db.execute("INSERT INTO schema_migrations VALUES(12)")
 
     def remember_session(self):
         """Remember trusted local access without storing a password or syncing it.
@@ -632,6 +647,8 @@ class Store:
             a = self.auth()
             result = {"account": {k: a[k] for k in ("id", "username")}, "settings": self.settings()}
             result.update({kind: self.list(kind, summary=True) for kind in D.SNAPSHOT_KINDS})
+            for kind in HIDDEN_WHEN_ARCHIVED:
+                result[kind] = [r for r in result[kind] if not r["archived"]]
             rows = self.db.execute("SELECT * FROM conflicts WHERE account_id=?", (a["id"],)).fetchall()
             result["conflicts"] = [
                 {**dict(r), "remote": json.loads(r["remote"]), "fields": json.loads(r["fields"])}
@@ -1307,6 +1324,16 @@ class Store:
                 )
             if method == "time.add":
                 return self._save("entry", {**p, "device_id": self.account["device_id"]})
+            if method in ("time.remove", "time.restore"):
+                # Removing sessions keeps them, archived, so Undo and other devices can follow.
+                removed = []
+                for entry_id in dict.fromkeys(p["ids"]):
+                    if not self.read("entry", entry_id):
+                        raise ValueError("That session no longer exists.")
+                    removed.append(
+                        self._save("entry", {"id": entry_id, "archived": 1 if method == "time.remove" else 0})
+                    )
+                return removed
             if method == "time.split":
                 # One session becomes several, end to end; the first part keeps the original id.
                 entry = self.read("entry", p["id"])

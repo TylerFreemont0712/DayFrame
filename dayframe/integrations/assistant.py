@@ -59,6 +59,8 @@ COMMANDS = (
     "post.save",
     "time.add",
     "time.split",
+    "time.remove",
+    "time.restore",
     "timer.action",
     "workday.clock",
     "workday.save",
@@ -79,6 +81,8 @@ METHOD_KINDS = {
     "schedule.save": "schedule",
     "workweek.save": "workweek",
 }
+# Commands that put a record back, for kinds without a .save command of their own.
+UNDO_METHODS = {"entry": "time.add"}
 # Kinds whose new records get an id when proposed.
 NEW_IDS = ("project", "ticket", "section", "event", "block", "post", "entry")
 
@@ -248,6 +252,51 @@ class Context:
                 raise ToolError("Several tickets match " + reference + "; use the ticket key.")
         raise ToolError("No ticket matches " + reference + ". Use find_tickets to look it up.")
 
+    def entry(self, reference):
+        reference = str(reference or "").strip()
+        if not reference:
+            raise ToolError("Say which session (its id from find_sessions).")
+        hits = [
+            e
+            for e in self.records("entry")
+            if e["id"] == reference or (len(reference) >= 6 and e["id"].startswith(reference))
+        ]
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            raise ToolError("Several sessions match " + reference + "; use the whole id.")
+        raise ToolError("No session matches " + reference + ". Use find_sessions to look it up.")
+
+    def block(self, reference):
+        reference = str(reference or "").strip()
+        hits = [
+            b
+            for b in self.records("block")
+            if b["id"] == reference or (len(reference) >= 6 and b["id"].startswith(reference))
+        ]
+        if len(hits) == 1:
+            return hits[0]
+        raise ToolError("No work block matches " + reference + ". Use calendar to look up its id.")
+
+    def instant(self, value, field):
+        """A local "YYYY-MM-DD HH:MM" as milliseconds."""
+        parts = str(value or "").strip().replace("T", " ").split()
+        if len(parts) != 2:
+            raise ToolError(field + " must be written YYYY-MM-DD HH:MM.")
+        return WH.instant(self.day(parts[0], field), self.clock(parts[1], field), self.zone_name)
+
+    def session_text(self, e):
+        """A session as the owner would recognise it: ticket, when and how long."""
+        ticket = next((t for t in self.records("ticket", True) if t["id"] == e["ticket_id"]), None)
+        what = self.key(ticket) + " “" + ticket["title"] + "”" if ticket else "General work"
+        start, end = self.stamp(e["start_at"]), self.stamp(e["end_at"])
+        return "%s, %s–%s (%s)" % (
+            what,
+            start,
+            end[11:] if end[:10] == start[:10] else end,
+            weekly.hours(e["end_at"] - e["start_at"]),
+        )
+
     def event(self, reference):
         reference = str(reference or "").strip()
         events = self.records("event")
@@ -358,6 +407,8 @@ def calendar_brief(ctx, item):
         ticket = next((t for t in ctx.records("ticket") if t["id"] == item["ticket_id"]), None)
         if ticket:
             brief["ticket"] = ctx.key(ticket)
+        if item["kind"] == "block":
+            brief["id"] = item["id"]
     return brief
 
 
@@ -417,6 +468,7 @@ def overview(ctx, args):
             :15
         ],
         "general_work_to_describe": sum(weekly.needs_description(e) for e in ctx.data.get("entry", [])),
+        "sessions_to_review": len(weekly.review_notes(ctx.records("entry"))),
     }
     if running:
         ticket = next((t for t in ctx.records("ticket", True) if t["id"] == timer.get("ticket_id")), None)
@@ -896,17 +948,34 @@ def save_event(ctx, args):
 
 @tool(
     "schedule_work_block",
-    "Propose a block of time in the calendar to work on a ticket.",
-    {"ticket": TICKET, "date": DATE, "start_time": TIME, "end_time": TIME},
-    ["ticket", "date", "start_time", "end_time"],
+    "Propose a block of time in the calendar to work on a ticket, or moving an existing block (give block, "
+    "its id from calendar).",
+    {"ticket": TICKET, "date": DATE, "start_time": TIME, "end_time": TIME, "block": TEXT},
+    ["date", "start_time", "end_time"],
     True,
 )
 def schedule_work_block(ctx, args):
-    t = ctx.ticket(args.get("ticket"))
     day = ctx.day(args.get("date")).isoformat()
     start, end = ctx.clock(args.get("start_time"), "start_time"), ctx.clock(args.get("end_time"), "end_time")
     if end <= start:
         raise ToolError("end_time must be after start_time.")
+    if args.get("block"):
+        b = ctx.block(args["block"])
+        t = next((x for x in ctx.records("ticket", True) if x["id"] == b["ticket_id"]), None) or {}
+        moved = {"date": day, "start_time": start, "end_time": end}
+        summary = "Move work on %s from %s %s–%s to %s %s–%s" % (
+            "“" + t.get("title", "a ticket") + "”",
+            b["date"],
+            b["start_time"],
+            b["end_time"],
+            day,
+            start,
+            end,
+        )
+        return ctx.propose(
+            "schedule_work_block", "block.save", {"id": b["id"], **moved}, summary, "block", b["id"]
+        )
+    t = ctx.ticket(args.get("ticket"))
     record = {"id": new_id(), "ticket_id": t["id"], "date": day, "start_time": start, "end_time": end}
     return ctx.propose(
         "schedule_work_block",
@@ -957,6 +1026,138 @@ def log_time(ctx, args):
     if note:
         summary += ": " + preview(note, 80)
     return ctx.propose("log_time", "time.add", dict(record), summary, "entry", record["id"], record)
+
+
+SESSION = {"type": "string", "description": "Session id from find_sessions"}
+STAMP = {"type": "string", "description": "YYYY-MM-DD HH:MM, 24-hour"}
+
+
+@tool(
+    "find_sessions",
+    "Recorded work sessions (time entries) with their ids, newest first. Optional filters: dates, a ticket, "
+    "general (General work only) and needs_review (longer than 12 hours, usually a timer left running, "
+    "or overlapping another session).",
+    {
+        "start": DATE,
+        "end": DATE,
+        "ticket": TICKET,
+        "general": {"type": "boolean"},
+        "needs_review": {"type": "boolean"},
+        "limit": {"type": "integer"},
+    },
+)
+def find_sessions(ctx, args):
+    entries = ctx.records("entry")
+    notes = weekly.review_notes(entries)
+    if args.get("start"):
+        since = WH.instant(ctx.day(args["start"], "start"), "00:00", ctx.zone_name)
+        entries = [e for e in entries if e["end_at"] > since]
+    if args.get("end"):
+        until = WH.instant(ctx.day(args["end"], "end") + timedelta(days=1), "00:00", ctx.zone_name)
+        entries = [e for e in entries if e["start_at"] < until]
+    if args.get("ticket"):
+        ticket = ctx.ticket(args["ticket"], archived=True)
+        entries = [e for e in entries if e["ticket_id"] == ticket["id"]]
+    elif args.get("general"):
+        entries = [e for e in entries if not e["ticket_id"]]
+    if args.get("needs_review"):
+        entries = [e for e in entries if e["id"] in notes]
+    entries.sort(key=lambda e: e["start_at"], reverse=True)
+    limit = max(1, min(MAX_LIST, int(args.get("limit") or DEFAULT_LIST)))
+    sessions = []
+    for e in entries[:limit]:
+        ticket = next((t for t in ctx.records("ticket", True) if t["id"] == e["ticket_id"]), None)
+        session = {
+            "id": e["id"],
+            "ticket": ctx.key(ticket) + " " + ticket["title"] if ticket else "General work",
+            "start": ctx.stamp(e["start_at"]),
+            "end": ctx.stamp(e["end_at"]),
+            "minutes": round((e["end_at"] - e["start_at"]) / 60_000),
+        }
+        if e.get("note"):
+            session["note"] = preview(e["note"], 200)
+        if e["id"] in notes:
+            session["review"] = notes[e["id"]]
+        sessions.append(session)
+    return {"count": len(entries), "sessions": sessions}
+
+
+@tool(
+    "update_session",
+    "Propose changes to a recorded session: its ticket (empty for General work), start, end or note. "
+    "Give only what changes.",
+    {"session": SESSION, "ticket": TICKET, "start": STAMP, "end": STAMP, "note": TEXT},
+    ["session"],
+    True,
+)
+def update_session(ctx, args):
+    e = ctx.entry(args.get("session"))
+    patch = {}
+    if "ticket" in args:
+        ticket = ctx.ticket(args["ticket"]) if str(args["ticket"] or "").strip() else None
+        patch["ticket_id"] = ticket["id"] if ticket else ""
+    if args.get("start"):
+        patch["start_at"] = ctx.instant(args["start"], "start")
+    if args.get("end"):
+        patch["end_at"] = ctx.instant(args["end"], "end")
+    if "note" in args:
+        patch["note"] = str(args["note"] or "").strip()[:500]
+    patch = {k: v for k, v in patch.items() if e.get(k) != v}
+    if not patch:
+        raise ToolError("Nothing would change on that session.")
+    after = {**e, **patch}
+    if after["end_at"] <= after["start_at"]:
+        raise ToolError("The end must be after the start.")
+    if after["end_at"] > ctx.now_ms + 60_000:
+        raise ToolError("A session cannot end in the future.")
+    summary = "Change session " + ctx.session_text(e) + " to " + ctx.session_text(after)
+    if "note" in patch:
+        summary += ", note “" + preview(patch["note"], 60) + "”"
+    return ctx.propose("update_session", "time.add", {"id": e["id"], **patch}, summary, "entry", e["id"])
+
+
+@tool(
+    "remove_sessions",
+    "Propose removing recorded sessions, such as a timer that was left running. Each session gets its own "
+    "card, and a removed session can be restored with Undo.",
+    {"sessions": {"type": "array", "items": SESSION}},
+    ["sessions"],
+    True,
+)
+def remove_sessions(ctx, args):
+    references = args.get("sessions")
+    if isinstance(references, str):
+        references = [references]
+    if not references:
+        raise ToolError("Say which sessions to remove (ids from find_sessions).")
+    summaries = []
+    for reference in list(dict.fromkeys(references))[:20]:
+        e = ctx.entry(reference)
+        summary = "Remove session " + ctx.session_text(e)
+        ctx.propose("remove_sessions", "time.remove", {"ids": [e["id"]]}, summary, "entry", e["id"])
+        summaries.append(summary)
+    return {"proposed": "; ".join(summaries), "status": "waiting for the owner to apply it"}
+
+
+@tool(
+    "remove_work_block",
+    "Propose removing a planned work block from the calendar (its id comes from calendar).",
+    {"block": TEXT},
+    ["block"],
+    True,
+)
+def remove_work_block(ctx, args):
+    b = ctx.block(args.get("block"))
+    t = next((x for x in ctx.records("ticket", True) if x["id"] == b["ticket_id"]), None) or {}
+    summary = "Remove the work block for “%s” on %s %s–%s" % (
+        t.get("title", "a ticket"),
+        b["date"],
+        b["start_time"],
+        b["end_time"],
+    )
+    return ctx.propose(
+        "remove_work_block", "block.save", {"id": b["id"], "archived": 1}, summary, "block", b["id"]
+    )
 
 
 @tool(
@@ -1118,6 +1319,8 @@ def activity_line(name, arguments, output):
         return "Read the weekly sheet for the week of " + output.get("week_start", "")
     if name == "overview":
         return "Read today's overview"
+    if name == "find_sessions":
+        return "Looked up sessions (%d found)" % output.get("count", 0)
     if name == "translation_jobs":
         return "Looked up translation jobs (%d found)" % output.get("count", 0)
     return "Used " + name
@@ -1254,7 +1457,9 @@ def undo_plan(proposal, before, after):
     kind, record_id = proposal.get("kind"), proposal.get("record_id")
     if not kind or not record_id or not after or proposal["method"] == "timer.action":
         return None
-    method = next((m for m, k in METHOD_KINDS.items() if k == kind and m.endswith(".save")), None)
+    method = UNDO_METHODS.get(kind) or next(
+        (m for m, k in METHOD_KINDS.items() if k == kind and m.endswith(".save")), None
+    )
     if not method:
         return None
     if before is None:

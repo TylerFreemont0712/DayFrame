@@ -79,10 +79,10 @@ Import direction is one way: `ui → sync → data → core`, `ui → code → c
 | shell.py | `ShellMixin` | navigation rail, masthead, utility bar (timer, totals, world clocks), search, inline capture, the one-second `tick` |
 | today.py | `TodayPage` | `show_today`, layout modes, focus and figures, ticket rows, week strip and day selection, Day Agenda, countdowns and upcoming events, completion |
 | projects.py | `ProjectsPage` | `show_projects`, project tree, Map/Kanban/Details, filters, sections, rules, Map Layout menu, milestones |
-| inspector.py | `InspectorMixin` | compact read-only inspector, status menu, `edit_ticket` (Edit dialog), archive, work-block scheduling, `open_ticket` |
+| inspector.py | `InspectorMixin` | compact read-only inspector, status menu, `edit_ticket` (Edit dialog), archive, work-block scheduling and `remove_block`, `open_ticket` |
 | tickets.py | `TicketsPage` | `show_tickets`, `open_ticket_details`, quick views, overview tiles/charts/table, ticket page with comments, screenshots and in-place editing |
 | schedule.py | `CalendarPage` | `show_calendar`, opening and moving calendar items |
-| tracking.py | `TimePage` | `show_time` with Week (weekly sheet, summary, Export to Excel, clock-time corrections), To describe (describe, assign, split General work) and Sessions; manual time entry dialog |
+| tracking.py | `TimePage` | `show_time` with Week (weekly sheet, summary, Export to Excel, clock-time corrections), To describe (describe, assign, split General work) and Sessions (Needs review, edit, split, `remove_time` with Undo); manual time entry dialog |
 | workclock.py | `WorkClockMixin` | bottom-bar clock button and Working late, `work_tick` (automatic stop, end-of-day warning, idle nudge), work notices, the Work hours dialog |
 | assistant.py | `AssistantPage` | `show_assistant`, connection status and Start LLMLauncher, conversations (stored on the device), sending and Stop, proposal cards (Apply, Skip, Apply all, Undo), `draft_summary_with_ai` for the Time page |
 | receipts.py | `ReceiptsPage` | `show_receipts` (rail entry only when turned on), adding receipts with the already-stored check, saving, status, remove with Undo, copy buttons and Copy all, Open 楽楽精算 |

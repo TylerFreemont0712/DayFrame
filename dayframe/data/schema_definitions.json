@@ -186,14 +186,16 @@
       "start_at",
       "end_at",
       "device_id",
-      "note"
+      "note",
+      "archived"
     ],
     "defaults": {
       "ticket_id": "",
       "start_at": 0,
       "end_at": 0,
       "device_id": "",
-      "note": ""
+      "note": "",
+      "archived": 0
     }
   },
   "block": {
@@ -202,13 +204,15 @@
       "ticket_id",
       "date",
       "start_time",
-      "end_time"
+      "end_time",
+      "archived"
     ],
     "defaults": {
       "ticket_id": "",
       "date": "",
       "start_time": "09:00",
-      "end_time": "10:00"
+      "end_time": "10:00",
+      "archived": 0
     }
   },
   "timer": {
