@@ -28,13 +28,15 @@ class FakeModel:
 
     A request with "stream": true gets the answer as chunked server-sent events, in pieces,
     like llama-server; a step with "hold" sends its first piece and then waits for release,
-    and "plain" answers that step with JSON even when streaming was asked for."""
+    and "plain" answers that step with JSON even when streaming was asked for. With
+    close_connections every answer says "Connection: close", as llama-server's do."""
 
     def __init__(self, models=(("test-model", "loaded"),)):
         self.models = list(models)
         self.script = []
         self.requests = []
         self.release = threading.Event()
+        self.close_connections = False
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -47,6 +49,7 @@ class FakeModel:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Transfer-Encoding", "chunked")
+                self.closing()
                 self.end_headers()
 
                 def send(data):
@@ -85,8 +88,14 @@ class FakeModel:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
+                self.closing()
                 self.end_headers()
                 self.wfile.write(body)
+
+            def closing(self):
+                if fake.close_connections:
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
 
             def do_GET(self):
                 if self.path != "/v1/models":
@@ -224,6 +233,21 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(llm.Aborted):
             client.chat([{"role": "user", "content": "slow"}])
         self.assertLess(time.monotonic() - started, 5)
+
+    def test_answers_read_when_the_server_closes_each_connection(self):
+        # llama-server ends every answer with "Connection: close"; http.client then closes its
+        # socket at once, and the answer must still be read from the open socket file.
+        self.fake.close_connections = True
+        self.fake.script = [{"reasoning": "Small sum.", "content": "391"}, {"content": "Plain 391."}]
+        client = llm.Client(self.fake.url)
+        pieces = []
+        streamed = client.chat(
+            [{"role": "user", "content": "17*23?"}], on_delta=lambda k, t: pieces.append(k)
+        )
+        self.assertEqual((streamed["content"], streamed["reasoning"]), ("391", "Small sum."))
+        self.assertIn("reasoning", pieces)
+        self.assertEqual(client.chat([{"role": "user", "content": "again"}])["content"], "Plain 391.")
+        self.assertTrue(client.status()["running"])
 
     def test_a_streamed_answer_arrives_in_pieces_and_stops_on_abort(self):
         self.fake.script = [

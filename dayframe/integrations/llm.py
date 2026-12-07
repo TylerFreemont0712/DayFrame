@@ -67,6 +67,10 @@ class _Watched(io.RawIOBase):
 
     def __init__(self, sock, client, timeout):
         self.sock, self.client, self.timeout = sock, client, timeout
+        # A socket file keeps the connection open after http.client closes its own socket
+        # object, which it does at once when the server answers "Connection: close" (as
+        # llama-server does). Reading the bare socket would then fail.
+        self.raw = sock.makefile("rb", buffering=0)
 
     def readable(self):
         return True
@@ -74,12 +78,17 @@ class _Watched(io.RawIOBase):
     def readinto(self, buffer):
         deadline = time.monotonic() + self.timeout
         pending = getattr(self.sock, "pending", None)  # TLS keeps decrypted bytes of its own
-        while not ((pending and pending()) or select.select([self.sock], [], [], WAIT_SLICE)[0]):
+        while not ((pending and pending()) or select.select([self.raw], [], [], WAIT_SLICE)[0]):
             if self.client.aborted:
                 raise Aborted("Stopped.")
             if time.monotonic() > deadline:
                 raise TimeoutError()
-        return self.sock.recv_into(buffer)
+        return self.raw.readinto(buffer)
+
+    def close(self):
+        if not self.closed:
+            self.raw.close()
+        super().close()
 
 
 class _Response(http.client.HTTPResponse):
