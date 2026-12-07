@@ -398,6 +398,29 @@ So DayFrame does not submit claims. The owner chose (2026-12-03) a simple receip
 
 ---
 
+## Phase 7: work hours and the weekly sheet (2026-12-07)
+
+Owner decisions D-092 to D-094.
+
+- **Records (schema 10, synced):** `schedule` (one record: hours and breaks per weekday, hard stop, warning minutes, auto-stop switch), `workday` (one per date: clock in, clock out, working late, clocked out automatically, note) and `workweek` (one per Sunday: the written summary). The hub validates them like other records, so it needs the schema 10 update before a client syncs them.
+- **Rules (`core/workhours.py`):** the plan for a day, the cut-off for a running timer (end time unless working late, then the hard stop; four hours after a start past the hard stop), the warning time, worked time with scheduled breaks taken out, and "on the clock".
+- **Commands:** `schedule.save`, `workday.clock` (in, out, late), `workday.save`, `work.auto_stop` (stops the timer at the cut-off with an entry id derived from the timer, so two devices stopping the same timer write the same entry), `time.split` and `workweek.save`. Starting a timer clocks in.
+- **Window:** the one-second tick checks the cut-off; the warning arrives through the bell and a desktop toast and puts Working late in the bottom bar, next to a clock button that shows the day. On the clock with no timer for 15 minutes gives one nudge per idle stretch.
+- **Time page:** Week (the sheet), To describe, Sessions and a Work hours dialog. The sheet is built by `core/weekly.py` and written to Excel by `core/xlsx.py`.
+
+## Phase 8: local AI assistant (2026-12-07)
+
+Owner decision D-095.
+
+- `integrations/llm.py`: OpenAI-compatible client (models, chat with tools) for LLMLauncher's llama-server; loopback only.
+- `assistant/tools.py`: the tool list the model sees. Read tools answer from the snapshot; write tools return proposals (a `Store.command` method and payload with a readable summary). New records get their id when proposed, so later proposals can refer to them.
+- Assistant page: connection status, Start LLMLauncher, chat, proposal cards (Apply, Skip, Apply all), a log of applied changes with Undo. Settings > Integrations > Local AI holds the address, model and LLMLauncher folder.
+- Weekly sheet: Draft summary. LocForge: read the queue and submit draft translations as proposals (D-097).
+
+## Phase 3 and 4 updates (2026-12-07)
+
+Owner decision D-096: a job is a Translation ticket; the Translate page drives LocForge's CLI. Intake works out the direction from the text (from LocForge's import preview), the kit from the document type, the LocForge project from the client (remembered from earlier jobs) and an estimate from the character count and the owner's past speed, with a suggested work block before the deadline.
+
 ## Delivery plan
 
 | Phase | Size | Pull requests (each with its tests and docs) |
@@ -416,14 +439,14 @@ Documentation with each phase: decisions D-089 onwards, SPEC sections, [DATA_MOD
 
 ## Decisions needed from the owner
 
-1. Translate page: its own rail entry below Code (recommended), or a tab inside the Code page?
+1. Translate page: its own rail entry below Code (recommended), or a tab inside the Code page? *Own rail entry (D-096).*
 2. Map collapse and hide state: per device (recommended) or synced? *Built per device; waiting for confirmation.*
 3. New blocker and related links on the Map: keep the 1.5-second hold and confirmation (recommended, matches today's rule), or allow an immediate menu? *Built with the hold; the card menu pickers need no drag. Waiting for confirmation.*
 4. Parents: keep one parent per ticket with many blockers and related links (recommended), or allow several parents? *Built with one parent; waiting for confirmation.*
 5. Teams data: this device only (recommended), or synced to the hub?
 6. File size limit per attachment (proposed 50 MB), and whether large files should sync to the hub or stay on the device that added them.
 7. Receipts: which expense categories does the company's 楽楽精算 use, so the category list can match it?
-8. Local AI: Ollama or LM Studio, and does the work PC have a GPU?
+8. Local AI: Ollama or LM Studio, and does the work PC have a GPU? *Neither: LLMLauncher's llama-server on an NVIDIA GPU (D-095).*
 9. For IT: Graph app registration and permissions, caching work data on the PC, and whether 楽楽精算 has any API option for in-house tools.
 
 ## Risks

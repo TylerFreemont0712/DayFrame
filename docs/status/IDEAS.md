@@ -48,6 +48,18 @@ Why: recurring kinds of work (release checklists, bug triage, weekly chores) cur
 - **proposed** A device-only Receipts section: store receipt files and details, copy fields and drag files into the 楽楽精算 web page by hand. DayFrame never talks to 楽楽精算.
 - **proposed** Desktop notifications and the planned reminders (D-028) as one mechanism.
 
+## Owner requests, 2026-12-07
+
+**Accepted** (D-092 to D-097); the design is in [FEATURE_PLAN.md](FEATURE_PLAN.md) phases 7 and 8 and the updated phases 3 and 4.
+
+- Work hours with clock in/out, an end-of-day warning, Working late and a hard stop for the timer.
+- General work timer and a To describe list for time that still needs a ticket or a note.
+- Weekly "What I did" sheet on the Time page and as an Excel file, in English or Japanese.
+- Assistant page for the local model from LLMLauncher, with proposals applied by the owner.
+- Translation tickets and a Translate page driving LocForge, with intake that works out direction, kit, project and estimate.
+- **proposed** Pause the timer automatically during scheduled breaks.
+- **proposed** A watched inbox folder that turns new files into Translation jobs.
+
 ## Planned and previously requested work
 
 Collected from [SPEC.md](../../SPEC.md), [DECISIONS.md](../product/DECISIONS.md), [CURRENT_STATUS.md](CURRENT_STATUS.md) and the area documents.
