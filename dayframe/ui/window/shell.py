@@ -149,6 +149,7 @@ class ShellMixin:
         self.today_total = label("Today 0m", "section")
         fit_text_width(self.today_total, "Today 10h 59m", 4, fixed=False)
         fl.addWidget(self.today_total)
+        self.build_clock_controls(fl)
         self.world_clock = label("", "worldClock")
         self.world_clock.setAccessibleName("World clocks")
         self.world_clock.setVisible(False)
@@ -213,10 +214,14 @@ class ShellMixin:
         ticket = self.find_ticket(t["ticket_id"]) if t else None
         active = bool(t and (t["start_at"] or t["paused"]))
         self.timer_title.setText(
-            self.ticket_key(ticket) if ticket else "Unassigned" if active else "No timer"
+            self.ticket_key(ticket) if ticket else "General work" if active else "No timer"
         )
         self.timer_title.setToolTip(
-            ticket["title"] if ticket else "Start unassigned tracking with the play button"
+            ticket["title"]
+            if ticket
+            else "General work: describe it or assign it to tickets later on the Time page"
+            if active
+            else "Start General work with the play button"
         )
         ms = (
             t["session_ms"] + max(0, now - t["start_at"])
@@ -259,6 +264,7 @@ class ShellMixin:
             strip.update()
         for week in self.findChildren(WeekCalendar):
             week.canvas.update()
+        self.work_tick()
 
     def show_world_clocks(self):
         """Current time in each configured world-clock zone, refreshed by tick()."""

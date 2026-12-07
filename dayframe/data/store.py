@@ -19,6 +19,7 @@ from pathlib import Path
 from ..core import domain as D
 from ..core import map_layout as ML
 from ..core import preferences
+from ..core import workhours as WH
 
 
 # Schema 5: version-control records. Kept here so the migration and schema.sql agree.
@@ -107,7 +108,20 @@ SCHEMA9_COLUMNS = (
     ("map_sections", "color", "TEXT NOT NULL DEFAULT ''"),
     ("map_sections", "archived", "INTEGER NOT NULL DEFAULT 0"),
 )
-SCHEMA_VERSION = 9
+# Schema 10: work hours (D-092): the weekly schedule, clock-in periods per day and the
+# written summary per week. All three sync, so the hub needs the update before a client
+# sends them.
+SCHEMA10_TABLES = (
+    "CREATE TABLE IF NOT EXISTS work_schedules(account_id TEXT NOT NULL,id TEXT NOT NULL,"
+    "enabled INTEGER NOT NULL,days TEXT NOT NULL CHECK(json_valid(days)),hard_stop TEXT NOT NULL,"
+    "warn_minutes REAL NOT NULL,auto_stop INTEGER NOT NULL,PRIMARY KEY(account_id,id))",
+    "CREATE TABLE IF NOT EXISTS work_days(account_id TEXT NOT NULL,id TEXT NOT NULL,date TEXT NOT NULL,"
+    "spans TEXT NOT NULL CHECK(json_valid(spans)),late INTEGER NOT NULL,auto_out INTEGER NOT NULL,"
+    "note TEXT NOT NULL,PRIMARY KEY(account_id,id))",
+    "CREATE TABLE IF NOT EXISTS work_weeks(account_id TEXT NOT NULL,id TEXT NOT NULL,week_start TEXT NOT NULL,"
+    "summary TEXT NOT NULL,updated_at REAL NOT NULL,PRIMARY KEY(account_id,id))",
+)
+SCHEMA_VERSION = 10
 WINDOWS_RESERVED = {
     "CON",
     "PRN",
@@ -116,7 +130,7 @@ WINDOWS_RESERVED = {
     *("COM%d" % n for n in range(1, 10)),
     *("LPT%d" % n for n in range(1, 10)),
 }
-NOTICE_SOURCES = ("reminder", "system")
+NOTICE_SOURCES = ("reminder", "system", "work")
 NOTICE_DAYS = 30
 # Fields that identify a stored file's content and owner; they never change after saving.
 FIXED_FILE_FIELDS = {
@@ -127,6 +141,9 @@ FIXED_FILE_FIELDS = {
 
 # Every table that holds workspace records, children before the rows they reference.
 WORKSPACE_TABLES = (
+    "work_weeks",
+    "work_days",
+    "work_schedules",
     "notices",
     "file_parts",
     "files",
@@ -259,6 +276,11 @@ class Store:
                     if field not in columns:
                         self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
                 self.db.execute("INSERT INTO schema_migrations VALUES(9)")
+        if version < 10:
+            with self.atomic():
+                for statement in SCHEMA10_TABLES:
+                    self.db.execute(statement)
+                self.db.execute("INSERT INTO schema_migrations VALUES(10)")
 
     def remember_session(self):
         """Remember trusted local access without storing a password or syncing it.
@@ -472,6 +494,8 @@ class Store:
         next_record = {**copy.deepcopy(definition["defaults"]), **(old or {}), **patch}
         next_record.pop("id", None)
         D.validate(kind, next_record)
+        if kind in D.KEYED_KINDS:
+            D.check_record_id(kind, record_id, next_record)
         if kind in ("ticket", "section") and not self.read("project", next_record["project_id"]):
             raise ValueError("Choose an existing project.")
         if kind in ("ticket", "section"):
@@ -787,7 +811,7 @@ class Store:
             },
         )
 
-    def timer_action(self, action, ticket_id=None, now=None):
+    def timer_action(self, action, ticket_id=None, now=None, entry_id=None):
         with self.atomic():
             a = self.auth()
             timer = self.read("timer", "active")
@@ -798,6 +822,7 @@ class Store:
                 self._save(
                     "entry",
                     {
+                        **({"id": entry_id} if entry_id else {}),
                         "ticket_id": timer["ticket_id"],
                         "start_at": timer["start_at"],
                         "end_at": now,
@@ -828,6 +853,61 @@ class Store:
                 },
             )
 
+    def _clock(self, action, at, auto=False, day=None):
+        """Clock in, out or working late on the work day that holds `at`, in the caller's
+        transaction. Returns the saved work day, or None when nothing changed."""
+        zone = self.settings()["timezone"]
+        day = day or WH.local_day(at, zone).isoformat()
+        record = self.read("workday", day) or {"date": day}
+        if action == "in":
+            spans = WH.clock_in(record, at)
+            if spans == record.get("spans"):
+                return None
+            patch = {"spans": spans, "auto_out": 0}
+        elif action == "out":
+            if not WH.on_clock(record):
+                if auto:
+                    return None
+                raise ValueError("You are not clocked in.")
+            patch = {"spans": WH.clock_out(record, at), "auto_out": 1 if auto else 0}
+        else:
+            patch = {"late": 1 if action == "late" else 0}
+        return self._save("workday", {"id": day, "date": day, **patch})
+
+    def auto_stop(self, now=None):
+        """Stop the timer and close open work days whose cut-off has passed (D-092).
+
+        Uses the persisted start times, so a timer left running while DayFrame was closed
+        stops at its cut-off rather than when DayFrame opens again. Returns what stopped.
+        """
+        now = int(time.time() * 1000) if now is None else now
+        with self.atomic():
+            schedule = self.read("schedule", WH.SCHEDULE_ID)
+            if not schedule or not schedule["enabled"] or not schedule["auto_stop"]:
+                return {"timer": None, "days": []}
+            zone = self.settings()["timezone"]
+            stopped = None
+            timer = self.read("timer", "active")
+            if timer and timer["start_at"]:
+                day = WH.local_day(timer["start_at"], zone).isoformat()
+                cut, reason = WH.cutoff(schedule, self.read("workday", day), timer["start_at"], zone)
+                if cut is not None and now >= cut:
+                    entry_id = WH.auto_entry_id(timer)
+                    self.timer_action("stop", now=max(cut, timer["start_at"]), entry_id=entry_id)
+                    stopped = {
+                        "at": cut,
+                        "reason": reason,
+                        "entry_id": entry_id,
+                        "ticket_id": timer["ticket_id"],
+                    }
+            closed = []
+            for record in self.list("workday"):
+                cut, reason = WH.clock_cutoff(schedule, record, zone)
+                if cut is not None and now >= cut:
+                    self._clock("out", cut, auto=True, day=record["id"])
+                    closed.append({"date": record["id"], "at": cut, "reason": reason})
+            return {"timer": stopped, "days": closed}
+
     def command(self, method, payload=None):
         p = payload or {}
         self.auth()
@@ -836,7 +916,15 @@ class Store:
         if method == "settings.save":
             return self.settings(p)
         if method == "timer.action":
-            return self.timer_action(p["action"], p.get("ticket_id"))
+            with self.atomic():
+                result = self.timer_action(p["action"], p.get("ticket_id"))
+                # The timer is mainly for work: starting it clocks in when work hours are on.
+                schedule = self.read("schedule", WH.SCHEDULE_ID)
+                if p["action"] == "start" and schedule and schedule["enabled"]:
+                    self._clock("in", result["start_at"])
+                return result
+        if method == "work.auto_stop":
+            return self.auto_stop(p.get("now"))
         if method == "examples.load":
             return self.load_examples()
         if method == "demo.load":
@@ -1141,6 +1229,50 @@ class Store:
                 )
             if method == "time.add":
                 return self._save("entry", {**p, "device_id": self.account["device_id"]})
+            if method == "time.split":
+                # One session becomes several, end to end; the first part keeps the original id.
+                entry = self.read("entry", p["id"])
+                if not entry:
+                    raise ValueError("That session no longer exists.")
+                parts = []
+                for index, (start, end, piece) in enumerate(WH.split_entry(entry, p["pieces"])):
+                    parts.append(
+                        self._save(
+                            "entry",
+                            {
+                                **({"id": entry["id"]} if index == 0 else {}),
+                                "ticket_id": piece.get("ticket_id", ""),
+                                "start_at": start,
+                                "end_at": end,
+                                "note": D.text(piece.get("note", ""), 500),
+                                "device_id": entry["device_id"],
+                            },
+                        )
+                    )
+                return parts
+            if method == "schedule.save":
+                return self._save("schedule", {**p, "id": WH.SCHEDULE_ID})
+            if method == "workday.clock":
+                if p.get("action") not in ("in", "out", "late", "on_time"):
+                    raise ValueError("Clock in, clock out or work late.")
+                at = int(time.time() * 1000)
+                if p["action"] == "out":
+                    # Clocking out ends the work timer too.
+                    timer = self.read("timer", "active")
+                    if timer and timer["start_at"]:
+                        self.timer_action("stop", now=max(at, timer["start_at"]))
+                return self._clock(p["action"], at, day=p.get("date"))
+            if method == "workday.save":
+                if not p.get("id") or p.get("date", p["id"]) != p["id"]:
+                    raise ValueError("A work day is saved under its date.")
+                D.calendar_date(p["id"])
+                return self._save("workday", {**p, "date": p["id"]})
+            if method == "workweek.save":
+                D.calendar_date(p.get("week_start", ""))
+                return self._save(
+                    "workweek",
+                    {**p, "id": p["week_start"], "updated_at": int(time.time() * 1000)},
+                )
             raise ValueError("Unsupported action.")
 
     def backup(self, destination):

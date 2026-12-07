@@ -402,6 +402,10 @@ So DayFrame does not submit claims. The owner chose (2026-12-03) a simple receip
 
 Owner decisions D-092 to D-094.
 
+### Progress (2026-12-07, local branch `foundations`, not merged or released)
+
+Built and tested from source on Windows (UI tests offscreen): everything listed below. Not yet: opening the Excel file in Microsoft Excel itself, and seeing the warning and stop notifications on a real desktop.
+
 - **Records (schema 10, synced):** `schedule` (one record: hours and breaks per weekday, hard stop, warning minutes, auto-stop switch), `workday` (one per date: clock in, clock out, working late, clocked out automatically, note) and `workweek` (one per Sunday: the written summary). The hub validates them like other records, so it needs the schema 10 update before a client syncs them.
 - **Rules (`core/workhours.py`):** the plan for a day, the cut-off for a running timer (end time unless working late, then the hard stop; four hours after a start past the hard stop), the warning time, worked time with scheduled breaks taken out, and "on the clock".
 - **Commands:** `schedule.save`, `workday.clock` (in, out, late), `workday.save`, `work.auto_stop` (stops the timer at the cut-off with an entry id derived from the timer, so two devices stopping the same timer write the same entry), `time.split` and `workweek.save`. Starting a timer clocks in.

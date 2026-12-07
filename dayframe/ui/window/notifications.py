@@ -20,7 +20,7 @@ from ..widgets import button
 
 CHECK_EVERY_MS = 30_000
 MENU_ITEMS = 15
-GLYPHS = {"reminder": "bell", "system": "info-circle"}
+GLYPHS = {"reminder": "bell", "system": "info-circle", "work": "business-time"}
 
 
 def local_time(milliseconds, zone):
@@ -183,3 +183,5 @@ class NotificationsMixin:
                 self.quick_add("event", record)
         elif kind == "ticket" and self.find_ticket(record_id):
             self.open_ticket_details(record_id)
+        elif kind == "work":
+            self.open_work_notice(record_id)

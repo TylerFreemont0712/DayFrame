@@ -195,7 +195,7 @@ D-091: 楽楽精算 support is a device-only Receipts section: receipt files and
 
 D-092: Work hours ("on the clock"). The owner sets weekly hours with breaks, a hard stop and an end-of-day warning; the schedule is a synced record so every device stops the timer the same way. Clock in/out records the real work day, one span per date. Starting a timer clocks in; clocking out stops the timer. Ten minutes before the end time DayFrame warns with a Working late button. Without it, the timer stops at the end time and the day is clocked out. Working late extends to the hard stop (default 22:00), which always stops it. A timer started after the hard stop stops four hours later. Stops use persisted timestamps, so a timer left running while DayFrame was closed or the PC slept ends at the cut-off, not when DayFrame next opens.
 
-D-093: The unassigned timer is called General work. Time without a ticket or without a note collects in To describe on the Time page, where it is described, assigned to a ticket or split across several tickets.
+D-093: The unassigned timer is called General work. General work time that has no note yet collects in To describe on the Time page, where it is described, assigned to a ticket or split across several tickets.
 
 D-094: The weekly "What I did" sheet covers a Sunday-first week (as everywhere else) and shows hours worked against scheduled hours, time per project and ticket with notes, completed tickets and a written summary. It is reviewed on the Time page and saved as an Excel file, in English or Japanese. The summary is a synced record per week. DayFrame writes the .xlsx itself, so no new dependency is added.
 

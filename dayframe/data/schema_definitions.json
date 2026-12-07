@@ -466,5 +466,111 @@
       "device_only": 1,
       "archived": 0
     }
+  },
+  "schedule": {
+    "table": "work_schedules",
+    "fields": [
+      "enabled",
+      "days",
+      "hard_stop",
+      "warn_minutes",
+      "auto_stop"
+    ],
+    "defaults": {
+      "enabled": 0,
+      "days": [
+        null,
+        {
+          "start": "09:00",
+          "end": "18:00",
+          "breaks": [
+            [
+              "12:00",
+              "13:00"
+            ]
+          ]
+        },
+        {
+          "start": "09:00",
+          "end": "18:00",
+          "breaks": [
+            [
+              "12:00",
+              "13:00"
+            ]
+          ]
+        },
+        {
+          "start": "09:00",
+          "end": "18:00",
+          "breaks": [
+            [
+              "12:00",
+              "13:00"
+            ]
+          ]
+        },
+        {
+          "start": "09:00",
+          "end": "18:00",
+          "breaks": [
+            [
+              "12:00",
+              "13:00"
+            ]
+          ]
+        },
+        {
+          "start": "09:00",
+          "end": "18:00",
+          "breaks": [
+            [
+              "12:00",
+              "13:00"
+            ]
+          ]
+        },
+        null
+      ],
+      "hard_stop": "22:00",
+      "warn_minutes": 10,
+      "auto_stop": 1
+    },
+    "json": [
+      "days"
+    ]
+  },
+  "workday": {
+    "table": "work_days",
+    "fields": [
+      "date",
+      "spans",
+      "late",
+      "auto_out",
+      "note"
+    ],
+    "defaults": {
+      "date": "",
+      "spans": [],
+      "late": 0,
+      "auto_out": 0,
+      "note": ""
+    },
+    "json": [
+      "spans"
+    ]
+  },
+  "workweek": {
+    "table": "work_weeks",
+    "fields": [
+      "week_start",
+      "summary",
+      "updated_at"
+    ],
+    "defaults": {
+      "week_start": "",
+      "summary": "",
+      "updated_at": 0
+    }
   }
 }

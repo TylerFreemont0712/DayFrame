@@ -214,6 +214,8 @@ CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id
                             D.assert_acyclic(tickets, op["entity_id"], data["dependencies"])
                         if op["kind"] in ("repo", "changeset", "post", "attachment"):
                             D.check_code_relations(op["kind"], data, find)
+                        if op["kind"] in D.KEYED_KINDS:
+                            D.check_record_id(op["kind"], op["entity_id"], data)
                         if op["kind"] in D.LINKED_KINDS:
                             # Device-only files and receipts are never queued by a client; refuse one
                             # that arrives anyway.

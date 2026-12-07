@@ -238,6 +238,20 @@ Support editable manual time entries. Keep an audit trail for corrections. Show 
 
 Never silently double-count or discard overlapping sessions. Local validation and future cross-device sync must surface overlaps for review according to the selected timer policy.
 
+### TIME-05: work hours and the clock
+
+The owner sets work hours per weekday (Sunday first) with up to four breaks, a hard stop (default 22:00), how many minutes before the end of the day to warn (default 10) and whether the timer stops by itself. Work hours sync between devices. A clock button in the bottom bar shows On or Off the clock with the time worked today and offers Clock in, Clock out, Working late and Work hours…; it is hidden while work hours are off. Starting a timer clocks in; clocking out stops the timer. A day can have several clock-in periods; gaps and scheduled breaks are not counted as worked.
+
+Before the end of the day a notification (bell and desktop) says when the day ends, and a Working late button appears in the bottom bar. Without it, the timer stops at the end time and the day is clocked out; with it, both carry on until the hard stop, which always stops them. A timer started after the hard stop stops four hours later. Stops use the persisted start time, so a timer left running while DayFrame was closed or the computer slept ends at its cut-off and the notification says why. On the clock within work hours, outside breaks, with no timer for 15 minutes, DayFrame nudges once per idle stretch. Clock times of any day can be corrected from the weekly sheet.
+
+### TIME-06: General work and To describe
+
+The timer without a ticket is General work. General work without a note is listed under To describe on the Time page, with its count on the tab, where sessions are described, assigned to a ticket (several at once) or split into parts with their own ticket, minutes and note. Every session can be edited or split from the Sessions list.
+
+### TIME-07: weekly "What I did" sheet
+
+The Time page opens on Week: a Sunday-first week with previous/next and This week. It shows tiles for scheduled and worked hours (worked compared with the hours scheduled up to today), time on tickets, General work, completed tickets and sessions still to describe; a day table (hours, first in, last out, worked, tracked, on tickets, General work, late); time per ticket with the notes written on its sessions; tickets completed that week; and a written summary saved per week, which Draft from this week starts from the week's figures. Export to Excel writes an .xlsx with Summary, Days, Time per ticket and Sessions sheets, in English or Japanese.
+
 ## 10. Quick Add and search
 
 Quick Add is title-first and supports ticket and event types. Optional project/date/priority/estimate chips expand only as needed. Preserve drafts when switching views. A ticket requires a valid project or an explicitly defined personal inbox destination; settle the inbox policy during implementation.

@@ -32,11 +32,11 @@ Editor drafts block destructive navigation with Save/Discard/Cancel. Unrelated r
 
 ## Persistence and compatibility
 
-Each device has its own SQLite database, using foreign keys, WAL, schema version 9, normalized label/dependency tables, and atomic domain/outbox writes. Sequential migrations preserve saved records and password parameters while adding work blocks, event metadata and map relationships. Database import uses SQLite's backup API from a read-only source connection.
+Each device has its own SQLite database, using foreign keys, WAL, schema version 10, normalized label/dependency tables, and atomic domain/outbox writes. Sequential migrations preserve saved records and password parameters while adding work blocks, event metadata and map relationships. Database import uses SQLite's backup API from a read-only source connection.
 
 Native runtime paths are %LOCALAPPDATA%\TimeManager and $XDG_DATA_HOME/TimeManager. The source directory is never the default data directory. Window geometry and view settings are local preferences, not ticket entities.
 
-The hub synchronizes application-level changes between independent databases. The Python client and Python hub are integration-tested together. Schema 9 and sync protocol 1 are the current baseline. Schema 5 added repository and changeset records, schema 6 ticket lifecycle times, comments and screenshots, and schema 7 type details, reminders, section layout, related links, templates and files; a hub must be updated before clients sync these records. Schema 8 adds device-only receipts, which never sync, so the hub needs no change for it. Schema 9 adds section colors and section removal; sections with those fields need the updated hub, the same update schema 7 needs.
+The hub synchronizes application-level changes between independent databases. The Python client and Python hub are integration-tested together. Schema 10 and sync protocol 1 are the current baseline. Schema 5 added repository and changeset records, schema 6 ticket lifecycle times, comments and screenshots, and schema 7 type details, reminders, section layout, related links, templates and files; a hub must be updated before clients sync these records. Schema 8 adds device-only receipts, which never sync, so the hub needs no change for it. Schema 9 adds section colors and section removal; sections with those fields need the updated hub, the same update schema 7 needs. Schema 10 adds work hours, work days and weekly summaries, which sync and need the updated hub.
 
 ## Packaging and icons
 

@@ -133,6 +133,16 @@ The hub pages `/pull` responses at about 2.5 MB, so a page of file parts and scr
 
 Layout-only map edits use `map.save`, which accepts only section `x`, `y`, `width`, `height`, `placed` and placement `x`, `y`, so a move or resize can never reclassify a ticket. `section.group` creates a section and places the chosen tickets in it in one step.
 
+## Work hours in schema 10
+
+Three synced kinds hold work hours (D-092 to D-094):
+
+- `work_schedules` (kind `schedule`, one record with id `work`): `enabled`, `days` (seven day plans, Sunday first; each is null for a day off or `{"start", "end", "breaks": [[start, end], ...]}` with HH:MM times, up to four breaks in order inside the hours), `hard_stop` (HH:MM, at or after every day's end), `warn_minutes` (0–120) and `auto_stop`.
+- `work_days` (kind `workday`, id = the date): `spans`, the clock-in periods `[[in, out], ...]` in milliseconds and in order, with `out = 0` only on the last one while clocked in; `late` (Working late chosen that day), `auto_out` (the day was closed automatically) and `note`. Periods leave gaps, so clocking out at noon and back in at 19:00 counts neither the gap nor scheduled breaks.
+- `work_weeks` (kind `workweek`, id = the Sunday): `week_start`, `summary` (the written part of the weekly sheet, up to 100,000 characters) and `updated_at`.
+
+`timer.action` with `start` clocks in when work hours are on. `workday.clock` (in, out, late, on_time) and `workday.save` edit a day; clocking out also stops the timer. `work.auto_stop` stops the timer and closes open days whose cut-off has passed, using the persisted start times. The entry it writes has the id `auto-<device>-<start>`, so two devices that both stop the same timer write the same record and sync without a conflict. `time.split` turns one entry into several laid end to end (the first keeps the original id). Version 9 profiles migrate by adding the three tables; the hub must be updated before a client syncs them. Clear workspace removes them.
+
 ## Receipts in schema 8
 
 `receipts` (kind `receipt`) hold receipts for 楽楽精算 (D-091): date, amount, payee, category, purpose, invoice registration number (`T` and 13 digits, shape only), payment method, notes, an optional link to a ticket, event or project (`link_kind`, `link_id`), status (`to_submit`, `submitted`, `reimbursed`), the 楽楽精算 slip number, the submitted date, `created_at`, `device_only` and an archive flag. A receipt's files are `file` records with owner kind `receipt`, role `receipt` and `device_only = 1`.

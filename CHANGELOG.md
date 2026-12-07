@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add work hours (Time > Work hours…): hours and breaks per weekday, a hard stop and an end-of-day warning. A clock button in the bottom bar clocks in and out and shows today's worked time; starting a timer clocks in. Ten minutes before the end of the day DayFrame warns and offers Working late; otherwise the timer stops at the end time and you are clocked out, and the hard stop always stops it. A timer left running while DayFrame was closed ends at its cut-off. A nudge comes once when you are on the clock with no timer for 15 minutes. The database moves to schema 10; update the hub before syncing.
+- Call the timer without a ticket General work, and list General work without a note under To describe on the Time page, where it can be described, assigned to tickets or split into parts.
+- Add the weekly "What I did" sheet on the Time page: scheduled and worked hours, clock times per day, time per ticket with your notes, completed tickets and a written summary for the week, with Export to Excel in English or Japanese.
+
 - Show how many blockers are still open on tickets with several: "Blocked · 2 of 5 open" on Map and Kanban cards, in the inspector and on the ticket page. On the Map their links meet at one arrowhead with a junction dot, and hovering the card or the junction lists every blocker.
 - Draw Map links much faster on large maps (300 cards: from about 7 seconds to about 1.3), and redraw them at most once a frame while dragging.
 - Link tickets from the Map. Drag the round handle on a card's right edge onto another card and hold for 1.5 seconds, then choose blocks, is blocked by, related, child or parent; with several cards selected the link applies to all of them, so five tickets can block one main ticket in one step. Add blockers…, Blocks… and Add related… on the card menu, and Edit links on the ticket page, open a searchable list instead. Related tickets never block; they show as grey dotted lines on the Map and under Related on the ticket page.

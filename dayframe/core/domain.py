@@ -11,6 +11,8 @@ from datetime import date, datetime, time, timedelta, timezone
 from importlib.resources import files
 from zoneinfo import ZoneInfo
 
+from . import workhours
+
 DEFINITIONS = json.loads(
     files("dayframe.data").joinpath("schema_definitions.json").read_text(encoding="utf-8")
 )
@@ -50,7 +52,20 @@ MAX_REMINDERS = 5
 MAX_REMINDER_MINUTES = 60 * 24 * 60
 # Kinds the snapshot carries; file parts hold file content and are read on demand.
 SNAPSHOT_KINDS = tuple(kind for kind, d in DEFINITIONS.items() if d.get("snapshot", True))
-SWITCH_FIELDS = ("archived", "pinned", "major", "manual", "paused", "placed", "device_only")
+# Work hours add enabled, auto_stop (schedule), late and auto_out (a work day).
+SWITCH_FIELDS = (
+    "archived",
+    "pinned",
+    "major",
+    "manual",
+    "paused",
+    "placed",
+    "device_only",
+    "enabled",
+    "auto_stop",
+    "late",
+    "auto_out",
+)
 
 
 def diff_size(value):
@@ -88,6 +103,7 @@ NUMBER_FIELDS = (
     "parts",
     "amount",
     "idx",
+    "warn_minutes",
 )
 
 
@@ -321,6 +337,10 @@ def validate(kind, data):
             reminders(value)
         elif key == "children":
             template_children(value)
+        elif key == "days":
+            workhours.check_days(value)
+        elif key == "spans":
+            workhours.check_spans(value)
         elif key == "data" and kind == "file_part":
             if not isinstance(value, str) or len(value) > MAX_ATTACHMENT_CHARS or set(value) - BASE64:
                 raise ValueError("Invalid file part.")
@@ -331,12 +351,15 @@ def validate(kind, data):
             if not isinstance(value, str) or diff_size(value) > MAX_DIFF_BYTES:
                 raise ValueError("This diff is too large to store and sync (limit about 200 KB).")
         else:
-            text(value, 100000 if key in ("body", "description") else 10000 if key == "notes" else 500)
+            text(
+                value,
+                100000 if key in ("body", "description", "summary") else 10000 if key == "notes" else 500,
+            )
     if "status" in data and data["status"] not in STATUSES:
         raise ValueError("Invalid status.")
     if "priority" in data and data["priority"] not in PRIORITIES:
         raise ValueError("Invalid priority.")
-    for key in ("date", "end_date", "due_date", "submitted_on"):
+    for key in ("date", "end_date", "due_date", "submitted_on", "week_start"):
         if key in data:
             calendar_date(data[key])
     if data.get("rule_field") and data["rule_field"] not in ("label", "component", "milestone"):
@@ -411,6 +434,16 @@ def validate(kind, data):
             raise ValueError("Link a receipt to a ticket, an event or a project.")
         if data.get("invoice_number") and not invoice_number(data["invoice_number"]):
             raise ValueError("An invoice registration number is T followed by 13 digits.")
+    if kind == "schedule":
+        if "hard_stop" in data and not workhours.clock(data["hard_stop"]):
+            raise ValueError("The hard stop must be a time such as 22:00.")
+        workhours.check_schedule(data)
+    if kind == "workday":
+        if "date" in data and not data["date"]:
+            raise ValueError("A work day needs its date.")
+    if kind == "workweek" and data.get("week_start"):
+        if date.fromisoformat(data["week_start"]).weekday() != 6:
+            raise ValueError("A week starts on a Sunday.")
     if kind == "section" and "color" in data and data["color"] not in SECTION_COLORS:
         raise ValueError("Choose one of the section colors.")
     if kind in ("file", "file_part") and "sha256" in data and not sha256_hex(data["sha256"]):
@@ -575,6 +608,21 @@ def check_code_relations(kind, data, find):
         ticket = find("ticket", data["ticket_id"])
         if not ticket or ticket["project_id"] != repo["project_id"]:
             raise ValueError("Choose a ticket from the repository's project.")
+
+
+# Work-hour records live under a fixed id so two devices writing the same day share one record.
+KEYED_KINDS = ("schedule", "workday", "workweek")
+
+
+def check_record_id(kind, record_id, data):
+    """Refuse a work-hour record stored under the wrong id; shared by Store and hub."""
+    expected = {
+        "schedule": workhours.SCHEDULE_ID,
+        "workday": data.get("date"),
+        "workweek": data.get("week_start"),
+    }.get(kind, record_id)
+    if record_id != expected:
+        raise ValueError("This record must be saved under " + str(expected) + ".")
 
 
 LINKED_KINDS = ("relation", "template", "file", "file_part", "receipt")

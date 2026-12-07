@@ -188,7 +188,7 @@ class TodayPage:
         if running:
             ms += max(0, int(time.time() * 1000) - timer["start_at"])
         self.home_focus_title.setText(
-            ticket["title"] if ticket and active else "Unassigned session" if active else "Start a timer"
+            ticket["title"] if ticket and active else "General work" if active else "Start a timer"
         )
         self.home_focus_title.setToolTip(ticket["title"] if ticket else "Open time tracking")
         self.home_focus_clock.setText(D.duration(ms))

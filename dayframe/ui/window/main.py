@@ -30,6 +30,7 @@ from .code_repo import CodeRepoViews
 from .tickets import TicketsPage
 from .files import FilesMixin
 from .notifications import NotificationsMixin
+from .workclock import WorkClockMixin
 
 
 class DayFrame(
@@ -49,6 +50,7 @@ class DayFrame(
     CaptureMixin,
     FilesMixin,
     NotificationsMixin,
+    WorkClockMixin,
     QMainWindow,
 ):
     def __init__(self, store):
