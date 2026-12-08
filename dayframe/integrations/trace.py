@@ -505,6 +505,15 @@ class Run:
         with self.lock:
             return any(r["first_byte"] is not None for r in self.rounds)
 
+    def partial(self):
+        """The answer text written before the answer ended early, or "" when the last round
+        was asking for tools rather than answering."""
+        with self.lock:
+            r = self._round()
+            if r is None or r["calling"] or self.outcome in ("answered", "length"):
+                return ""
+            return self.reply.strip()
+
     def keep_capture(self, client):
         """Move what the client captured for the Inspector into the run."""
         captured = getattr(client, "capture", None)

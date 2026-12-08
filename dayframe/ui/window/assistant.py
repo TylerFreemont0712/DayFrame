@@ -25,7 +25,15 @@ from ...integrations import llm
 from ...integrations import trace as T
 from ..code_dialogs import confirm
 from ..theme import CURRENT, icon
-from ..views.thinking import JumpChip, RunView, TextView, footer_details, footer_text, legacy_summary
+from ..views.thinking import (
+    JumpChip,
+    RunView,
+    TextView,
+    footer_details,
+    footer_text,
+    legacy_summary,
+    size_text,
+)
 from ..widgets import button, column, combo, error, fit_combo_width, label, panel, row, scroll
 
 SUGGESTIONS = (
@@ -48,6 +56,20 @@ FOLLOW_EVERY = 150
 RECENT_ITEMS = 80
 # Kept capability checks, one per server and model.
 MAX_CAPABILITIES = 6
+# How an answer that ended early is noted under it; each note offers Retry.
+ENDINGS = {
+    "stopped": "Stopped.",
+    "closed": "Stopped because DayFrame was closing.",
+    "logout": "Stopped when you logged out.",
+}
+PARTIAL = {
+    "stopped": "Incomplete: stopped before the answer was finished.",
+    "closed": "Incomplete: DayFrame was closing.",
+    "interrupted": "Incomplete: the connection to the local model was lost.",
+    "failed": "Incomplete.",
+}
+CONTINUE_TEXT = "Continue from where your last answer stopped."
+DAY_MS = 86_400_000
 STATS = (
     "model",
     "level",
@@ -258,6 +280,7 @@ class AssistantPage:
     # Page -----------------------------------------------------------------------------------
 
     def show_assistant(self):
+        self.prune_thinking()
         chat = self.current_chat()
         self.check_assistant()
         self.work_layout.addWidget(self.assistant_header(chat))
@@ -287,7 +310,7 @@ class AssistantPage:
         body.addWidget(holder)
         proposals = {p["id"]: p for p in chat["proposals"]}
         for item in items[start:]:
-            widget = self.assistant_item(item, proposals)
+            widget = self.assistant_item(item, proposals, item is items[-1])
             if widget is not None:
                 self.assistant_items.addWidget(widget)
         self.assistant_pending = QWidget()
@@ -374,6 +397,11 @@ class AssistantPage:
         if chat["id"] not in [c["id"] for c in chats]:
             items.insert(0, (chat["id"], chat["title"]))
         picker = combo(items, chat["id"])
+        sizes = {c["id"]: c.get("size") or 0 for c in chats}
+        for index in range(picker.count()):
+            size = sizes.get(picker.itemData(index))
+            if size:
+                picker.setItemData(index, size_text(size) + " on this device", Qt.ToolTipRole)
         picker.setAccessibleName("Conversation")
         picker.setMaximumWidth(320)
         fit_combo_width(picker)
@@ -392,7 +420,9 @@ class AssistantPage:
         parts.append(remove)
         return row(*parts)
 
-    def assistant_item(self, item, proposals):
+    def assistant_item(self, item, proposals, last=False):
+        """One transcript item's widget. The last item, when it is a note about an answer that
+        ended early or was cut at the length limit, offers Retry or Continue."""
         kind = item.get("type")
         if kind == "proposal":
             proposal = proposals.get(item["id"])
@@ -406,6 +436,18 @@ class AssistantPage:
         if kind in ("error", "note"):
             line = label(item["text"], "warning" if kind == "error" else "muted")
             line.setWordWrap(True)
+            if last and self.assistant_job is None and (item.get("retry") or item.get("continue")):
+                if item.get("retry"):
+                    again = button("Retry", self.retry_assistant, "redo")
+                    again.setToolTip("Ask the local AI the same question again")
+                else:
+                    again = button("Continue", self.continue_assistant, "angle-double-right")
+                    again.setToolTip("Ask the local AI to go on from where the answer stopped")
+                again.setObjectName("assistantRetry")
+                holder, layout = column(spacing=4)
+                layout.addWidget(line)
+                layout.addWidget(again, 0, Qt.AlignLeft)
+                return holder
             return line
         card = QFrame()
         card.setObjectName("postCard")
@@ -438,6 +480,10 @@ class AssistantPage:
         text = TextView(item.get("text", ""), markdown=True, name="answerText")
         text.setAccessibleName("Answer from the local AI")
         layout.addWidget(text)
+        if item.get("partial"):
+            cut = label(PARTIAL.get(item["partial"], PARTIAL["failed"]), "warning")
+            cut.setWordWrap(True)
+            layout.addWidget(cut)
         stats = item.get("stats")
         if stats:
             footer = label(footer_text(stats), "muted")
@@ -799,6 +845,8 @@ class AssistantPage:
         elif result.get("error"):
             trace.finish("interrupted" if trace.received() else "failed", result["error"])
         record = result.get("run") or trace.record()
+        if result.get("cancelled") or result.get("error"):
+            result["partial"] = trace.partial()
         items = self.answer_items(chat, record, result)
         chat["items"] += items
         self.save_chat(chat)
@@ -815,11 +863,19 @@ class AssistantPage:
             self.probe_ai(model)
 
     def answer_items(self, chat, record, result):
-        """The transcript items for a finished answer: its thinking, then the answer or what
-        stopped it, then its proposals. The model's messages join the conversation."""
+        """The transcript items for a finished answer: a note when the model changed, its
+        thinking, then the answer (or what it got to and what stopped it, with Retry), then its
+        proposals. Only a complete answer's messages join the conversation."""
         now = int(time.time() * 1000)
         summary = T.summary(record)
         items = []
+        model = record.get("model") or ""
+        if model and chat.get("model") and model != chat["model"]:
+            items.append(
+                {"type": "note", "text": "Now answering with %s (before: %s)." % (model, chat["model"])}
+            )
+        if model:
+            chat["model"] = model
         if any(r["kind"] != "answer" for r in summary["rows"]) or summary["outcome"] != "answered":
             keep = self.data["settings"]["aiKeepThinking"]
             items.append(
@@ -830,19 +886,98 @@ class AssistantPage:
                     "summary": summary,
                 }
             )
-        if result.get("cancelled"):
-            items.append({"type": "note", "text": "Stopped."})
-        elif result.get("error"):
-            items.append({"type": "error", "text": result["error"]})
-            self.assistant_status = None
-            self.assistant_checked = 0.0
-        else:
-            chat["messages"].extend(result["messages"])
-            stats = {k: summary[k] for k in STATS}
-            items.append({"type": "assistant", "text": result["reply"], "at": now, "stats": stats})
-            chat["proposals"] += result["proposals"]
-            items += [{"type": "proposal", "id": p["id"]} for p in result["proposals"]]
+        stats = {k: summary[k] for k in STATS}
+        if result.get("cancelled") or result.get("error") or result.get("ended"):
+            if result.get("partial"):
+                items.append(
+                    {
+                        "type": "assistant",
+                        "text": result["partial"],
+                        "at": now,
+                        "stats": stats,
+                        "partial": summary["outcome"],
+                    }
+                )
+            if result.get("error"):
+                items.append({"type": "error", "text": result["error"], "retry": True})
+                self.assistant_status = None
+                self.assistant_checked = 0.0
+            else:
+                items.append(
+                    {"type": "note", "text": ENDINGS[result.get("ended") or "stopped"], "retry": True}
+                )
+            return items
+        chat["messages"].extend(result["messages"])
+        items.append({"type": "assistant", "text": result["reply"], "at": now, "stats": stats})
+        chat["proposals"] += result["proposals"]
+        items += [{"type": "proposal", "id": p["id"]} for p in result["proposals"]]
+        if result.get("outcome") == "length":
+            limit = whole(llm.launcher_presets(self.data["settings"]["aiLauncher"], model).get("n-predict"))
+            items.append(
+                {
+                    "type": "note",
+                    "text": "The answer reached the length limit%s and stops there."
+                    % (" of %s tokens" % "{:,}".format(limit) if limit else ""),
+                    "continue": True,
+                }
+            )
         return items
+
+    def keep_unfinished_answer(self, ended):
+        """Stop an answer in progress and keep what it had, when DayFrame closes ("closed") or
+        the owner logs out ("logout"); the worker's own result is then ignored."""
+        job = self.assistant_job
+        if not job or "trace" not in job:
+            return
+        self.assistant_job = None
+        job["client"].abort()
+        if not self.store.account or self.store.account["id"] != job["account"]:
+            return
+        trace = job["trace"]
+        trace.finish("closed" if ended == "closed" else "stopped")
+        chat = self.assistant_chat
+        if not chat or chat["id"] != job["chat_id"]:
+            chat = self.store.chat(job["chat_id"])
+        if chat is None:
+            return
+        record = trace.record()
+        items = self.answer_items(chat, record, {"ended": ended, "partial": trace.partial()})
+        chat["items"] += items
+        self.save_chat(chat)
+        self.keep_run(chat, items, record)
+
+    def retry_assistant(self):
+        """Ask the conversation's last question again after an answer that ended early."""
+        if self.assistant_job:
+            self.toast.setText("Wait for the current answer, or press Stop")
+            return
+        chat = self.current_chat()
+        if not chat["messages"] or chat["messages"][-1].get("role") != "user":
+            text = next((i["text"] for i in reversed(chat["items"]) if i.get("type") == "user"), "")
+            if text:
+                self.send_assistant(text)
+            return
+        try:
+            client = self.ai_client()
+        except ValueError as exc:
+            error(self, exc)
+            return
+        self.ask_assistant(chat, client)
+
+    def continue_assistant(self):
+        self.send_assistant(CONTINUE_TEXT)
+
+    def prune_thinking(self):
+        """Remove kept thinking older than the retention setting, once per sign-in."""
+        account = (self.store.account or {}).get("id")
+        days = self.data["settings"]["aiThinkingDays"]
+        if not account or not days or self.__dict__.get("_pruned") == account:
+            return
+        self.__dict__["_pruned"] = account
+        try:
+            self.store.remove_runs(before=int(time.time() * 1000) - days * DAY_MS)
+        except ValueError:
+            pass
 
     def keep_run(self, chat, items, record):
         """Keep the answer's full run when its thinking item points at it."""
@@ -875,7 +1010,7 @@ class AssistantPage:
                 self.assistant_jump.show_if(False)
             proposals = {p["id"]: p for p in chat["proposals"]}
             for item in items:
-                widget = self.assistant_item(item, proposals)
+                widget = self.assistant_item(item, proposals, item is chat["items"][-1])
                 if widget is not None:
                     self.assistant_items.addWidget(widget)
             self.fill_pending_row()

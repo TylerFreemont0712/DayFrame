@@ -173,6 +173,7 @@ class AccountMixin:
         if self.jobs:
             self.toast.setText("Wait for the current operation before logging out.")
             return
+        self.keep_unfinished_answer("logout")
         try:
             self.store.logout()
         except Exception as exc:

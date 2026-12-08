@@ -1305,7 +1305,9 @@ class WindowTests(unittest.TestCase):
         self.settle()
         QTest.keyClick(self.w.assistant_input, Qt.Key_Escape)
         self.wait(lambda: self.w.assistant_job is None)
-        self.assertEqual(self.w.assistant_chat["items"][-1], {"type": "note", "text": "Stopped."})
+        self.assertEqual(
+            self.w.assistant_chat["items"][-1], {"type": "note", "text": "Stopped.", "retry": True}
+        )
 
     def test_old_thinking_and_the_capability_check(self):
         from dayframe.ui.views.thinking import RunView, TextView
@@ -1423,10 +1425,97 @@ class WindowTests(unittest.TestCase):
         self.settle()
         self.w.stop_assistant()
         self.wait(lambda: self.w.assistant_job is None)
-        self.assertEqual(self.w.assistant_chat["items"][-1], {"type": "note", "text": "Stopped."})
+        self.assertEqual(
+            self.w.assistant_chat["items"][-1], {"type": "note", "text": "Stopped.", "retry": True}
+        )
         self.w.logout()
         self.assertIsNone(self.w.assistant_chat)
         self.assertIsNone(self.w.assistant_status)
+
+    def test_answers_that_end_early_keep_what_they_had_and_offer_retry(self):
+        from PySide6.QtWidgets import QPushButton
+
+        def button(text):
+            found = [b for b in self.w.findChildren(QPushButton) if b.isVisible() and b.text() == text]
+            return found[0] if found else None
+
+        self.w.navigate("Assistant")
+        # A lost connection keeps the words that arrived and offers Retry.
+        self.fake.script = [{"content": "Half of the answer", "drop": True}]
+        self.w.send_assistant("Tell me everything")
+        self.wait(lambda: self.w.assistant_job is None)
+        chat = self.w.assistant_chat
+        partial, failed = chat["items"][-2:]
+        self.assertEqual((partial["text"], partial["partial"]), ("Half of t", "interrupted"))
+        self.assertEqual((failed["type"], failed["retry"]), ("error", True))
+        self.assertEqual(chat["messages"][-1]["role"], "user", "a broken answer is not sent back")
+        self.fake.script = [{"content": "The whole answer."}]
+        button("Retry").click()
+        self.wait(lambda: self.w.assistant_job is None)
+        self.assertEqual(self.fake.requests[-1]["messages"][-1]["content"], "Tell me everything")
+        self.assertEqual(chat["items"][-1]["text"], "The whole answer.")
+        self.assertIsNone(button("Retry"), "only the latest note offers Retry")
+
+        # The length limit offers Continue; the model changing gets a note.
+        chat["model"] = "older-model"
+        self.fake.script = [{"content": "A very long list", "finish": "length"}]
+        self.w.send_assistant("List it all")
+        self.wait(lambda: self.w.assistant_job is None)
+        self.assertEqual(
+            [i["text"] for i in chat["items"] if i["type"] == "note"][-2:],
+            [
+                "Now answering with test-model (before: older-model).",
+                "The answer reached the length limit and stops there.",
+            ],
+        )
+        self.assertEqual(chat["messages"][-1]["content"], "A very long list")
+        button("Continue").click()
+        self.wait(lambda: self.w.assistant_job is None)
+        self.assertEqual(self.fake.requests[-1]["messages"][-2]["content"], "A very long list")
+        self.assertIn("Continue from where", self.fake.requests[-1]["messages"][-1]["content"])
+
+        # Closing DayFrame during an answer keeps the thinking it had.
+        self.fake.script = [{"reasoning": "Working through the plan carefully", "hold": True}]
+        self.w.send_assistant("Plan my week")
+        self.wait(lambda: self.w.assistant_job and self.w.assistant_job["trace"].thinking_so_far())
+        self.w.close()
+        kept = self.s.chat(chat["id"])
+        self.assertEqual(
+            kept["items"][-1],
+            {"type": "note", "text": "Stopped because DayFrame was closing.", "retry": True},
+        )
+        thinking = kept["items"][-2]
+        self.assertEqual(thinking["summary"]["outcome"], "closed")
+        self.assertIn("Working", self.s.run(thinking["run"])["steps"][0]["text"])
+
+    def test_thinking_is_removed_after_its_time_and_on_request(self):
+        from dayframe.ui.views import settings_panel
+
+        day = 86_400_000
+        now = int(time.time() * 1000)
+        self.s.save_chat({"id": "c", "title": "Kept", "messages": [], "proposals": [], "items": []})
+        for name, age in (("old", 40), ("week", 10), ("new", 1)):
+            self.s.save_run("c", {"id": name, "started_at": now - age * day, "steps": []})
+        self.s.settings({"aiThinkingDays": 30})
+        self.w.data = self.s.snapshot()
+        self.w.navigate("Assistant")
+        self.assertEqual([r["id"] for r in self.s.runs("c")], ["week", "new"])
+        self.w.settings_section = "integrations"
+        self.w.navigate("Settings")
+        panel = self.w.settings_panel
+        self.assertIn("on this device", panel.ai_kept.text())
+        panel.ai_remove_age.setCurrentIndex(panel.ai_remove_age.findData(7))
+        original = settings_panel.confirm
+        settings_panel.confirm = lambda *args, **kwargs: True
+        try:
+            panel.remove_old_thinking()
+        finally:
+            settings_panel.confirm = original
+        self.assertEqual([r["id"] for r in self.s.runs("c")], ["new"])
+        self.assertIsNotNone(self.s.chat("c"), "the conversation stays")
+        panel.fields["aiKeepThinking"].setChecked(False)
+        panel.apply_ai_thinking()
+        self.assertFalse(self.s.settings()["aiKeepThinking"])
 
     def test_settings_and_weekly_summary_draft(self):
         from PySide6.QtWidgets import QLineEdit, QPlainTextEdit

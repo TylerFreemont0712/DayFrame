@@ -87,7 +87,7 @@ Import direction is one way: `ui → sync → data → core`, `ui → code → c
 | tracking.py | `TimePage` | `show_time` with Week (weekly sheet, summary, Export to Excel with the 工数 sheet, clock-time corrections), Timesheet (from workcodes.py), To describe (describe, assign, codes, split General work) and Sessions (Needs review, edit, codes, split, `remove_time` with Undo); manual time entry dialog with PJCD and 業務CD |
 | workcodes.py | `WorkCodesMixin` | the code library (`open_code_library`, `save_work_code`, `remove_work_codes`, project and General work defaults), `set_session_codes` and `apply_session_codes` with Undo, the Time page's Timesheet view (`time_timesheet_view`, row sessions, Copy, Export to Excel) |
 | workclock.py | `WorkClockMixin` | bottom-bar clock button and Working late, `work_tick` (automatic stop, end-of-day warning, idle nudge), work notices, the Work hours dialog |
-| assistant.py | `AssistantPage` | `show_assistant`, connection status and Start LLMLauncher, conversations (stored on the device), sending, Stop, Esc and Answer now, the live status and thinking timeline, run records (`keep_run`), the capability check, proposal cards (Apply, Skip, Apply all, Undo), `draft_summary_with_ai` for the Time page |
+| assistant.py | `AssistantPage` | `show_assistant`, connection status and Start LLMLauncher, conversations (stored on the device), sending, Stop, Esc and Answer now, the live status and thinking timeline, run records (`keep_run`), Retry and Continue, keeping an unfinished answer on close or log out (`keep_unfinished_answer`), thinking retention, the capability check, proposal cards (Apply, Skip, Apply all, Undo), `draft_summary_with_ai` for the Time page |
 | receipts.py | `ReceiptsPage` | `show_receipts` (rail entry only when turned on), adding receipts with the already-stored check, saving, status, remove with Undo, copy buttons and Copy all, Open 楽楽精算 |
 | translate.py | `TranslatePage` | `show_translate` (rail entry below Code), LocForge status, new jobs (reading files, JobIntakeDialog, one transaction), the LocForge queue (`locforge_task`: one command at a time), send, Translate, QA, export, Draft with local AI (`draft_job`, `stop_draft`), progress refresh, job form, steps, delivery and archive |
 | settings.py | `SettingsPage` | Settings host, backup, clear workspace, conflict review, automatic and manual sync |
@@ -136,7 +136,7 @@ Each widget in `ui/views/` takes the window as its first argument and stores it 
 | diff_view.py `ChangeBrowser`, `DiffCanvas`, `StatBar` | code.py, code_repo.py | none; state dict owned by the page |
 | commit_graph.py `CommitGraph` | code_repo.py | none |
 | code_cards.py `TicketCards`, `ChangesetStrip` | code.py | `data`, `code_ticket`, `code_item` |
-| settings_panel.py `SettingsPanel` | settings.py | `execute`, `build_shell`, `refresh`, `backup`, `clear_workspace`, `sync_now`, `sync_finished`, `run_async`, `review_conflict`, `change_local_password`, `logout`, `settings_section`, `github_token`, `set_github_token`, `assistant_status` |
+| settings_panel.py `SettingsPanel` | settings.py | `execute`, `build_shell`, `refresh`, `backup`, `clear_workspace`, `sync_now`, `sync_finished`, `run_async`, `review_conflict`, `change_local_password`, `logout`, `settings_section`, `github_token`, `set_github_token`, `assistant_status`, `store` (kept thinking size and removal) |
 
 ## Writes: one path into the database
 

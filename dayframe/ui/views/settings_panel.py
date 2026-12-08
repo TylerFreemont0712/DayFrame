@@ -1,5 +1,7 @@
 """Focused settings pages with a shared category menu."""
 
+import time
+
 from PySide6.QtCore import Qt, QSize, QTime, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
@@ -46,6 +48,7 @@ from ..color_picker import ColorSwatchButton, PalettePreview
 from ..theme import SUGGESTED_MONO_FONTS, SUGGESTED_UI_FONTS, apply_theme, icon, installed_families
 from ..widgets import label, button, column, row, panel, scroll, combo, fit_text_width
 from ..zone_picker import ZonePicker
+from .thinking import size_text
 
 WINDOW_SIZES = ((1280, 800), (1440, 900), (1600, 1000))
 
@@ -999,6 +1002,78 @@ class SettingsPanel(QWidget):
                 button("Start LLMLauncher", self.start_local_ai, "play"),
                 None,
             )
+        )
+        self.build_ai_thinking(body)
+
+    def build_ai_thinking(self, body):
+        settings = self.window.data["settings"]
+        layout, form = self.form(body, "Assistant thinking")
+        keep = self.field(
+            form, "", "aiKeepThinking", QCheckBox("Keep each answer's full thinking and tool data")
+        )
+        keep.setChecked(settings["aiKeepThinking"])
+        self.field(
+            form,
+            "Remove thinking after",
+            "aiThinkingDays",
+            combo(PREFS.AI_THINKING_DAYS, settings["aiThinkingDays"]),
+        )
+        self.ai_kept = label("", "muted")
+        self.ai_kept.setWordWrap(True)
+        layout.addWidget(self.ai_kept)
+        self.show_kept_thinking()
+        layout.addWidget(
+            label(
+                "Thinking stays on this device and can quote your work. Removing it keeps the "
+                "conversations, their answers and the folded summaries.",
+                "muted",
+            )
+        )
+        self.ai_remove_age = combo(
+            ((7, "1 week"), (30, "1 month"), (90, "3 months"), (365, "1 year"), (0, "any age")), 30
+        )
+        self.ai_remove_age.setAccessibleName("Age of the thinking to remove")
+        layout.addWidget(
+            row(
+                label("Remove thinking older than", "muted"),
+                self.ai_remove_age,
+                button("Remove…", self.remove_old_thinking, "trash-alt"),
+                None,
+            )
+        )
+        body.addWidget(row(button("Apply thinking settings", self.apply_ai_thinking, "check", True), None))
+
+    def show_kept_thinking(self):
+        size = self.window.store.runs_size()
+        self.ai_kept.setText(
+            "Thinking kept on this device: %s." % size_text(size) if size else "No thinking is kept yet."
+        )
+
+    def apply_ai_thinking(self):
+        self.save_preferences(
+            {
+                "aiKeepThinking": self.fields["aiKeepThinking"].isChecked(),
+                "aiThinkingDays": self.fields["aiThinkingDays"].currentData(),
+            }
+        )
+
+    def remove_old_thinking(self):
+        days = self.ai_remove_age.currentData()
+        now = int(time.time() * 1000)
+        before = now - days * 86_400_000 if days else now + 1
+        older = "older than " + self.ai_remove_age.currentText() if days else "of every answer"
+        if not confirm(
+            self.window,
+            "Remove thinking",
+            "Remove the kept thinking %s from this device? Conversations, answers and their folded "
+            "summaries stay." % older,
+            action="Remove",
+        ):
+            return
+        removed = self.window.store.remove_runs(before=before)
+        self.show_kept_thinking()
+        self.window.toast.setText(
+            "Removed the thinking of %d answer%s" % (removed, "" if removed == 1 else "s")
         )
 
     def ai_note(self, text):

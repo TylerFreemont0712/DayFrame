@@ -230,7 +230,9 @@ class DayFrame(
         return True
 
     def closeEvent(self, event):
-        # A local AI answer can take minutes and never touches the database: stop it.
+        # A local AI answer can take minutes and never touches the database: stop it, keeping
+        # what it had so far.
+        self.keep_unfinished_answer("closed")
         self.abort_assistant()
         self.stop_draft(quiet=True)
         if self.jobs:

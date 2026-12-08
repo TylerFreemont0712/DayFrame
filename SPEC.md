@@ -356,6 +356,10 @@ Below, a timeline lists what the answer did, one row per step: each thought, tit
 
 Each answer's full record is kept on the device with its conversation (schema 14, up to 1 MB per answer) and the conversation keeps a summary of it, so the page opens without reading the records. Conversations made before this keep their old steps, shown in the same timeline. DayFrame checks once per model what the local server supports (streamed thinking, prompt progress, timings, turning thinking off, a thinking budget) and remembers it on the device.
 
+### AI-06: when an answer ends early
+
+An answer that is stopped, loses its connection or fails keeps the thinking and the words it got to: the words show as an incomplete answer, marked with the reason, and are not sent back to the model. A note says what happened (the error, "Stopped.", or "Stopped because DayFrame was closing" when DayFrame closes during an answer, or "Stopped when you logged out") with Retry, which asks the same question again; only the latest note offers it. An answer that reaches the model's length limit says so, with the limit from LLMLauncher's presets when known, and offers Continue, which asks the model to go on from where it stopped. A thought cut by the thinking budget is marked "cut at the thinking budget". Tool requests the model writes as unreadable JSON show their raw text in the tool row, and three of them end the answer with a clear note; the eight-round tool limit shows in the timeline. When the model changes between answers in a conversation, a note says which model answers now. The conversation picker shows each conversation's size on the device. Settings > Integrations > Assistant thinking holds "Keep each answer's full thinking and tool data" (on by default; off keeps only the folded summaries), "Remove thinking after" (keep it, a week, a month, three months or a year; applied when the Assistant page first opens after signing in), the size of the thinking kept, and Remove thinking older than… with a confirmation; removing thinking keeps the conversations, answers and summaries.
+
 ## 14c. Translation jobs and LocForge
 
 ### TRN-01: jobs
