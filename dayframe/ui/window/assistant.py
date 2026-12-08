@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -39,6 +39,7 @@ from ...integrations import llm
 from ...integrations import trace as T
 from ..theme import CURRENT, icon
 from ..views.conversations import ConversationList, FindBar
+from ..views.inspector import InspectorDialog
 from ..views.thinking import (
     JumpChip,
     RunView,
@@ -47,6 +48,8 @@ from ..views.thinking import (
     footer_details,
     footer_text,
     legacy_summary,
+    link_answer,
+    seconds_text,
 )
 from ..widgets import button, column, combo, error, fit_combo_width, label, panel, row, scroll
 
@@ -91,6 +94,11 @@ VERSION_NAMES = {
     "edit": "Edited",
 }
 DAY_MS = 86_400_000
+# An answer that took at least this many seconds is announced under the bell when it
+# finishes while the owner is elsewhere.
+SLOW_ANSWER = 30
+# Answers that keep the Inspector's data on this device, newest first.
+INSPECTED_ANSWERS = 5
 STATS = (
     "model",
     "level",
@@ -618,8 +626,43 @@ class AssistantPage:
         menu = QMenu(tool)
         menu.addAction(icon("copy"), "Copy answer", lambda: self.copy_answer(item))
         menu.addAction(icon("lightbulb"), "Copy with thinking", lambda: self.copy_answer(item, True))
+        if self.data["settings"]["aiInspector"]:
+            menu.addSeparator()
+            menu.addAction(
+                icon("microscope"),
+                "Inspect what was sent…",
+                lambda: QTimer.singleShot(0, lambda: self.inspect_answer(item)),
+            )
         tool.setMenu(menu)
         return tool
+
+    def answer_run_id(self, item):
+        """The kept run behind an answer: its own, or its turn's thinking."""
+        if item.get("run"):
+            return item["run"]
+        items = self.current_chat()["items"]
+        index = next((i for i, x in enumerate(items) if x is item), None)
+        for earlier in reversed(items[:index] if index is not None else []):
+            if earlier.get("type") in ("user", "assistant"):
+                break
+            if earlier.get("type") == "thinking" and earlier.get("run"):
+                return earlier["run"]
+        return ""
+
+    def inspect_answer(self, item):
+        run_id = self.answer_run_id(item)
+        record = self.store.run(run_id) if run_id else None
+        if not record or not record.get("inspect"):
+            self.toast.setText(
+                "The Inspector has nothing for this answer: it keeps the latest %d answers asked "
+                "while it is on." % INSPECTED_ANSWERS
+            )
+            return None
+        dialog = InspectorDialog(self, record, self.current_chat()["title"])
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.open()
+        self.assistant_inspector = dialog
+        return dialog
 
     def answer_level(self, chat):
         marks = self.turn_marks(chat)
@@ -689,8 +732,11 @@ class AssistantPage:
             outer.setContentsMargins(60, 0, 0, 0)
             outer.addWidget(card)
             return wrapper
-        text = TextView(item.get("text", ""), markdown=True, name="answerText")
+        text = TextView(
+            link_answer(item.get("text", ""), self.answer_link_keys()), markdown=True, name="answerText"
+        )
         text.setAccessibleName("Answer from the local AI")
+        text.anchorClicked.connect(self.open_answer_link)
         layout.addWidget(text)
         if item.get("partial"):
             cut = label(PARTIAL.get(item["partial"], PARTIAL["failed"]), "warning")
@@ -1453,6 +1499,7 @@ class AssistantPage:
         self.save_chat(chat)
         self.keep_run(chat, items, record)
         self.show_new_items(chat, items, result)
+        self.announce_answer(chat, record, result)
         model = trace.model or job["client"].model
         if (
             self.probe_after_answer
@@ -1477,8 +1524,8 @@ class AssistantPage:
             )
         if model:
             chat["model"] = model
+        keep = self.data["settings"]["aiKeepThinking"]
         if any(r["kind"] != "answer" for r in summary["rows"]) or summary["outcome"] != "answered":
-            keep = self.data["settings"]["aiKeepThinking"]
             items.append(
                 {
                     "type": "thinking",
@@ -1509,7 +1556,11 @@ class AssistantPage:
                 )
             return items
         chat["messages"].extend(result["messages"])
-        items.append({"type": "assistant", "text": result["reply"], "at": now, "stats": stats})
+        answer = {"type": "assistant", "text": result["reply"], "at": now, "stats": stats}
+        if keep and record.get("inspect"):
+            # An answer without thinking still points at its run for the Inspector.
+            answer["run"] = record["id"]
+        items.append(answer)
         chat["proposals"] += result["proposals"]
         items += [{"type": "proposal", "id": p["id"]} for p in result["proposals"]]
         if result.get("outcome") == "length":
@@ -1581,13 +1632,65 @@ class AssistantPage:
             pass
 
     def keep_run(self, chat, items, record):
-        """Keep the answer's full run when its thinking item points at it."""
-        if not any(i.get("type") == "thinking" and i.get("run") == record["id"] for i in items):
+        """Keep the answer's full run when its thinking or answer item points at it. Only the
+        latest answers keep what the Inspector shows."""
+        if not any(i.get("run") == record["id"] for i in items if i.get("type") in ("thinking", "assistant")):
             return
         try:
             self.store.save_run(chat["id"], T.fit(record))
         except ValueError as exc:
             self.toast.setText(str(exc))
+            return
+        if record.get("inspect"):
+            self.store.drop_inspected(keep=INSPECTED_ANSWERS)
+
+    def announce_answer(self, chat, record, result):
+        """A notice under the bell (and a desktop toast) when an answer that took a while
+        finishes while the owner is on another page, in another conversation or away from
+        DayFrame. A stopped answer is not announced."""
+        if (record.get("seconds") or 0) < SLOW_ANSWER or result.get("cancelled"):
+            return False
+        here = self.page == "Assistant" and self.assistant_chat is chat
+        if here and self.isActiveWindow() and not self.isMinimized():
+            return False
+        count = len(result.get("proposals") or [])
+        if result.get("error"):
+            title = "The local AI could not finish its answer"
+        elif record.get("outcome") == "length":
+            title = "The local AI's answer reached the length limit"
+        else:
+            title = "The local AI answered"
+        body = "“%s” · %s" % (chat["title"], seconds_text(record["seconds"]))
+        if count:
+            body += " · %d proposal%s" % (count, "" if count == 1 else "s")
+        return self.announce("assistant:" + record["id"], "assistant", title, body, "assistant:" + chat["id"])
+
+    def answer_link_keys(self):
+        """{"WRK-1A2B3C": ticket id} for linking ticket keys in answers, kept per snapshot."""
+        cached = getattr(self, "assistant_link_keys", None)
+        if cached is None or cached[0] is not self.data:
+            keys = {
+                W.ticket_key(self.data, t).upper(): t["id"]
+                for t in self.data["ticket"]
+                if not t.get("archived")
+            }
+            cached = self.assistant_link_keys = (self.data, keys)
+        return cached[1]
+
+    def open_answer_link(self, url):
+        """A link in an answer: a ticket key opens the ticket, a date the calendar on that
+        day, a web address the browser."""
+        if url.scheme() == "dayframe":
+            kind, _, value = url.path().partition("/")
+            if kind == "ticket":
+                if self.find_ticket(value):
+                    QTimer.singleShot(0, lambda: self.open_ticket(value))
+                else:
+                    self.toast.setText("That ticket is no longer in DayFrame")
+            elif kind == "day":
+                QTimer.singleShot(0, lambda: self.home_open_calendar(value))
+        elif url.scheme() in ("http", "https"):
+            QDesktopServices.openUrl(url)
 
     def show_new_items(self, chat, items, result):
         """Add the finished answer's items to the page without building it again."""

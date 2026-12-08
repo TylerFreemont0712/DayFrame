@@ -220,15 +220,7 @@ class WorkClockMixin:
                 )
 
     def notify_work(self, notice_id, title, body, target):
-        if self.store.add_notice(notice_id, "work", title, body, target):
-            self.update_bell()
-            from ...core import reminders as R
-            from .notifications import local_time
-
-            settings = self.data["settings"]
-            now = local_time(int(time.time() * 1000), settings["timezone"])
-            if not R.quiet(now, settings["quietStart"], settings["quietEnd"]):
-                self.notify_desktop([{"title": title, "body": body}])
+        self.announce(notice_id, "work", title, body, target)
 
     def open_work_notice(self, what):
         if what == "late":

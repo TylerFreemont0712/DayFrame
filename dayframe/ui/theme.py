@@ -182,6 +182,9 @@ def apply_theme(settings):
         (QPalette.ToolTipBase, c["panel"]),
         (QPalette.ToolTipText, c["text"]),
         (QPalette.PlaceholderText, c["muted"]),
+        # Links in Markdown (answers, ticket threads) follow the accent instead of plain blue.
+        (QPalette.Link, c["accent"]),
+        (QPalette.LinkVisited, c["accent"]),
         (QPalette.Light, c["raised"]),
         (QPalette.Midlight, c["line"]),
         (QPalette.Mid, c["line"]),

@@ -1013,6 +1013,28 @@ class ChatStoreTests(unittest.TestCase):
         self.s.command("workspace.clear")
         self.assertEqual(self.s.runs("c1"), [])
 
+    def test_only_the_latest_answers_keep_the_inspectors_data(self):
+        for n in range(7):
+            run = {
+                "id": "r%d" % n,
+                "started_at": 1000 * (n + 1),
+                "steps": [{"kind": "think", "text": "kept"}],
+            }
+            run["inspect"] = {"system": "s" * 500, "history": [], "responses": ["data: {}"]}
+            self.s.save_run("c", run)
+        self.s.save_run("c", {"id": "plain", "started_at": 99_000, "inspect": None})
+        before = {r["id"]: r["size"] for r in self.s.runs("c")}
+        self.assertEqual(self.s.drop_inspected(keep=5), 2)
+        self.assertIsNone(self.s.run("r0")["inspect"])
+        self.assertEqual(self.s.run("r0")["steps"][0]["text"], "kept", "the thinking stays")
+        self.assertIsNotNone(self.s.run("r2")["inspect"])
+        after = {r["id"]: r["size"] for r in self.s.runs("c")}
+        self.assertLess(after["r1"], before["r1"])
+        self.assertEqual(after["r6"], before["r6"])
+        self.assertEqual(self.s.drop_inspected(keep=5), 0)
+        self.assertEqual(self.s.drop_inspected(keep=0), 5)
+        self.assertIsNone(self.s.run("r6")["inspect"])
+
     def test_schema_13_profiles_gain_the_run_table(self):
         self.s.close()
         with closing(sqlite3.connect(self.root / "timemanager.db")) as db:
@@ -1065,6 +1087,67 @@ class ChatStoreTests(unittest.TestCase):
         self.s.login("owner", "pw")
         self.s.save_chat({"id": "c", "messages": []})
         self.assertEqual(len(self.s.chats()), 1)
+
+
+class AnswerLinkTests(unittest.TestCase):
+    def test_ticket_keys_and_dates_become_links_outside_code(self):
+        from dayframe.ui.views.inspector import context_rows, history_text, round_rows
+        from dayframe.ui.views.thinking import link_answer
+
+        keys = {"WRK-1A2B3C": "t-1"}
+        text = (
+            "WRK-1A2B3C and wrk-1a2b3c are due 2026-12-09; XYZ-123456 is not ours, nor 2026-13-40 "
+            "or 2026-12-09T10:00.\n`WRK-1A2B3C` [WRK-1A2B3C](https://x.test/2026-12-09)\n"
+            "```\nWRK-1A2B3C 2026-12-09\n```\n| Ticket | Due |\n|---|---|\n| WRK-1A2B3C | 2026-12-09 |"
+        )
+        linked = link_answer(text, keys)
+        self.assertEqual(linked.count("(dayframe:ticket/t-1)"), 3)
+        self.assertEqual(linked.count("(dayframe:day/2026-12-09)"), 2)
+        self.assertIn("[wrk-1a2b3c](dayframe:ticket/t-1)", linked)
+        self.assertIn("XYZ-123456 is not ours, nor 2026-13-40 or 2026-12-09T10:00", linked)
+        self.assertIn("`WRK-1A2B3C` [WRK-1A2B3C](https://x.test/2026-12-09)", linked)
+        self.assertIn("```\nWRK-1A2B3C 2026-12-09\n```", linked)
+        self.assertEqual(link_answer("", keys), "")
+
+        # The Inspector's tables and texts, from a run's sizes and rounds.
+        record = {
+            "sizes": {
+                "system": 600,
+                "notes": 0,
+                "tools": 3000,
+                "history": 2400,
+                "messages": 3,
+                "left_out": 2,
+            },
+            "rounds": [
+                {"n": 1, "prompt_tokens": 2000, "cached_tokens": 1500, "speed": 14.2, "finish": "tool_calls"},
+                {"n": 2, "final": True, "prompt_tokens": 2400, "finish": "stop"},
+            ],
+        }
+        parts = context_rows(record)
+        self.assertEqual([p[0] for p in parts], ["System message", "Tool list", "Conversation"])
+        self.assertEqual([p[3] for p in parts], [200, 1000, 800])
+        self.assertEqual(parts[2][1], "3 messages sent, 2 older left out")
+        rows = round_rows(record)
+        self.assertEqual(rows[0][:3], ("1", "2,000", "1,500"))
+        self.assertEqual(
+            (rows[0][6], rows[0][7], rows[1][0], rows[1][7]),
+            ("14.2 tok/s", "tool calls", "Final 2", "answered"),
+        )
+        sent = history_text(
+            [
+                {"role": "user", "content": "Due?"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"function": {"name": "find_tickets", "arguments": '{"text": "x"}'}}],
+                },
+                {"role": "tool", "tool_call_id": "c1", "content": "[]"},
+            ]
+        )
+        self.assertIn("── user\nDue?", sent)
+        self.assertIn('→ find_tickets {\n  "text": "x"\n}', sent)
+        self.assertIn("── tool (c1)\n[]", sent)
 
 
 class ThinkingViewTests(unittest.TestCase):
@@ -1709,6 +1792,86 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.s.chat(chat["id"])["title"], "Report date")
         self.assertEqual([r["id"] for r in self.s.runs(chat["id"])], run_ids)
         self.assertEqual(self.w.assistant_chat["id"], chat["id"])
+
+    def test_inspector_links_in_answers_and_slow_answer_notices(self):
+        from PySide6.QtCore import QUrl
+
+        from dayframe.ui.views.inspector import InspectorDialog
+        from dayframe.ui.views.thinking import TextView
+
+        self.w.execute("settings.save", {"aiInspector": True})
+        self.w.navigate("Assistant")
+        key = "WRK-" + self.report["id"][:6].upper()
+        self.fake.script = [
+            {"reasoning": "Look it up.", "tool_calls": [("find_tickets", {"text": "report"})]},
+            {"content": "%s is due on 2026-12-09." % key},
+        ]
+        self.w.send_assistant("When is the report due?")
+        self.wait(lambda: self.w.assistant_job is None)
+        chat = self.w.assistant_chat
+        answer = chat["items"][-1]
+        run_id = self.w.answer_run_id(answer)
+        self.assertTrue(run_id)
+        record = self.s.run(run_id)
+        self.assertIn("You are the assistant inside DayFrame", record["inspect"]["system"])
+        self.assertEqual(record["inspect"]["history"][-1]["content"], "When is the report due?")
+        self.assertEqual(len(record["inspect"]["responses"]), 2)
+
+        dialog = self.w.inspect_answer(answer)
+        self.assertIsInstance(dialog, InspectorDialog)
+        self.assertEqual(
+            [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())],
+            ["Context", "System message", "Conversation sent", "Tools and request", "Responses"],
+        )
+        self.assertEqual(dialog.rounds.rowCount(), 2)
+        self.assertIn("find_tickets", dialog.texts["Tools and request"])
+        self.assertIn("── Round 2", dialog.texts["Responses"])
+        dialog.close()
+        self.settle()
+
+        # An answer with no thinking still points at its run for the Inspector.
+        self.fake.script = [{"content": "Nothing else is due."}]
+        self.w.send_assistant("Anything else?")
+        self.wait(lambda: self.w.assistant_job is None)
+        plain = self.w.assistant_chat["items"][-1]
+        self.assertTrue(plain.get("run"))
+        self.assertIsNotNone(self.s.run(plain["run"])["inspect"])
+
+        # Ticket keys and dates in an answer are links to the ticket and the calendar day.
+        text = next(v for v in self.w.findChildren(TextView, "answerText") if key in v.toPlainText())
+        self.assertIn("dayframe:ticket/" + self.report["id"], text.toHtml())
+        self.assertIn("dayframe:day/2026-12-09", text.toHtml())
+        self.w.open_answer_link(QUrl("dayframe:ticket/" + self.report["id"]))
+        self.settle()
+        self.assertEqual((self.w.page, self.w.selected), ("Projects", self.report["id"]))
+        self.w.open_answer_link(QUrl("dayframe:day/2026-12-09"))
+        self.settle()
+        self.assertEqual((self.w.page, self.w.calendar_day), ("Calendar", "2026-12-09"))
+
+        # A slow answer that finishes while the owner is elsewhere is announced once.
+        slow = {"id": "slow-run", "seconds": 45, "outcome": "answered"}
+        self.assertTrue(self.w.announce_answer(chat, slow, {"proposals": [{}, {}]}))
+        self.assertFalse(self.w.announce_answer(chat, slow, {}))
+        self.assertFalse(self.w.announce_answer(chat, {"id": "quick", "seconds": 5}, {}))
+        self.assertFalse(self.w.announce_answer(chat, {"id": "stop", "seconds": 60}, {"cancelled": True}))
+        notice = self.s.notices(5)[0]
+        self.assertEqual((notice["source"], notice["title"]), ("assistant", "The local AI answered"))
+        self.assertEqual(notice["body"], "“When is the report due?” · 45 s · 2 proposals")
+        self.w.assistant_chat = None
+        self.w.open_notice(notice)
+        self.settle()
+        self.assertEqual((self.w.page, self.w.assistant_chat["id"]), ("Assistant", chat["id"]))
+
+        # Turning the Inspector off removes what it kept.
+        self.w.settings_section = "integrations"
+        self.w.navigate("Settings")
+        panel = self.w.settings_panel
+        self.assertTrue(panel.fields["aiInspector"].isChecked())
+        panel.fields["aiInspector"].setChecked(False)
+        panel.apply_ai_thinking()
+        self.assertFalse(self.s.settings()["aiInspector"])
+        self.assertIsNone(self.s.run(run_id)["inspect"])
+        self.assertIsNotNone(self.s.run(run_id), "the thinking stays")
 
     def test_thinking_is_removed_after_its_time_and_on_request(self):
         from dayframe.ui.views import settings_panel

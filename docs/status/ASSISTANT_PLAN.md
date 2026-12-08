@@ -1,6 +1,6 @@
 # Plan: the Assistant's thinking and chat
 
-Status: proposed, 2026-12-08. Nothing here is built yet. The owner asked for a full overhaul of how the Assistant page shows what the local AI is thinking and doing. This plan covers that and the rest of the chat experience around it. Owner decisions are collected at the end; the work is split into phases that can ship one at a time.
+Status: approved 2026-12-08 (D-101) and built from source in five waves the same day, unreleased. Each wave is covered by offscreen tests on Windows (see CURRENT_STATUS.md); the check against LLMLauncher's real server and model, and Linux Mint, are still to do. The owner asked for a full overhaul of how the Assistant page shows what the local AI is thinking and doing. This plan covers that and the rest of the chat experience around it. Owner decisions are collected at the end; the work is split into phases that can ship one at a time.
 
 ## Goals
 

@@ -1023,6 +1023,32 @@ class Store:
                 "DELETE FROM assistant_runs WHERE account_id=? AND created_at<?", (account["id"], before or 0)
             ).rowcount
 
+    def drop_inspected(self, keep=5):
+        """Clear the Inspector's data (what was sent and received) from all but the newest keep
+        runs that have it; the runs keep their thinking. Returns how many were cleared."""
+        with self.atomic():
+            account = self.auth()
+            old = [
+                row[0]
+                for row in self.db.execute(
+                    "SELECT id FROM assistant_runs WHERE account_id=? "
+                    "AND json_type(data,'$.inspect') IN ('object','array') "
+                    "ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?",
+                    (account["id"], max(0, int(keep))),
+                )
+            ]
+            for run_id in old:
+                self.db.execute(
+                    "UPDATE assistant_runs SET data=json_set(data,'$.inspect',json('null')) "
+                    "WHERE account_id=? AND id=?",
+                    (account["id"], run_id),
+                )
+                self.db.execute(
+                    "UPDATE assistant_runs SET size=length(CAST(data AS BLOB)) WHERE account_id=? AND id=?",
+                    (account["id"], run_id),
+                )
+            return len(old)
+
     def runs_size(self):
         """Bytes of kept thinking on this device for this account."""
         with self.lock:

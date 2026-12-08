@@ -20,7 +20,7 @@ from ..widgets import button
 
 CHECK_EVERY_MS = 30_000
 MENU_ITEMS = 15
-GLYPHS = {"reminder": "bell", "system": "info-circle", "work": "business-time"}
+GLYPHS = {"reminder": "bell", "system": "info-circle", "work": "business-time", "assistant": "robot"}
 
 
 def local_time(milliseconds, zone):
@@ -109,6 +109,18 @@ class NotificationsMixin:
         self.tray.showMessage(title, body, app_icon(), 10_000)
         return True
 
+    def announce(self, notice_id, source, title, body, target):
+        """Record a notice once, under the bell and as a desktop toast outside quiet hours;
+        False when it was already recorded."""
+        if not self.store.add_notice(notice_id, source, title, body, target):
+            return False
+        self.update_bell()
+        settings = self.data["settings"]
+        now = local_time(int(time.time() * 1000), settings["timezone"])
+        if not R.quiet(now, settings["quietStart"], settings["quietEnd"]):
+            self.notify_desktop([{"title": title, "body": body}])
+        return True
+
     def send_test_notification(self):
         now = int(time.time() * 1000)
         notice = {"title": "Test notification", "body": "Notifications from DayFrame appear like this."}
@@ -185,3 +197,6 @@ class NotificationsMixin:
             self.open_ticket_details(record_id)
         elif kind == "work":
             self.open_work_notice(record_id)
+        elif kind == "assistant":
+            self.open_chat(record_id)
+            self.navigate("Assistant")

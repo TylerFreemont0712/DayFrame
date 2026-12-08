@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date
 
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QTextCursor
@@ -284,6 +285,36 @@ def live_plain(text):
     text = re.sub(r"\*\*|__", "", text)
     text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)
     return text.rstrip("*#")
+
+
+# Code, existing links and web addresses stay as written; ticket keys and dates outside them
+# become links.
+_CODE = re.compile(r"(```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]+`)", re.S)
+_LINKABLE = re.compile(
+    r"(?P<link>!?\[[^\]\n]*\]\([^)\n]*\)|<[a-z]+:[^>\s]+>|https?://[^\s)>\]]+)"
+    r"|(?<![\w-])(?P<key>[A-Za-z0-9_]{1,16}-[0-9A-Fa-f]{6})(?![\w-])"
+    r"|(?<![\w-])(?P<day>\d{4}-\d{2}-\d{2})(?![\w-])"
+)
+
+
+def link_answer(text, keys):
+    """An answer's Markdown with ticket keys (keys: {"WRK-1A2B3C": ticket id}) and ISO dates
+    turned into dayframe:ticket/<id> and dayframe:day/<date> links, outside code and links."""
+
+    def swap(match):
+        if match["key"]:
+            ticket = keys.get(match["key"].upper())
+            return "[%s](dayframe:ticket/%s)" % (match["key"], ticket) if ticket else match[0]
+        if match["day"]:
+            try:
+                date.fromisoformat(match["day"])
+            except ValueError:
+                return match[0]
+            return "[%s](dayframe:day/%s)" % (match["day"], match["day"])
+        return match[0]
+
+    parts = _CODE.split(text or "")
+    return "".join(part if index % 2 else _LINKABLE.sub(swap, part) for index, part in enumerate(parts))
 
 
 def pretty(text):

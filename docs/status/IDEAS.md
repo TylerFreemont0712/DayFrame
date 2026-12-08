@@ -65,12 +65,12 @@ Why: recurring kinds of work (release checklists, bug triage, weekly chores) cur
 
 ## Owner requests, 2026-12-08
 
-**Proposed.** The phased design and the open owner decisions are in [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md).
+**Accepted (D-101) and delivered unreleased.** The phased design is in [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md); not yet checked against LLMLauncher's real server.
 
-- **proposed** A truthful live status for the Assistant: model loading, reading the conversation, thinking with token counts, budget and speed, tools, writing.
-- **proposed** A thinking timeline: titled thoughts in full, tool calls with their arguments and results, rounds, and time and token figures per answer.
-- **proposed** Thinking levels, Answer now, Think harder, Regenerate, and edit and resend.
-- **proposed** Copy, export, find, a better conversation list and an opt-in request Inspector for the Assistant.
+- A truthful live status for the Assistant: model loading, reading the conversation, thinking with token counts, budget and speed, tools, writing.
+- A thinking timeline: titled thoughts in full, tool calls with their arguments and results, rounds, and time and token figures per answer.
+- Thinking levels, Answer now, Think harder, Ask again, and edit and resend.
+- Copy, export, find, a better conversation list, links in answers, slow-answer notices and an opt-in request Inspector for the Assistant.
 
 ## Planned and previously requested work
 

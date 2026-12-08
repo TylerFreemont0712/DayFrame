@@ -1037,6 +1037,15 @@ class SettingsPanel(QWidget):
             form, "", "aiKeepThinking", QCheckBox("Keep each answer's full thinking and tool data")
         )
         keep.setChecked(settings["aiKeepThinking"])
+        inspector = self.field(
+            form, "", "aiInspector", QCheckBox("Inspector: keep what the latest answers sent and received")
+        )
+        inspector.setChecked(settings["aiInspector"])
+        inspector.setToolTip(
+            "Keeps the system message, the conversation sent, the tool list and the server's raw "
+            "responses of the latest 5 answers, with full thinking kept, for Inspect on an answer's "
+            "Copy menu. Turning it off removes what it kept."
+        )
         self.field(
             form,
             "Remove thinking after",
@@ -1101,14 +1110,19 @@ class SettingsPanel(QWidget):
             self.ai_supports.setText("A check is already running; look again in a minute.")
 
     def apply_ai_thinking(self):
+        inspector = self.fields["aiInspector"].isChecked()
+        was = self.window.data["settings"]["aiInspector"]
         self.save_preferences(
             {
                 "aiThinking": self.fields["aiThinking"].currentData(),
                 "aiThinkingDisplay": self.fields["aiThinkingDisplay"].currentData(),
                 "aiKeepThinking": self.fields["aiKeepThinking"].isChecked(),
                 "aiThinkingDays": self.fields["aiThinkingDays"].currentData(),
+                "aiInspector": inspector,
             }
         )
+        if was and not self.window.data["settings"]["aiInspector"]:
+            self.window.store.drop_inspected(keep=0)
 
     def remove_old_thinking(self):
         days = self.ai_remove_age.currentData()

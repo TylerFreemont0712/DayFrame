@@ -60,6 +60,14 @@ Settings uses a 168px category menu beside one scrollable page: View, Theme, Loc
 View holds text size, heading size, density, the Projects pane and inspector widths, window-size presets (1280×800, 1440×900, 1600×1000, Maximize; applied immediately and limited to the screen), the planning time zone and up to three world clocks. The time zone and world clock pickers are searchable drop-downs sorted by UTC offset; each entry shows the offset, zone and its current time, and whole-hour fixed offsets (UTC−12 to UTC+14) are listed too. World clocks appear in the bottom bar after the daily total as "City HH:MM" and update every second. Theme holds the theme, corners, color scheme with the Custom editor, and fonts.
 
 
+## Assistant page
+
+The Assistant follows the same tokens as every other page, so it works in every theme and scheme without colors of its own. The header holds the connection dot and state, the thinking level, the conversation button (the conversation's name, elided at 250px) and the ⋯ conversation menu. Messages from the owner sit in a post card indented 60px from the left; answers use the full width with Copy (and its arrow) in the card's heading, the muted footer line (model, time, first-word delay, tokens) under the text, and the turn's actions below it.
+
+Thinking uses muted text and icons with the accent for what is live: the status line's phase icon, the meters (amber near their end) and the writing mark. The timeline's rows are one line each with an icon per kind (light bulb for a thought, magnifier for a tool, comment for a note, pen nib for the answer, warning triangle for a problem) and their time and tokens on the right; an open row shows its text in a quiet inset (tool data monospaced on the input color). Finished thinking folds to one raised line above its answer.
+
+Ticket keys and dates in answers are links in the accent color (the palette's link color, also used by Markdown in ticket threads); code stays unlinked. Incomplete answers and failures use the warning and danger colors with a text label, never color alone. The find bar sits above the transcript; matches are highlighted with a translucent accent. The conversation list is a 460×420px popup with grouped, indented entries and a thumbtack icon for pinned ones. The Inspector is a resizable dialog (760×560px) with a Context tab of two tables and monospaced text tabs.
+
 ## Controls and labels
 
 Combo/calendar/spin subcontrols use SVG chevrons generated for the active scheme and transparent embedded editors. Tab bases must not draw a bright native separator. Fixed-width identifiers and project badges reserve their layout space and elide with full hover text.
