@@ -386,6 +386,12 @@ class AssistantPage:
         area.setObjectName("assistantScroll")
         self.assistant_scroll = area
         self.assistant_jump = JumpChip(area, self.jump_to_latest)
+        # The transcript stays pinned to its end while the owner is there: it follows the
+        # scroll range as the layout grows, which a check before adding content cannot see.
+        self.__dict__["_pinned"] = True
+        bar = area.verticalScrollBar()
+        bar.rangeChanged.connect(lambda _low, high, bar=bar: self._assistant_range(bar, high))
+        bar.valueChanged.connect(lambda value, bar=bar: self._assistant_scrolled(bar, value))
         self.assistant_find_holder = QWidget()
         found = QVBoxLayout(self.assistant_find_holder)
         found.setContentsMargins(0, 0, 0, 0)
@@ -904,11 +910,25 @@ class AssistantPage:
         area = getattr(self, "assistant_scroll", None)
         try:
             if area is not None and self.page == "Assistant":
+                self.__dict__["_pinned"] = True
                 area.verticalScrollBar().setValue(area.verticalScrollBar().maximum())
                 if self.assistant_jump is not None:
                     self.assistant_jump.show_if(False)
         except RuntimeError:
             pass
+
+    def _assistant_range(self, bar, high):
+        if self.__dict__.get("_pinned"):
+            bar.setValue(high)
+
+    def _assistant_scrolled(self, bar, value):
+        pinned = value >= bar.maximum() - 4
+        self.__dict__["_pinned"] = pinned
+        if pinned and self.assistant_jump is not None:
+            try:
+                self.assistant_jump.show_if(False)
+            except RuntimeError:
+                self.assistant_jump = None
 
     def jump_to_latest(self):
         self.scroll_assistant_down()
@@ -1445,17 +1465,13 @@ class AssistantPage:
         trace = job["trace"]
         if trace.version == live.version and int(trace.elapsed()) == int(live.seconds):
             return
-        area = getattr(self, "assistant_scroll", None)
         try:
-            bar = area.verticalScrollBar() if area is not None else None
-            at_end = bar is not None and bar.value() >= bar.maximum() - 4
             live.follow(trace.changes(live.known()), trace.sizes)
         except RuntimeError:
             self.assistant_live = None
             return
-        if at_end:
-            QTimer.singleShot(0, self.scroll_assistant_down)
-        elif self.assistant_jump is not None:
+        # While pinned, the scroll range change brings the end into view by itself.
+        if not self.__dict__.get("_pinned", True) and self.assistant_jump is not None:
             try:
                 self.assistant_jump.show_if(True)
             except RuntimeError:

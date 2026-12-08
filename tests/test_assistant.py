@@ -31,8 +31,9 @@ class FakeModel:
     like llama-server: prompt progress first when asked for, then the thinking and the words
     in halves (or word by word with "words"), tool calls, a finish reason, and timings and
     usage at the end. A step with "hold" sends its first piece and then waits for release;
-    "drop" hangs up after the first piece; "plain" answers that step with JSON even when
-    streaming was asked for; "finish" sets the finish reason. With close_connections every
+    "pace" waits that many seconds after each piece; "drop" hangs up after the first piece;
+    "plain" answers that step with JSON even when streaming was asked for; "finish" sets the
+    finish reason. With close_connections every
     answer says "Connection: close", as llama-server's do. With props set, GET /props and
     /slots answer like llama-server; thinking_off and budget_field say which request fields
     change the thinking, as on a server that supports them."""
@@ -108,6 +109,8 @@ class FakeModel:
                     if body.get("timings_per_token"):
                         chunk["timings"] = {"predicted_n": n + 1, "predicted_per_second": 20.0}
                     event(chunk)
+                    if step.get("pace"):
+                        time.sleep(step["pace"])
                     if n == 0 and step.get("hold"):
                         fake.release.wait(10)
                     if n == 0 and step.get("drop"):
@@ -1379,6 +1382,66 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(shown("assistantThinking")[0].timeline.isVisible())
         QTest.keyClick(self.w.assistant_input, Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
         self.assertTrue(shown("assistantThinking")[0].timeline.isVisible())
+
+    def test_the_transcript_follows_a_growing_answer_until_the_owner_scrolls_up(self):
+        items = []
+        for n in range(20):
+            items += [
+                {"type": "user", "text": "Question %d" % n, "at": NOW},
+                {"type": "assistant", "text": "Answer %d\n\nwith a second paragraph" % n, "at": NOW},
+            ]
+        self.s.save_chat({"id": "long", "title": "Long", "messages": [], "proposals": [], "items": items})
+        self.w.assistant_chat = None
+        self.w.navigate("Assistant")
+        self.settle()
+
+        def bar():
+            # Sending rebuilds the page, so always the current transcript's bar.
+            return self.w.assistant_scroll.verticalScrollBar()
+
+        self.assertGreater(bar().maximum(), 0)
+        self.assertEqual(bar().value(), bar().maximum(), "the page opens at its end")
+        thought = " ".join("Step %d of the plan needs checking against the calendar." % n for n in range(40))
+        self.fake.script = [
+            {"tool_calls": [("overview", {})]},
+            # A long thought arrives word by word, as from the real model, then a tool call.
+            {
+                "reasoning": thought,
+                "words": True,
+                "pace": 0.004,
+                "tool_calls": [("find_tickets", {"text": "report"})],
+            },
+            {"reasoning": "Putting it all together. " * 40, "hold": True},
+            {"content": "Here is the plan.\n\n" + "\n".join("- Step %d" % n for n in range(12))},
+        ]
+        self.w.send_assistant("Plan my day")
+        jumped = False
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            self.app.processEvents()
+            jumped = jumped or self.w.assistant_jump.isVisible()
+            live = self.w.assistant_live
+            if live is not None and len(live.rows) >= 4:
+                break
+            time.sleep(0.005)
+        self.settle(10)
+        self.assertFalse(jumped, "Jump to latest only appears when the owner scrolls up")
+        self.assertEqual(bar().value(), bar().maximum(), "a growing answer is followed")
+        # Reading further up stops following and offers Jump to latest.
+        bar().setValue(0)
+        self.wait(lambda: self.w.assistant_jump.isVisible(), 5)
+        self.assertEqual(bar().value(), 0)
+        self.w.jump_to_latest()
+        self.settle()
+        self.assertEqual(bar().value(), bar().maximum())
+        self.assertFalse(self.w.assistant_jump.isVisible())
+        self.fake.release.set()
+        self.wait(lambda: self.w.assistant_job is None)
+        self.settle(10)
+        self.assertEqual(bar().value(), bar().maximum(), "the finished answer is in view")
+        answer = self.w.assistant_widgets[id(self.w.assistant_chat["items"][-1])]
+        bottom = answer.mapTo(self.w.assistant_scroll.widget(), answer.rect().bottomLeft()).y()
+        self.assertLessEqual(bottom - bar().value(), self.w.assistant_scroll.viewport().height() + 4)
 
     def test_answer_now_and_escape(self):
         from PySide6.QtCore import Qt
