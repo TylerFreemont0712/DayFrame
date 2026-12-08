@@ -262,7 +262,8 @@ def apply_theme(settings):
     QFrame#stepRow:hover { background:%(raised)s; }
     QFrame#stepRow:focus { border-color:%(accent)s; }
     QLabel#stepTitle { color:%(text)s; }
-    QLabel#stepMeta,QLabel#answerFooter,QLabel#roundDivider { color:%(muted)s; }
+    QLabel#stepMeta,QLabel#answerFooter,QLabel#roundDivider,QLabel#assistantLevel,QLabel#assistantVersion,
+    QLabel#assistantEditing,QLabel#aiSupports { color:%(muted)s; }
     QLabel#thinkingStatus { color:%(text)s; }
     QTextBrowser#thinkingText,QTextBrowser#thinkingReply,QTextBrowser#answerText { background:transparent; border:0; padding:0; selection-background-color:%(selection)s; selection-color:%(accent_text)s; }
     QTextBrowser#thinkingText { color:%(muted)s; }

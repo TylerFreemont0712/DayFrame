@@ -1488,6 +1488,93 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(thinking["summary"]["outcome"], "closed")
         self.assertIn("Working", self.s.run(thinking["run"])["steps"][0]["text"])
 
+    def test_thinking_levels_versions_and_editing(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QComboBox, QLabel, QPushButton
+
+        def button(text):
+            found = [b for b in self.w.findChildren(QPushButton) if b.isVisible() and b.text() == text]
+            return found[0] if found else None
+
+        def answered():
+            self.wait(lambda: self.w.assistant_job is None)
+            self.settle()
+
+        key = self.fake.url + "|test-model"
+        caps = {"url": self.fake.url, "model": "test-model", "probed": True, "thinks": True}
+        caps.update(thinking_off=True, budget_field="thinking_budget_tokens")
+        self.s.settings({"aiCapabilities": {key: caps}})
+        self.w.data = self.s.snapshot()
+        self.fake.budget_field = "thinking_budget_tokens"
+        self.w.navigate("Assistant")
+        self.wait(lambda: self.w.assistant_status is not None)
+        picker = next(b for b in self.w.findChildren(QComboBox, "assistantLevel") if b.isVisible())
+        self.assertEqual(
+            [picker.itemData(i) for i in range(picker.count())], ["off", "quick", "normal", "deep"]
+        )
+        picker.setCurrentIndex(picker.findData("quick"))
+        chat = self.w.assistant_chat
+        self.assertEqual(chat["level"], "quick")
+
+        self.fake.script = [{"reasoning": "one two three", "content": "First plan."}]
+        self.w.send_assistant("Plan the week")
+        answered()
+        self.assertEqual(self.fake.requests[-1]["thinking_budget_tokens"], T.QUICK_BUDGET)
+        self.assertEqual(chat["items"][-1]["stats"]["level"], "quick")
+        # Think harder asks again one level up and keeps both answers.
+        self.fake.script = [{"content": "Second plan."}]
+        button("Think harder").click()
+        answered()
+        self.assertNotIn("thinking_budget_tokens", self.fake.requests[-1])
+        self.assertEqual(self.fake.requests[-1]["messages"][-1]["content"], "Plan the week")
+        version = next(v for v in self.w.findChildren(QLabel, "assistantVersion") if v.isVisible())
+        self.assertEqual(version.text(), "2 / 2 · Thought harder: Normal")
+        self.w.show_version(0)
+        self.settle()
+        self.assertEqual(chat["items"][-1]["text"], "First plan.")
+        self.assertEqual(chat["messages"][-1]["content"], "First plan.")
+        self.fake.script = [{"content": "Third plan."}]
+        button("Ask again").click()
+        answered()
+        self.assertEqual(self.fake.requests[-1]["thinking_budget_tokens"], T.QUICK_BUDGET)
+        self.assertEqual(len(chat["alt"]["versions"]), 3)
+        self.assertEqual([i["type"] for i in chat["items"]].count("user"), 1)
+
+        # Edit the last message and send it; Ctrl+Z brings the earlier one back.
+        button("Edit").click()
+        self.settle()
+        box = self.w.assistant_input
+        self.assertEqual(box.toPlainText(), "Plan the week")
+        box.setPlainText("Plan the month")
+        self.fake.script = [{"content": "Month plan."}]
+        self.w.send_assistant()
+        answered()
+        self.assertEqual(self.fake.requests[-1]["messages"][-1]["content"], "Plan the month")
+        self.assertEqual(chat["items"][-1]["text"], "Month plan.")
+        QTest.keyClick(self.w.assistant_input, Qt.Key_Z, Qt.ControlModifier)
+        self.settle()
+        self.assertEqual(chat["items"][-1]["text"], "Third plan.")
+        self.assertEqual(len(chat["alt"]["versions"]), 3)
+
+        # A one-off level applies to the next answer only; a new message keeps the version shown.
+        self.w.set_next_level("deep")
+        self.fake.script = [{"reasoning": "think", "content": "Noted."}]
+        self.w.send_assistant("Thanks")
+        answered()
+        self.assertEqual(self.fake.requests[-1]["thinking_budget_tokens"], T.DEEP_BUDGET)
+        self.assertNotIn("alt", chat)
+        self.assertEqual(
+            [i["text"] for i in chat["items"] if i["type"] == "assistant"], ["Third plan.", "Noted."]
+        )
+        kept = {r["id"] for r in self.s.runs(chat["id"])}
+        shown = {i["run"] for i in chat["items"] if i["type"] == "thinking" and i.get("run")}
+        self.assertEqual(kept, shown)
+        self.fake.script = [{"content": "Again."}]
+        self.w.send_assistant("Once more")
+        answered()
+        self.assertEqual(self.fake.requests[-1]["thinking_budget_tokens"], T.QUICK_BUDGET)
+
     def test_thinking_is_removed_after_its_time_and_on_request(self):
         from dayframe.ui.views import settings_panel
 
@@ -1514,8 +1601,25 @@ class WindowTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in self.s.runs("c")], ["new"])
         self.assertIsNotNone(self.s.chat("c"), "the conversation stays")
         panel.fields["aiKeepThinking"].setChecked(False)
+        panel.fields["aiThinkingDisplay"].setCurrentIndex(panel.fields["aiThinkingDisplay"].findData("open"))
+        panel.fields["aiThinking"].setCurrentIndex(panel.fields["aiThinking"].findData("deep"))
         panel.apply_ai_thinking()
-        self.assertFalse(self.s.settings()["aiKeepThinking"])
+        saved = self.s.settings()
+        self.assertEqual(
+            (saved["aiKeepThinking"], saved["aiThinkingDisplay"], saved["aiThinking"]),
+            (False, "open", "deep"),
+        )
+        # Check what it supports runs the capability check and says what it found.
+        panel = self.w.settings_panel
+        self.assertIn("Not checked yet", panel.ai_supports.text())
+        self.fake.llama()
+        self.fake.thinking_off = True
+        self.fake.default_reasoning = "a b c d e f g h"
+        panel.check_ai_supports()
+        self.wait(lambda: "llama.cpp" in self.w.settings_panel.ai_supports.text(), 30)
+        text = self.w.settings_panel.ai_supports.text()
+        self.assertIn("can switch thinking off", text)
+        self.assertIn("Thinking levels: Off, Quick, Normal.", text)
 
     def test_settings_and_weekly_summary_draft(self):
         from PySide6.QtWidgets import QLineEdit, QPlainTextEdit

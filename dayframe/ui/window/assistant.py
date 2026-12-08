@@ -17,7 +17,16 @@ import uuid
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QPlainTextEdit,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ...core import weekly as W
 from ...integrations import assistant as A
@@ -69,6 +78,13 @@ PARTIAL = {
     "failed": "Incomplete.",
 }
 CONTINUE_TEXT = "Continue from where your last answer stopped."
+# What each version of the latest turn is called beside its arrows.
+VERSION_NAMES = {
+    "first": "First answer",
+    "again": "Asked again",
+    "harder": "Thought harder",
+    "edit": "Edited",
+}
 DAY_MS = 86_400_000
 STATS = (
     "model",
@@ -126,12 +142,17 @@ class PromptBox(QPlainTextEdit):
     """The message box: Shift+Enter or Ctrl+Enter sends, Enter starts a new line. Esc stops an
     answer and Ctrl+Shift+T opens or folds all thinking, as anywhere on the page."""
 
-    def __init__(self, text, send, escape=None, toggle=None):
+    def __init__(self, text, send, escape=None, toggle=None, undo=None):
         super().__init__(text)
-        self.send, self.escape, self.toggle = send, escape, toggle
+        self.send, self.escape, self.toggle, self.undo = send, escape, toggle, undo
 
     def keyPressEvent(self, event):
         modifiers = event.modifiers()
+        if event.matches(QKeySequence.Undo) and self.undo and not self.document().isUndoAvailable():
+            # Nothing typed to undo: Ctrl+Z undoes the page's last action, such as an edit.
+            event.accept()
+            self.undo()
+            return
         if event.key() in (Qt.Key_Return, Qt.Key_Enter) and modifiers & (
             Qt.ShiftModifier | Qt.ControlModifier
         ):
@@ -165,6 +186,9 @@ class AssistantPage:
     assistant_items = None
     assistant_jump = None
     assistant_probe = None
+    # The conversation whose last message is being edited, when it is.
+    assistant_editing = None
+    assistant_turn_buttons = ()
     # Check what the server supports after the first answer from a model (tests turn it off).
     probe_after_answer = True
 
@@ -194,6 +218,7 @@ class AssistantPage:
         self.assistant_status = None
         self.assistant_checked = 0.0
         self.assistant_draft = ""
+        self.assistant_editing = None
 
     def abort_assistant(self):
         job = self.assistant_job
@@ -223,7 +248,11 @@ class AssistantPage:
         stored = dict(self.data["settings"].get("aiCapabilities") or {})
         key = caps_key(caps["url"], caps.get("model", ""))
         old = stored.get(key) or {}
-        if old.get("probed") and not caps.get("probed") and old.get("build") == caps.get("build"):
+        if (
+            old.get("probed")
+            and not caps.get("probed")
+            and (old.get("build") or "") == (caps.get("build") or "")
+        ):
             caps = {**old, **{k: caps[k] for k in ("checked_at", "context", "slots", "server") if k in caps}}
         stored[key] = {k: v for k, v in caps.items() if v is None or isinstance(v, (bool, int, float, str))}
         for extra in sorted(stored, key=lambda k: stored[k].get("checked_at", 0))[:-MAX_CAPABILITIES]:
@@ -235,19 +264,24 @@ class AssistantPage:
         self.data["settings"]["aiCapabilities"] = stored
 
     def probe_ai(self, model, done=None):
-        """Learn what the server and model support (llm.Client.capabilities) in the background."""
+        """Learn what the server and model support (llm.Client.capabilities) in the background;
+        False when a check is already running."""
         if self.assistant_probe is not None:
-            return
+            return False
         try:
             client = self.ai_client()
-        except ValueError:
-            return
+        except ValueError as exc:
+            if done:
+                done({"error": str(exc)})
+            return True
         client.model = model
         self.assistant_probe = client
         account = self.store.account["id"]
 
         def work():
             try:
+                if not client.model:
+                    client.model = client.status()["model"]
                 return client.capabilities()
             except llm.LocalModelError as exc:
                 return {"error": str(exc)}
@@ -262,6 +296,7 @@ class AssistantPage:
                 done(caps)
 
         self.run_async(work, finished, guard=False)
+        return True
 
     def assistant_trace(self, level, model):
         """A run for the next answer at this level, and the capabilities it was set up with."""
@@ -309,8 +344,10 @@ class AssistantPage:
         holder, self.assistant_items = column(spacing=8)
         body.addWidget(holder)
         proposals = {p["id"]: p for p in chat["proposals"]}
+        self.assistant_turn_buttons = []
+        marks = self.turn_marks(chat)
         for item in items[start:]:
-            widget = self.assistant_item(item, proposals, item is items[-1])
+            widget = self.assistant_item(item, proposals, item is items[-1], marks)
             if widget is not None:
                 self.assistant_items.addWidget(widget)
         self.assistant_pending = QWidget()
@@ -368,7 +405,7 @@ class AssistantPage:
             item = layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-        pending = [p for p in self.current_chat()["proposals"] if p["status"] == "pending"]
+        pending = [p for p in A.shown_proposals(self.current_chat()) if p["status"] == "pending"]
         if len(pending) > 1:
             layout.addWidget(
                 row(
@@ -412,7 +449,7 @@ class AssistantPage:
         parts.append(button("", lambda: self.check_assistant(force=True), "sync-alt"))
         parts[-1].setToolTip("Check the connection again")
         parts[-1].setAccessibleName("Check the connection")
-        parts += [None, picker, button("New chat", self.new_assistant_chat, "plus")]
+        parts += [None, self.level_picker(chat), picker, button("New chat", self.new_assistant_chat, "plus")]
         remove = button("", self.delete_assistant_chat, "trash-alt")
         remove.setToolTip("Delete this conversation")
         remove.setAccessibleName("Delete conversation")
@@ -420,9 +457,109 @@ class AssistantPage:
         parts.append(remove)
         return row(*parts)
 
-    def assistant_item(self, item, proposals, last=False):
+    def level_picker(self, chat):
+        """The conversation's thinking level, from the levels this server can honour."""
+        available = A.levels(self.ai_caps())
+        level = chat.get("level") or self.data["settings"]["aiThinking"]
+        level = level if level in available else "normal"
+        if len(available) < 2:
+            note = label("Thinking: " + T.LEVEL_NAMES[level], "muted")
+            note.setObjectName("assistantLevel")
+            note.setToolTip(
+                "The local server decides how long the model thinks; LLMLauncher's settings set its "
+                "thinking budget. DayFrame checks what the server supports after the first answer "
+                "(Settings > Integrations > Local AI)."
+            )
+            return note
+        box = combo([(key, "Thinking: " + T.LEVEL_NAMES[key]) for key in available], level)
+        box.setObjectName("assistantLevel")
+        box.setAccessibleName("How hard the local AI thinks in this conversation")
+        for index, key in enumerate(available):
+            box.setItemData(index, T.LEVEL_HELP[key], Qt.ToolTipRole)
+        box.setToolTip(T.LEVEL_HELP[level])
+        fit_combo_width(box)
+
+        def chosen(_):
+            chat["level"] = box.currentData()
+            box.setToolTip(T.LEVEL_HELP[chat["level"]])
+            if chat["items"]:
+                self.save_chat(chat)
+
+        box.currentIndexChanged.connect(chosen)
+        return box
+
+    def turn_marks(self, chat):
+        """The latest turn's owner message and answer, which get Edit and the answer actions."""
+        start, _ = A.turn_start(chat)
+        if start is None:
+            return {}
+        items = chat["items"]
+        answer = next(
+            (i for i in reversed(items[start:]) if i.get("type") == "assistant" and not i.get("partial")),
+            None,
+        )
+        return {"user": items[start], "answer": answer}
+
+    def turn_button(self, text, action, glyph, tip):
+        """A button for the latest turn, off while an answer is written."""
+        made = button(text, action, glyph)
+        made.setToolTip(tip)
+        made.setEnabled(self.assistant_job is None)
+        self.assistant_turn_buttons.append(made)
+        return made
+
+    def answer_actions(self, chat):
+        """Versions, Ask again and Think harder under the latest answer."""
+        parts = []
+        alt = A.versions(chat)
+        if alt:
+            current, count = alt["current"], len(alt["versions"])
+            back = self.turn_button(
+                "", lambda: self.show_version(current - 1), "chevron-left", "Earlier version"
+            )
+            back.setAccessibleName("Earlier version")
+            back.setEnabled(back.isEnabled() and current > 0)
+            ahead = self.turn_button(
+                "", lambda: self.show_version(current + 1), "chevron-right", "Later version"
+            )
+            ahead.setAccessibleName("Later version")
+            ahead.setEnabled(ahead.isEnabled() and current < count - 1)
+            version = alt["versions"][current]
+            name = VERSION_NAMES.get(version.get("how"), "")
+            if version.get("how") == "harder" and version.get("level"):
+                name += ": " + T.LEVEL_NAMES.get(version["level"], version["level"])
+            where = label("%d / %d · %s" % (current + 1, count, name), "muted")
+            where.setObjectName("assistantVersion")
+            parts += [back, where, ahead]
+        parts.append(
+            self.turn_button(
+                "Ask again", self.regenerate_answer, "redo", "Ask the same question again at the same level"
+            )
+        )
+        level = self.answer_level(chat)
+        harder = A.next_level(level, A.levels(self.ai_caps()))
+        if harder:
+            parts.append(
+                self.turn_button(
+                    "Think harder",
+                    self.think_harder,
+                    "lightbulb",
+                    "Ask again with %s thinking: %s" % (T.LEVEL_NAMES[harder], T.LEVEL_HELP[harder]),
+                )
+            )
+        parts.append(None)
+        return row(*parts)
+
+    def answer_level(self, chat):
+        marks = self.turn_marks(chat)
+        stats = (marks.get("answer") or {}).get("stats") or {}
+        return stats.get("level") or self.chat_level(chat)
+
+    def assistant_item(self, item, proposals, last=False, marks=None):
         """One transcript item's widget. The last item, when it is a note about an answer that
-        ended early or was cut at the length limit, offers Retry or Continue."""
+        ended early or was cut at the length limit, offers Retry or Continue; the latest turn's
+        message offers Edit and its answer Ask again, Think harder and its versions."""
+        marks = marks or {}
         kind = item.get("type")
         if kind == "proposal":
             proposal = proposals.get(item["id"])
@@ -455,17 +592,19 @@ class AssistantPage:
         layout.setContentsMargins(10, 6, 10, 8)
         layout.setSpacing(3)
         who = "You" if kind == "user" else "Local AI"
-        layout.addWidget(
-            label(
-                who
-                + (
-                    "  ·  " + time.strftime("%H:%M", time.localtime(item["at"] / 1000))
-                    if item.get("at")
-                    else ""
-                ),
-                "muted",
-            )
+        heading = label(
+            who
+            + ("  ·  " + time.strftime("%H:%M", time.localtime(item["at"] / 1000)) if item.get("at") else ""),
+            "muted",
         )
+        if kind == "user" and item is marks.get("user"):
+            edit = self.turn_button(
+                "Edit", self.edit_last_message, "pen", "Change this message and ask again"
+            )
+            edit.setObjectName("assistantEdit")
+            layout.addWidget(row(heading, None, edit))
+        else:
+            layout.addWidget(heading)
         if kind == "user":
             text = QLabel(item.get("text", ""))
             text.setTextFormat(Qt.PlainText)
@@ -491,6 +630,8 @@ class AssistantPage:
             footer.setToolTip(footer_details(stats))
             footer.setWordWrap(True)
             layout.addWidget(footer)
+        if item is marks.get("answer"):
+            layout.addWidget(self.answer_actions(self.current_chat()))
         return card
 
     def thinking_view(self, item):
@@ -566,9 +707,44 @@ class AssistantPage:
             layout.addWidget(problem)
         return card
 
+    def next_level_button(self):
+        """A one-off thinking level for the next answer only."""
+        available = A.levels(self.ai_caps())
+        once = self.__dict__.get("_next_level")
+        tool = QToolButton()
+        tool.setObjectName("assistantNextLevel")
+        tool.setIcon(icon("lightbulb"))
+        tool.setPopupMode(QToolButton.InstantPopup)
+        tool.setText(T.LEVEL_NAMES[once] + " once" if once in available else "")
+        tool.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if once in available else Qt.ToolButtonIconOnly)
+        tool.setAccessibleName("Thinking for the next answer")
+        tool.setToolTip("How hard the local AI thinks for the next answer only")
+        menu = QMenu(tool)
+        default = menu.addAction("This conversation's level")
+        default.triggered.connect(lambda: self.set_next_level(""))
+        menu.addSeparator()
+        for key in available:
+            action = menu.addAction(T.LEVEL_NAMES[key] + " for the next answer")
+            action.setToolTip(T.LEVEL_HELP[key])
+            action.triggered.connect(lambda _=False, k=key: self.set_next_level(k))
+        tool.setMenu(menu)
+        tool.setVisible(len(available) > 1)
+        return tool
+
+    def set_next_level(self, level):
+        if level:
+            self.__dict__["_next_level"] = level
+        else:
+            self.__dict__.pop("_next_level", None)
+        self.refresh_page()
+
     def assistant_input_row(self):
         box = PromptBox(
-            self.assistant_draft, self.send_assistant, self.escape_assistant, self.toggle_all_thinking
+            self.assistant_draft,
+            self.send_assistant,
+            self.escape_assistant,
+            self.toggle_all_thinking,
+            self.undo,
         )
         box.setObjectName("assistantInput")
         box.setAccessibleName("Message to the local AI")
@@ -583,10 +759,24 @@ class AssistantPage:
         send.setObjectName("assistantSend")
         self.assistant_send = send
         frame = QFrame()
-        layout = QHBoxLayout(frame)
-        layout.setContentsMargins(0, 4, 0, 0)
+        outer = QVBoxLayout(frame)
+        outer.setContentsMargins(0, 4, 0, 0)
+        outer.setSpacing(4)
+        if self.assistant_editing and self.assistant_editing == self.current_chat()["id"]:
+            note = label(
+                "Editing your last message: Send replaces its answer, and Ctrl+Z brings it back.", "muted"
+            )
+            note.setObjectName("assistantEditing")
+            outer.addWidget(row(note, None, button("Cancel", self.cancel_edit, "times")))
+            send.setText("Send edit")
+        layout = QHBoxLayout()
         layout.addWidget(box, 1)
-        layout.addWidget(send, 0, Qt.AlignBottom)
+        side = QVBoxLayout()
+        side.addStretch()
+        side.addWidget(self.next_level_button(), 0, Qt.AlignRight)
+        side.addWidget(send)
+        layout.addLayout(side)
+        outer.addLayout(layout)
         QTimer.singleShot(0, lambda: box.setFocus() if self.page == "Assistant" else None)
         return frame
 
@@ -616,6 +806,8 @@ class AssistantPage:
     def escape_assistant(self):
         if self.assistant_job and "trace" in self.assistant_job:
             self.stop_assistant()
+        elif self.assistant_editing:
+            self.cancel_edit()
 
     def toggle_all_thinking(self):
         """Ctrl+Shift+T: open all thinking on the page, or fold it all when all is open."""
@@ -710,6 +902,13 @@ class AssistantPage:
             return
         chat = self.current_chat()
         now = int(time.time() * 1000)
+        if self.assistant_editing == chat["id"]:
+            self.send_edit(chat, client, text)
+            return
+        self.assistant_editing = None
+        runs, _ = A.settle_versions(chat)
+        if runs:
+            self.store.remove_runs(ids=runs)
         chat["messages"].append({"role": "user", "content": text})
         chat["items"].append({"type": "user", "text": text, "at": now})
         if chat["title"] == "New chat":
@@ -718,10 +917,98 @@ class AssistantPage:
         self.save_chat(chat)
         self.ask_assistant(chat, client)
 
-    def ask_assistant(self, chat, client):
-        """Answer the conversation's last owner message in the background."""
-        settings = self.data["settings"]
+    # Versions of the latest turn ------------------------------------------------------------
+
+    def edit_last_message(self):
+        chat = self.current_chat()
+        marks = self.turn_marks(chat)
+        if self.assistant_job or not marks.get("user"):
+            return
+        self.assistant_editing = chat["id"]
+        self.assistant_draft = marks["user"]["text"]
+        self.refresh_page()
+
+    def cancel_edit(self):
+        self.assistant_editing = None
+        self.assistant_draft = ""
+        self.refresh_page()
+
+    def send_edit(self, chat, client, text):
+        """Ask again with the edited message, as a new version of the turn; Ctrl+Z goes back."""
+        before = (chat.get("alt") or {}).get("current", 0)
         level = self.chat_level(chat)
+        made = A.new_version(chat, "edit", level, text)
+        self.assistant_editing = None
+        self.assistant_draft = ""
+        self.save_chat(chat)
+        chat_id = chat["id"]
+        self.undo_action = lambda: self.undo_edit(chat_id, before, made)
+        self.ask_assistant(chat, client, level)
+        self.toast.setText("Asking again with your edit… Ctrl+Z brings the earlier message back")
+
+    def undo_edit(self, chat_id, before, made):
+        chat = self.current_chat()
+        if chat["id"] != chat_id or (chat.get("alt") or {}).get("current") != made:
+            return
+        job = self.assistant_job
+        if job and job.get("chat_id") == chat_id:
+            # The edited message's answer is dropped with it.
+            self.assistant_job = None
+            job["client"].abort()
+        A.switch_version(chat, before)
+        gone = A.drop_version(chat, made) or {}
+        runs = [i["run"] for i in gone.get("items") or [] if i.get("type") == "thinking" and i.get("run")]
+        dropped = {i["id"] for i in gone.get("items") or [] if i.get("type") == "proposal"}
+        chat["proposals"] = [
+            p for p in chat["proposals"] if p["id"] not in dropped or p["status"] != "pending"
+        ]
+        if runs:
+            self.store.remove_runs(ids=runs)
+        self.save_chat(chat)
+        self.refresh_page()
+        self.toast.setText("Your earlier message is back")
+
+    def regenerate_answer(self):
+        self.answer_again("again", self.answer_level(self.current_chat()))
+
+    def think_harder(self):
+        chat = self.current_chat()
+        harder = A.next_level(self.answer_level(chat), A.levels(self.ai_caps()))
+        if harder:
+            self.answer_again("harder", harder)
+
+    def answer_again(self, how, level):
+        if self.assistant_job:
+            self.toast.setText("Wait for the current answer, or press Stop")
+            return
+        try:
+            client = self.ai_client()
+        except ValueError as exc:
+            error(self, exc)
+            return
+        chat = self.current_chat()
+        try:
+            A.new_version(chat, how, level)
+        except ValueError as exc:
+            self.toast.setText(str(exc))
+            return
+        self.save_chat(chat)
+        self.ask_assistant(chat, client, level)
+
+    def show_version(self, index):
+        if self.assistant_job:
+            self.toast.setText("Wait for the current answer, or press Stop")
+            return
+        chat = self.current_chat()
+        if A.switch_version(chat, index):
+            self.save_chat(chat)
+            self.refresh_page()
+
+    def ask_assistant(self, chat, client, level=None):
+        """Answer the conversation's last owner message in the background, at the given
+        thinking level or the conversation's."""
+        settings = self.data["settings"]
+        level = level or self.chat_level(chat)
         self.__dict__.pop("_next_level", None)
         model = client.model or self.ai_model()
         trace, caps = self.assistant_trace(level, model)
@@ -737,7 +1024,7 @@ class AssistantPage:
         self.assistant_job = job
         history = list(chat["messages"])
         snapshot = self.data
-        notes = A.proposal_notes(chat["proposals"])
+        notes = A.proposal_notes(A.shown_proposals(chat))
         inspect = settings["aiInspector"]
         kept = dict(settings.get("aiCapabilities") or {})
         where = (settings["aiUrl"], settings["aiLauncher"])
@@ -1009,8 +1296,11 @@ class AssistantPage:
             if self.assistant_jump is not None:
                 self.assistant_jump.show_if(False)
             proposals = {p["id"]: p for p in chat["proposals"]}
+            for made in self.assistant_turn_buttons:
+                made.setEnabled(True)
+            marks = self.turn_marks(chat)
             for item in items:
-                widget = self.assistant_item(item, proposals, item is chat["items"][-1])
+                widget = self.assistant_item(item, proposals, item is chat["items"][-1], marks)
                 if widget is not None:
                     self.assistant_items.addWidget(widget)
             self.fill_pending_row()
@@ -1064,7 +1354,7 @@ class AssistantPage:
 
     def apply_all_proposals(self):
         """Apply every waiting proposal together: all of them, or none if one fails."""
-        pending = [p for p in self.current_chat()["proposals"] if p["status"] == "pending"]
+        pending = [p for p in A.shown_proposals(self.current_chat()) if p["status"] == "pending"]
         if not pending:
             return
         results = []

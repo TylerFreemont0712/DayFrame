@@ -26,7 +26,9 @@ from PySide6.QtWidgets import (
     QFileDialog,
 )
 from ...code.github import API_URL, TOKEN_PAGE, GitHub, check_api_url
+from ...integrations import assistant as AI
 from ...integrations import llm
+from ...integrations import trace as T
 from ...integrations import locforge as LF
 from ...core import preferences as PREFS
 from ...core import receipts as RC
@@ -48,7 +50,7 @@ from ..color_picker import ColorSwatchButton, PalettePreview
 from ..theme import SUGGESTED_MONO_FONTS, SUGGESTED_UI_FONTS, apply_theme, icon, installed_families
 from ..widgets import label, button, column, row, panel, scroll, combo, fit_text_width
 from ..zone_picker import ZonePicker
-from .thinking import size_text
+from .thinking import caps_text, size_text
 
 WINDOW_SIZES = ((1280, 800), (1440, 900), (1600, 1000))
 
@@ -995,10 +997,21 @@ class SettingsPanel(QWidget):
             "it, and conversations stay on this device.",
         ):
             layout.addWidget(label(text, "muted"))
+        self.ai_supports = label("", "muted")
+        self.ai_supports.setObjectName("aiSupports")
+        self.ai_supports.setWordWrap(True)
+        layout.addWidget(self.ai_supports)
+        self.show_ai_supports()
         body.addWidget(
             row(
                 button("Apply local AI settings", self.apply_local_ai, "check", True),
                 button("Check connection", self.check_local_ai, "plug"),
+                None,
+            )
+        )
+        body.addWidget(
+            row(
+                button("Check what it supports", self.check_ai_supports, "clipboard-check"),
                 button("Start LLMLauncher", self.start_local_ai, "play"),
                 None,
             )
@@ -1008,6 +1021,18 @@ class SettingsPanel(QWidget):
     def build_ai_thinking(self, body):
         settings = self.window.data["settings"]
         layout, form = self.form(body, "Assistant thinking")
+        self.field(
+            form,
+            "Default thinking",
+            "aiThinking",
+            combo(T.LEVELS, settings["aiThinking"]),
+        )
+        self.field(
+            form,
+            "Show thinking",
+            "aiThinkingDisplay",
+            combo(PREFS.AI_DISPLAYS, settings["aiThinkingDisplay"]),
+        )
         keep = self.field(
             form, "", "aiKeepThinking", QCheckBox("Keep each answer's full thinking and tool data")
         )
@@ -1049,9 +1074,37 @@ class SettingsPanel(QWidget):
             "Thinking kept on this device: %s." % size_text(size) if size else "No thinking is kept yet."
         )
 
+    def show_ai_supports(self):
+        window = self.window
+        caps = window.ai_caps()
+        self.ai_supports.setText(
+            "What the local server supports: "
+            + caps_text(caps, AI.levels(caps) if caps.get("probed") else None)
+        )
+
+    def check_ai_supports(self):
+        self.ai_supports.setText("Checking what the local server supports… this takes up to a minute.")
+        panel_ = self
+
+        def done(caps):
+            try:
+                if caps.get("error"):
+                    panel_.ai_supports.setText(caps["error"])
+                else:
+                    panel_.ai_supports.setText(
+                        "What the local server supports: " + caps_text(caps, AI.levels(caps))
+                    )
+            except RuntimeError:
+                pass  # the settings page was rebuilt meanwhile
+
+        if not self.window.probe_ai(self.window.ai_model(), done):
+            self.ai_supports.setText("A check is already running; look again in a minute.")
+
     def apply_ai_thinking(self):
         self.save_preferences(
             {
+                "aiThinking": self.fields["aiThinking"].currentData(),
+                "aiThinkingDisplay": self.fields["aiThinkingDisplay"].currentData(),
                 "aiKeepThinking": self.fields["aiKeepThinking"].isChecked(),
                 "aiThinkingDays": self.fields["aiThinkingDays"].currentData(),
             }

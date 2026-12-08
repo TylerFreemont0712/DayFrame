@@ -240,6 +240,42 @@ def row_title(step, live=False):
     return T.step_title(step)
 
 
+def caps_text(caps, levels=None):
+    """What a capability check found, in words, for Settings."""
+    if not caps:
+        return (
+            "Not checked yet. DayFrame checks what the local server supports after the first "
+            "answer from a model, or with Check what it supports."
+        )
+    server = caps.get("server")
+    lines = [
+        ("llama.cpp" + (" (" + caps["build"] + ")" if caps.get("build") else ""))
+        if server == "llama.cpp"
+        else "An OpenAI-compatible server"
+    ]
+    if caps.get("model"):
+        lines[0] += " with " + caps["model"]
+    if caps.get("context"):
+        lines.append("context of %s tokens" % count_text(caps["context"]))
+    if caps.get("probed"):
+        lines.append("streams its thinking" if caps.get("thinks") else "does not stream thinking")
+        lines.append("can switch thinking off" if caps.get("thinking_off") else "cannot switch thinking off")
+        lines.append(
+            "takes a thinking budget per answer (%s)" % caps["budget_field"]
+            if caps.get("budget_field")
+            else "no thinking budget per answer (LLMLauncher's settings set it)"
+        )
+        reports = [k for k in ("progress", "timings", "usage") if caps.get(k)]
+        if reports:
+            lines.append("reports " + ", ".join({"progress": "prompt progress"}.get(k, k) for k in reports))
+    else:
+        lines.append("the full check runs after the first answer")
+    text = "; ".join(lines) + "."
+    if levels:
+        text += " Thinking levels: " + ", ".join(T.LEVEL_NAMES[k] for k in levels) + "."
+    return text
+
+
 def live_plain(text):
     """A thought being written, shown as plain text without Markdown's bold and heading marks.
     A mark still being written at the end is held back, so the shown text only grows."""

@@ -1951,6 +1951,120 @@ def proposal_notes(proposals, limit=12):
     return "Your earlier proposals in this chat:\n" + "\n".join(lines) if lines else ""
 
 
+# Versions of the latest turn -----------------------------------------------------------------
+#
+# Regenerate, Think harder and editing the last message make a new version of the latest turn
+# (the owner's last message and everything after it). chat["alt"] keeps the others:
+# {"item": where the turn starts in items, "current": the version shown, "versions": [{"how",
+# "level", "items", "messages"}]}; the version shown lives in the chat itself (its items and
+# messages are None in the list). Sending a new message keeps only the version shown.
+
+
+def next_level(level, available):
+    """The next level up that the server can honour, or "" at the top."""
+    order = [key for key, _ in T.LEVELS]
+    higher = [key for key in available if order.index(key) > order.index(level)]
+    return higher[0] if higher else ""
+
+
+def turn_start(chat):
+    """(item index, message index) of the owner's last message, or (None, None)."""
+    items = [i for i, item in enumerate(chat.get("items", [])) if item.get("type") == "user"]
+    messages = [i for i, m in enumerate(chat.get("messages", [])) if m.get("role") == "user"]
+    if not items or not messages:
+        return None, None
+    return items[-1], messages[-1]
+
+
+def versions(chat):
+    """The latest turn's versions record, or None when it has a single version."""
+    alt = chat.get("alt")
+    start, _ = turn_start(chat)
+    if not alt or alt.get("item") != start or len(alt.get("versions") or []) < 2:
+        return None
+    return alt
+
+
+def new_version(chat, how, level, text=None, now_ms=None):
+    """Start a new version of the latest turn: the current one is put aside and the turn
+    begins again from the owner's message (with new text when it was edited). Returns the
+    version's number (from 0)."""
+    start, first = turn_start(chat)
+    if start is None:
+        raise ValueError("There is no message to answer again.")
+    alt = chat.get("alt")
+    if not alt or alt.get("item") != start:
+        stats = next((i.get("stats") for i in chat["items"][start:] if i.get("stats")), None) or {}
+        alt = chat["alt"] = {
+            "item": start,
+            "current": 0,
+            "versions": [{"how": "first", "level": stats.get("level") or level}],
+        }
+    shown = alt["versions"][alt["current"]]
+    shown["items"], shown["messages"] = chat["items"][start:], chat["messages"][first:]
+    user = dict(chat["items"][start])
+    if text is not None:
+        user["text"] = text
+        user["at"] = now_ms or int(time.time() * 1000)
+    chat["items"][start:] = [user]
+    chat["messages"][first:] = [{"role": "user", "content": user["text"]}]
+    alt["versions"].append({"how": how, "level": level, "items": None, "messages": None})
+    alt["current"] = len(alt["versions"]) - 1
+    return alt["current"]
+
+
+def switch_version(chat, index):
+    """Show another version of the latest turn."""
+    alt = versions(chat)
+    if alt is None or not 0 <= index < len(alt["versions"]) or index == alt["current"]:
+        return False
+    start, first = turn_start(chat)
+    shown = alt["versions"][alt["current"]]
+    shown["items"], shown["messages"] = chat["items"][start:], chat["messages"][first:]
+    chosen = alt["versions"][index]
+    chat["items"][start:] = chosen["items"]
+    chat["messages"][first:] = chosen["messages"]
+    chosen["items"] = chosen["messages"] = None
+    alt["current"] = index
+    return True
+
+
+def drop_version(chat, index):
+    """Remove a version that is not shown (Undo of an edit). Returns what it held."""
+    alt = chat.get("alt")
+    if not alt or index == alt["current"] or not 0 <= index < len(alt["versions"]):
+        return None
+    gone = alt["versions"].pop(index)
+    if alt["current"] > index:
+        alt["current"] -= 1
+    if len(alt["versions"]) < 2:
+        chat.pop("alt", None)
+    return gone
+
+
+def settle_versions(chat):
+    """Keep only the version shown, before a new message. Returns (run ids, proposal ids) of
+    the versions let go; their pending proposals leave the conversation, applied ones stay."""
+    alt = chat.pop("alt", None)
+    runs, proposals = [], set()
+    for version in (alt or {}).get("versions", []):
+        for item in version.get("items") or []:
+            if item.get("type") == "thinking" and item.get("run"):
+                runs.append(item["run"])
+            if item.get("type") == "proposal":
+                proposals.add(item["id"])
+    chat["proposals"] = [
+        p for p in chat.get("proposals", []) if p["id"] not in proposals or p["status"] != "pending"
+    ]
+    return runs, proposals
+
+
+def shown_proposals(chat):
+    """The proposals of the items shown (those of versions put aside are left out)."""
+    ids = {i["id"] for i in chat.get("items", []) if i.get("type") == "proposal"}
+    return [p for p in chat.get("proposals", []) if p["id"] in ids]
+
+
 def compact_messages(messages, keep_turns=3):
     """Shorten tool output older than the last few owner messages, for storage."""
     users = [i for i, m in enumerate(messages) if m["role"] == "user"]
