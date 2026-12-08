@@ -1479,6 +1479,11 @@ class WindowTests(unittest.TestCase):
             found = [b for b in self.w.findChildren(QPushButton) if b.isVisible() and b.text() == text]
             return found[0] if found else None
 
+        def press(text):
+            # A page refresh after the answer can still be on its way; wait for the button.
+            self.wait(lambda: button(text) is not None)
+            button(text).click()
+
         self.w.navigate("Assistant")
         # A lost connection keeps the words that arrived and offers Retry.
         self.fake.script = [{"content": "Half of the answer", "drop": True}]
@@ -1490,7 +1495,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual((failed["type"], failed["retry"]), ("error", True))
         self.assertEqual(chat["messages"][-1]["role"], "user", "a broken answer is not sent back")
         self.fake.script = [{"content": "The whole answer."}]
-        button("Retry").click()
+        press("Retry")
         self.wait(lambda: self.w.assistant_job is None)
         self.assertEqual(self.fake.requests[-1]["messages"][-1]["content"], "Tell me everything")
         self.assertEqual(chat["items"][-1]["text"], "The whole answer.")
@@ -1509,7 +1514,7 @@ class WindowTests(unittest.TestCase):
             ],
         )
         self.assertEqual(chat["messages"][-1]["content"], "A very long list")
-        button("Continue").click()
+        press("Continue")
         self.wait(lambda: self.w.assistant_job is None)
         self.assertEqual(self.fake.requests[-1]["messages"][-2]["content"], "A very long list")
         self.assertIn("Continue from where", self.fake.requests[-1]["messages"][-1]["content"])
@@ -1536,6 +1541,11 @@ class WindowTests(unittest.TestCase):
         def button(text):
             found = [b for b in self.w.findChildren(QPushButton) if b.isVisible() and b.text() == text]
             return found[0] if found else None
+
+        def press(text):
+            # A page refresh after the answer can still be on its way; wait for the button.
+            self.wait(lambda: button(text) is not None)
+            button(text).click()
 
         def answered():
             self.wait(lambda: self.w.assistant_job is None)
@@ -1564,7 +1574,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(chat["items"][-1]["stats"]["level"], "quick")
         # Think harder asks again one level up and keeps both answers.
         self.fake.script = [{"content": "Second plan."}]
-        button("Think harder").click()
+        press("Think harder")
         answered()
         self.assertNotIn("thinking_budget_tokens", self.fake.requests[-1])
         self.assertEqual(self.fake.requests[-1]["messages"][-1]["content"], "Plan the week")
@@ -1575,14 +1585,14 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(chat["items"][-1]["text"], "First plan.")
         self.assertEqual(chat["messages"][-1]["content"], "First plan.")
         self.fake.script = [{"content": "Third plan."}]
-        button("Ask again").click()
+        press("Ask again")
         answered()
         self.assertEqual(self.fake.requests[-1]["thinking_budget_tokens"], T.QUICK_BUDGET)
         self.assertEqual(len(chat["alt"]["versions"]), 3)
         self.assertEqual([i["type"] for i in chat["items"]].count("user"), 1)
 
         # Edit the last message and send it; Ctrl+Z brings the earlier one back.
-        button("Edit").click()
+        press("Edit")
         self.settle()
         box = self.w.assistant_input
         self.assertEqual(box.toPlainText(), "Plan the week")
