@@ -10,7 +10,7 @@ This folder holds everything about DayFrame that is not code. Start here to find
 | [product/](product/) | What the app does and why: owner decisions, interaction rules, visual design | [DECISIONS.md](product/DECISIONS.md), [DESIGN_SYSTEM.md](product/DESIGN_SYSTEM.md), [CALENDAR_AND_MAP.md](product/CALENDAR_AND_MAP.md), [QUICK_ADD_AND_LABELS.md](product/QUICK_ADD_AND_LABELS.md) |
 | [engineering/](engineering/) | How the code is built: boundaries, module map, data model, sync design | [ARCHITECTURE.md](engineering/ARCHITECTURE.md), [CODE_MAP.md](engineering/CODE_MAP.md), [DATA_MODEL.md](engineering/DATA_MODEL.md), [ACCOUNTS_AND_SYNC.md](engineering/ACCOUNTS_AND_SYNC.md) |
 | [operations/](operations/) | Running, packaging and releasing; stable identifiers; third-party notices | [OPERATIONS.md](operations/OPERATIONS.md), [RELEASES.md](operations/RELEASES.md), [BRANDING.md](operations/BRANDING.md), [THIRD_PARTY.md](operations/THIRD_PARTY.md) |
-| [status/](status/) | Where the project stands and where it could go | [CURRENT_STATUS.md](status/CURRENT_STATUS.md), [IDEAS.md](status/IDEAS.md), [FEATURE_PLAN.md](status/FEATURE_PLAN.md) |
+| [status/](status/) | Where the project stands and where it could go | [CURRENT_STATUS.md](status/CURRENT_STATUS.md), [IDEAS.md](status/IDEAS.md), [FEATURE_PLAN.md](status/FEATURE_PLAN.md), [ASSISTANT_PLAN.md](status/ASSISTANT_PLAN.md) |
 | [screenshots/current/](screenshots/current/) | Reference screenshots of the current native UI | PNG files only |
 
 ### Which document answers what

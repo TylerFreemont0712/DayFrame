@@ -63,6 +63,15 @@ Why: recurring kinds of work (release checklists, bug triage, weekly chores) cur
 - **proposed** Choose the PJCD and 業務CD for the running timer from the bottom bar, instead of setting them after it stops.
 - **proposed** Read the code list from the company's Excel timesheet, so new PJCDs arrive without typing.
 
+## Owner requests, 2026-12-08
+
+**Proposed.** The phased design and the open owner decisions are in [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md).
+
+- **proposed** A truthful live status for the Assistant: model loading, reading the conversation, thinking with token counts, budget and speed, tools, writing.
+- **proposed** A thinking timeline: titled thoughts in full, tool calls with their arguments and results, rounds, and time and token figures per answer.
+- **proposed** Thinking levels, Answer now, Think harder, Regenerate, and edit and resend.
+- **proposed** Copy, export, find, a better conversation list and an opt-in request Inspector for the Assistant.
+
 ## Planned and previously requested work
 
 Collected from [SPEC.md](../../SPEC.md), [DECISIONS.md](../product/DECISIONS.md), [CURRENT_STATUS.md](CURRENT_STATUS.md) and the area documents.
