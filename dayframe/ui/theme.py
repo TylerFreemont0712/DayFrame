@@ -258,6 +258,16 @@ def apply_theme(settings):
     QLabel#inspectorTitle { font-size:%(title_px)spx; font-weight:650; color:%(heading_text)s; }
     QLabel#ticketHeading { font-size:%(heading_px)spx; font-weight:700; font-family:"%(heading)s"; color:%(heading_text)s; }
     QFrame#postCard { background:%(panel)s; border:1px solid %(line)s; border-radius:%(radius)spx; }
+    QFrame#stepRow { background:transparent; border:1px solid transparent; border-radius:%(radius)spx; }
+    QFrame#stepRow:hover { background:%(raised)s; }
+    QFrame#stepRow:focus { border-color:%(accent)s; }
+    QLabel#stepTitle { color:%(text)s; }
+    QLabel#stepMeta,QLabel#answerFooter,QLabel#roundDivider { color:%(muted)s; }
+    QLabel#thinkingStatus { color:%(text)s; }
+    QTextBrowser#thinkingText,QTextBrowser#thinkingReply,QTextBrowser#answerText { background:transparent; border:0; padding:0; selection-background-color:%(selection)s; selection-color:%(accent_text)s; }
+    QTextBrowser#thinkingText { color:%(muted)s; }
+    QTextBrowser#thinkingReply,QTextBrowser#answerText { color:%(text)s; }
+    QTextBrowser#thinkingData { background:%(input)s; border:1px solid %(line)s; border-radius:%(radius)spx; font-family:"%(mono)s",monospace; }
     QFrame#statTile { background:%(panel)s; border:1px solid %(line)s; border-radius:%(radius)spx; }
     QLabel#statValue { font-size:%(heading_px)spx; font-weight:650; color:%(heading_text)s; }
     QFrame#homeStat { background:%(panel)s; border:1px solid %(line)s; border-radius:%(radius)spx; }

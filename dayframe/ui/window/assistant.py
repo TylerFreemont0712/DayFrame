@@ -2,8 +2,11 @@
 
 The model reads DayFrame through tools and proposes changes; nothing is written until the
 owner applies a proposal. Applied proposals keep an undo plan. Conversations are stored on
-this device only (Store.save_chat). Answers run in a worker that never touches the Store, so a
-slow model never keeps DayFrame from closing; Stop and closing abort the request.
+this device only (Store.save_chat), and each answer's full run (thinking, tool calls, timings) in
+Store.save_run. Answers run in a worker that never touches the Store, so a slow model never keeps
+DayFrame from closing; Stop (or Esc) and closing abort the request, and Answer now cuts the
+thinking short. The live answer is followed through its run's changes() (integrations/trace.py)
+and shown by ui/views/thinking.py.
 """
 
 from __future__ import annotations
@@ -13,14 +16,16 @@ import time
 import uuid
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QVBoxLayout
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QVBoxLayout, QWidget
 
 from ...core import weekly as W
 from ...integrations import assistant as A
 from ...integrations import llm
+from ...integrations import trace as T
 from ..code_dialogs import confirm
 from ..theme import CURRENT, icon
-from ..views.thinking import ThinkingSection
+from ..views.thinking import JumpChip, RunView, TextView, footer_details, footer_text, legacy_summary
 from ..widgets import button, column, combo, error, fit_combo_width, label, panel, row, scroll
 
 SUGGESTIONS = (
@@ -37,8 +42,58 @@ STATUS_TEXT = {
     "undone": "Undone",
 }
 CHECK_EVERY = 30
-# How often the open thinking section follows the answer, in milliseconds.
-FOLLOW_EVERY = 250
+# How often the live answer is followed, in milliseconds.
+FOLLOW_EVERY = 150
+# The transcript shows this many of the latest items at first; older ones on request.
+RECENT_ITEMS = 80
+# Kept capability checks, one per server and model.
+MAX_CAPABILITIES = 6
+STATS = (
+    "model",
+    "level",
+    "seconds",
+    "first_word",
+    "answer_tokens",
+    "thinking_tokens",
+    "speed",
+    "per_round",
+    "left_out",
+)
+
+
+def caps_key(url, model):
+    return (url or "") + "|" + (model or "")
+
+
+def run_setup(level, model, url, kept, launcher):
+    """(capabilities, Run settings) for an answer at this level from this model: the thinking
+    budget, the server's budget message and the context, from the kept capability check and
+    LLMLauncher's presets. No Qt, so the worker can call it once it knows the model."""
+    caps = dict((kept or {}).get(caps_key(url, model)) or {})
+    presets = llm.launcher_presets(launcher, model)
+    extra, cut_at = A.thinking_controls(level, caps)
+    budget = whole(presets.get("reasoning-budget"))
+    if cut_at:
+        budget = cut_at
+    elif extra and level in ("quick", "deep"):
+        budget = T.QUICK_BUDGET if level == "quick" else T.DEEP_BUDGET
+    elif extra and level == "off":
+        budget = 0
+    context = caps.get("context") or whole(presets.get("fit-ctx")) or whole(presets.get("ctx-size"))
+    setup = {
+        "budget": budget,
+        "budget_message": presets.get("reasoning-budget-message", ""),
+        "context": context,
+        "cut_at": cut_at,
+    }
+    return caps, setup
+
+
+def whole(value):
+    try:
+        return max(0, int(str(value).strip()))
+    except (TypeError, ValueError):
+        return 0
 
 
 def new_chat():
@@ -46,18 +101,33 @@ def new_chat():
 
 
 class PromptBox(QPlainTextEdit):
-    """The message box: Shift+Enter or Ctrl+Enter sends, Enter starts a new line."""
+    """The message box: Shift+Enter or Ctrl+Enter sends, Enter starts a new line. Esc stops an
+    answer and Ctrl+Shift+T opens or folds all thinking, as anywhere on the page."""
 
-    def __init__(self, text, send):
+    def __init__(self, text, send, escape=None, toggle=None):
         super().__init__(text)
-        self.send = send
+        self.send, self.escape, self.toggle = send, escape, toggle
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and event.modifiers() & (
+        modifiers = event.modifiers()
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and modifiers & (
             Qt.ShiftModifier | Qt.ControlModifier
         ):
             event.accept()
             self.send()
+            return
+        if event.key() == Qt.Key_Escape and self.escape:
+            event.accept()
+            self.escape()
+            return
+        if (
+            event.key() == Qt.Key_T
+            and modifiers & Qt.ControlModifier
+            and modifiers & Qt.ShiftModifier
+            and self.toggle
+        ):
+            event.accept()
+            self.toggle()
             return
         super().keyPressEvent(event)
 
@@ -70,6 +140,11 @@ class AssistantPage:
     assistant_job = None
     assistant_draft = ""
     assistant_live = None
+    assistant_items = None
+    assistant_jump = None
+    assistant_probe = None
+    # Check what the server supports after the first answer from a model (tests turn it off).
+    probe_after_answer = True
 
     # State ----------------------------------------------------------------------------------
 
@@ -102,10 +177,83 @@ class AssistantPage:
         job = self.assistant_job
         if job:
             job["client"].abort()
+        if self.assistant_probe is not None:
+            self.assistant_probe.abort()
 
     def opened_steps(self):
         """Ids of finished thinking sections the owner opened, so a refresh keeps them open."""
         return self.__dict__.setdefault("_opened_steps", set())
+
+    # What the server supports -------------------------------------------------------------
+
+    def ai_model(self):
+        return self.data["settings"]["aiModel"] or (self.assistant_status or {}).get("model", "")
+
+    def ai_caps(self, model=None):
+        """The kept capability check for the configured server and this model ({} when none)."""
+        settings = self.data["settings"]
+        model = self.ai_model() if model is None else model
+        return dict((settings.get("aiCapabilities") or {}).get(caps_key(settings["aiUrl"], model)) or {})
+
+    def remember_caps(self, caps):
+        if not caps or not caps.get("url"):
+            return
+        stored = dict(self.data["settings"].get("aiCapabilities") or {})
+        key = caps_key(caps["url"], caps.get("model", ""))
+        old = stored.get(key) or {}
+        if old.get("probed") and not caps.get("probed") and old.get("build") == caps.get("build"):
+            caps = {**old, **{k: caps[k] for k in ("checked_at", "context", "slots", "server") if k in caps}}
+        stored[key] = {k: v for k, v in caps.items() if v is None or isinstance(v, (bool, int, float, str))}
+        for extra in sorted(stored, key=lambda k: stored[k].get("checked_at", 0))[:-MAX_CAPABILITIES]:
+            stored.pop(extra)
+        try:
+            self.store.settings({"aiCapabilities": stored})
+        except ValueError:
+            return
+        self.data["settings"]["aiCapabilities"] = stored
+
+    def probe_ai(self, model, done=None):
+        """Learn what the server and model support (llm.Client.capabilities) in the background."""
+        if self.assistant_probe is not None:
+            return
+        try:
+            client = self.ai_client()
+        except ValueError:
+            return
+        client.model = model
+        self.assistant_probe = client
+        account = self.store.account["id"]
+
+        def work():
+            try:
+                return client.capabilities()
+            except llm.LocalModelError as exc:
+                return {"error": str(exc)}
+
+        def finished(caps):
+            self.assistant_probe = None
+            if not self.store.account or self.store.account["id"] != account:
+                return
+            if not caps.get("error"):
+                self.remember_caps(caps)
+            if done:
+                done(caps)
+
+        self.run_async(work, finished, guard=False)
+
+    def assistant_trace(self, level, model):
+        """A run for the next answer at this level, and the capabilities it was set up with."""
+        settings = self.data["settings"]
+        caps, setup = run_setup(
+            level, model, settings["aiUrl"], settings.get("aiCapabilities"), settings["aiLauncher"]
+        )
+        return A.Trace(level=level, model=model, **setup), caps
+
+    def chat_level(self, chat=None):
+        """The thinking level for the next answer in this conversation: one the server honours."""
+        chat = chat or self.current_chat()
+        level = self.__dict__.get("_next_level") or chat.get("level") or self.data["settings"]["aiThinking"]
+        return level if level in A.levels(self.ai_caps()) else "normal"
 
     # Page -----------------------------------------------------------------------------------
 
@@ -129,41 +277,83 @@ class AssistantPage:
             )
             suggestions.layout().addStretch()
             body.addWidget(suggestions)
+        items = chat["items"]
+        start = 0 if self.__dict__.get("_all_items") == chat["id"] else max(0, len(items) - RECENT_ITEMS)
+        if start:
+            earlier = button("Show %d earlier items" % start, self.show_earlier_items, "angle-double-up")
+            earlier.setObjectName("assistantEarlier")
+            body.addWidget(row(None, earlier, None))
+        holder, self.assistant_items = column(spacing=8)
+        body.addWidget(holder)
         proposals = {p["id"]: p for p in chat["proposals"]}
-        for item in chat["items"]:
+        for item in items[start:]:
             widget = self.assistant_item(item, proposals)
             if widget is not None:
-                body.addWidget(widget)
-        pending = [p for p in chat["proposals"] if p["status"] == "pending"]
+                self.assistant_items.addWidget(widget)
+        self.assistant_pending = QWidget()
+        pending = QVBoxLayout(self.assistant_pending)
+        pending.setContentsMargins(0, 0, 0, 0)
+        body.addWidget(self.assistant_pending)
+        self.fill_pending_row()
+        self.assistant_live = None
+        job = self.assistant_job
+        if job and "trace" in job and job["chat_id"] == chat["id"]:
+            body.addWidget(self.live_view(job))
+        body.addStretch()
+        area = scroll(content)
+        area.setObjectName("assistantScroll")
+        self.assistant_scroll = area
+        self.assistant_jump = JumpChip(area, self.jump_to_latest)
+        self.work_layout.addWidget(area, 1)
+        inputs = self.assistant_input_row()
+        self.work_layout.addWidget(inputs)
+        for keys, action in (("Esc", self.escape_assistant), ("Ctrl+Shift+T", self.toggle_all_thinking)):
+            QShortcut(QKeySequence(keys), area, action, context=Qt.WidgetWithChildrenShortcut)
+        QTimer.singleShot(0, self.scroll_assistant_down)
+
+    def show_earlier_items(self):
+        self.__dict__["_all_items"] = self.current_chat()["id"]
+        self.refresh_page()
+
+    def live_view(self, job):
+        trace = job["trace"]
+        display = self.data["settings"]["aiThinkingDisplay"]
+        caps = job.get("caps") or {}
+        live = RunView(
+            live=True,
+            opened=display != "closed",
+            on_stop=self.stop_assistant,
+            on_answer_now=self.answer_now,
+            on_proposal=self.show_proposal_card,
+            model=trace.model,
+        )
+        if live.answer_now is not None and not caps.get("thinking_off"):
+            live.answer_now.setToolTip(
+                "Ask for the answer now, without more tools. This server cannot switch thinking off, "
+                "so the model may still think briefly."
+            )
+        live.follow(trace.changes(), trace.sizes)
+        self.assistant_live = live
+        return live
+
+    def fill_pending_row(self):
+        holder = getattr(self, "assistant_pending", None)
+        if holder is None:
+            return
+        layout = holder.layout()
+        while layout.count():
+            item = layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        pending = [p for p in self.current_chat()["proposals"] if p["status"] == "pending"]
         if len(pending) > 1:
-            body.addWidget(
+            layout.addWidget(
                 row(
                     None,
                     button("Skip all", lambda: self.skip_proposals([p["id"] for p in pending]), "times"),
                     button("Apply all (%d)" % len(pending), self.apply_all_proposals, "check-double", True),
                 )
             )
-        self.assistant_live = None
-        job = self.assistant_job
-        if job and job["chat_id"] == chat["id"]:
-            live = ThinkingSection([], live=True, on_stop=self.stop_assistant)
-            live.follow(job["trace"].view())
-            if not live.steps:
-                hint = label(
-                    "The first answer after LLMLauncher unloads an idle model waits for it to load.", "muted"
-                )
-                hint.setWordWrap(True)
-                hint.setObjectName("assistantWaitHint")
-                body.addWidget(hint)
-            body.addWidget(live)
-            self.assistant_live = live
-        body.addStretch()
-        area = scroll(content)
-        area.setObjectName("assistantScroll")
-        self.assistant_scroll = area
-        self.work_layout.addWidget(area, 1)
-        self.work_layout.addWidget(self.assistant_input_row())
-        QTimer.singleShot(0, self.scroll_assistant_down)
 
     def assistant_header(self, chat):
         status = self.assistant_status
@@ -208,13 +398,7 @@ class AssistantPage:
             proposal = proposals.get(item["id"])
             return self.proposal_card(proposal) if proposal else None
         if kind == "thinking":
-            opened = self.opened_steps()
-            key = item.get("id", "")
-
-            def remember(visible):
-                (opened.add if visible else opened.discard)(key)
-
-            return ThinkingSection(item["steps"], item.get("seconds", 0), key in opened, on_toggle=remember)
+            return self.thinking_view(item)
         if kind == "activity":
             line = label("· " + item["text"], "muted")
             line.setWordWrap(True)
@@ -240,23 +424,64 @@ class AssistantPage:
                 "muted",
             )
         )
-        text = QLabel(item.get("text", ""))
-        text.setTextFormat(Qt.PlainText if kind == "user" else Qt.MarkdownText)
-        text.setWordWrap(True)
-        text.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
-        text.setOpenExternalLinks(False)
-        layout.addWidget(text)
         if kind == "user":
+            text = QLabel(item.get("text", ""))
+            text.setTextFormat(Qt.PlainText)
+            text.setWordWrap(True)
+            text.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+            layout.addWidget(text)
             wrapper = QFrame()
             outer = QHBoxLayout(wrapper)
             outer.setContentsMargins(60, 0, 0, 0)
             outer.addWidget(card)
             return wrapper
+        text = TextView(item.get("text", ""), markdown=True, name="answerText")
+        text.setAccessibleName("Answer from the local AI")
+        layout.addWidget(text)
+        stats = item.get("stats")
+        if stats:
+            footer = label(footer_text(stats), "muted")
+            footer.setObjectName("answerFooter")
+            footer.setToolTip(footer_details(stats))
+            footer.setWordWrap(True)
+            layout.addWidget(footer)
         return card
+
+    def thinking_view(self, item):
+        """A finished answer's thinking: its kept summary, with the run loaded when a row opens."""
+        opened = self.opened_steps()
+        key = item.get("id", "")
+        settings = self.data["settings"]
+
+        def remember(visible):
+            (opened.add if visible else opened.discard)(key)
+
+        if "summary" in item:
+            summary = item["summary"]
+            run_id = item.get("run") or ""
+
+            def loader():
+                return self.store.run(run_id) if run_id else None
+
+        else:
+            summary, steps = legacy_summary(item)
+
+            def loader():
+                return {"steps": steps}
+
+        view = RunView(
+            summary,
+            opened=key in opened or settings["aiThinkingDisplay"] == "open",
+            loader=loader,
+            on_toggle=remember,
+            on_proposal=self.show_proposal_card,
+        )
+        return view
 
     def proposal_card(self, p):
         card, layout = panel()
         card.setObjectName("panel")
+        card.setProperty("proposalId", p["id"])
         card.setAccessibleName("Proposal: " + p["summary"])
         glyph = {
             "applied": "check-circle",
@@ -296,7 +521,9 @@ class AssistantPage:
         return card
 
     def assistant_input_row(self):
-        box = PromptBox(self.assistant_draft, self.send_assistant)
+        box = PromptBox(
+            self.assistant_draft, self.send_assistant, self.escape_assistant, self.toggle_all_thinking
+        )
         box.setObjectName("assistantInput")
         box.setAccessibleName("Message to the local AI")
         box.setPlaceholderText(
@@ -308,6 +535,7 @@ class AssistantPage:
         send = button("Send", self.send_assistant, "paper-plane", True)
         send.setEnabled(self.assistant_job is None)
         send.setObjectName("assistantSend")
+        self.assistant_send = send
         frame = QFrame()
         layout = QHBoxLayout(frame)
         layout.setContentsMargins(0, 4, 0, 0)
@@ -321,8 +549,34 @@ class AssistantPage:
         try:
             if area is not None and self.page == "Assistant":
                 area.verticalScrollBar().setValue(area.verticalScrollBar().maximum())
+                if self.assistant_jump is not None:
+                    self.assistant_jump.show_if(False)
         except RuntimeError:
             pass
+
+    def jump_to_latest(self):
+        self.scroll_assistant_down()
+
+    def show_proposal_card(self, proposal_id):
+        """Scroll to a proposal card, from the tool call that made it."""
+        area = getattr(self, "assistant_scroll", None)
+        for card in self.findChildren(QFrame):
+            if card.property("proposalId") == proposal_id and card.isVisible():
+                area.ensureWidgetVisible(card, 0, 40)
+                card.setFocus()
+                return
+        self.toast.setText("That proposal is no longer shown")
+
+    def escape_assistant(self):
+        if self.assistant_job and "trace" in self.assistant_job:
+            self.stop_assistant()
+
+    def toggle_all_thinking(self):
+        """Ctrl+Shift+T: open all thinking on the page, or fold it all when all is open."""
+        views = [v for v in self.findChildren(RunView) if v.isVisible()]
+        opened = not all(v.is_open() for v in views)
+        for view in views:
+            view.set_open(opened)
 
     # Connection -------------------------------------------------------------------------------
 
@@ -416,24 +670,68 @@ class AssistantPage:
             chat["title"] = A.chat_title(text)
         self.assistant_draft = ""
         self.save_chat(chat)
-        trace = A.Trace()
-        job = {"chat_id": chat["id"], "client": client, "account": self.store.account["id"], "trace": trace}
+        self.ask_assistant(chat, client)
+
+    def ask_assistant(self, chat, client):
+        """Answer the conversation's last owner message in the background."""
+        settings = self.data["settings"]
+        level = self.chat_level(chat)
+        self.__dict__.pop("_next_level", None)
+        model = client.model or self.ai_model()
+        trace, caps = self.assistant_trace(level, model)
+        client.llama = caps.get("server") == "llama.cpp"
+        job = {
+            "chat_id": chat["id"],
+            "client": client,
+            "account": self.store.account["id"],
+            "trace": trace,
+            "caps": caps,
+            "level": level,
+        }
         self.assistant_job = job
         history = list(chat["messages"])
         snapshot = self.data
         notes = A.proposal_notes(chat["proposals"])
+        inspect = settings["aiInspector"]
+        kept = dict(settings.get("aiCapabilities") or {})
+        where = (settings["aiUrl"], settings["aiLauncher"])
 
         def work():
+            found = {}
             try:
-                if not client.model:
-                    client.model = client.status()["model"]
-                return A.answer(client, history, snapshot, notes=notes, trace=trace)
-            except llm.Aborted:
-                return {"cancelled": True}
-            except A.Cancelled:
-                return {"cancelled": True}
+                status = client.status()
+                if status["running"]:
+                    client.model = client.model or status["model"]
+                    if client.model != model:
+                        # The model was not known yet: set the run up for the one the server has.
+                        fresh, setup = run_setup(level, client.model, where[0], kept, where[1])
+                        caps.clear()
+                        caps.update(fresh)
+                        with trace.lock:
+                            for name, value in setup.items():
+                                setattr(trace, name, value)
+                        client.llama = caps.get("server") == "llama.cpp"
+                    trace.model = trace.model or client.model
+                    trace.loading = not status.get("loaded", True)
+                    if status.get("loaded", True) and not caps.get("server"):
+                        found["caps"] = fresh = client.capabilities(probe=False)
+                        trace.context = trace.context or fresh["context"]
+                        client.llama = fresh["server"] == "llama.cpp"
+                result = A.answer(
+                    client,
+                    history,
+                    snapshot,
+                    notes=notes,
+                    trace=trace,
+                    level=level,
+                    caps=caps,
+                    inspect=inspect,
+                )
+                return {**result, **found}
+            except (llm.Aborted, A.Cancelled):
+                return {"cancelled": True, **found}
             except llm.LocalModelError as exc:
-                return {"error": str(exc)}
+                return {"error": str(exc), **found}
 
         self.run_async(work, lambda result: self.assistant_answered(job, result), guard=False)
         timer = self.__dict__.get("_assistant_timer")
@@ -444,37 +742,40 @@ class AssistantPage:
         self.refresh_page()
 
     def follow_answer(self):
-        """Bring the open thinking section up to date with the answer in progress."""
+        """Bring the live answer up to date with what its run has added."""
         job, live = self.assistant_job, self.assistant_live
-        if job is None:
+        if job is None or "trace" not in job:
             self.__dict__["_assistant_timer"].stop()
             return
         if live is None or self.page != "Assistant":
             return
-        view = job["trace"].view()
-        if view[0] == live.version and int(view[3]) == int(live.seconds):
+        trace = job["trace"]
+        if trace.version == live.version and int(trace.elapsed()) == int(live.seconds):
             return
         area = getattr(self, "assistant_scroll", None)
         try:
-            at_end = (
-                area is not None
-                and area.verticalScrollBar().value() >= area.verticalScrollBar().maximum() - 4
-            )
-            live.version = view[0]
-            live.follow(view)
-            if view[1]:
-                hint = self.findChild(QLabel, "assistantWaitHint")
-                if hint is not None:
-                    hint.hide()
+            bar = area.verticalScrollBar() if area is not None else None
+            at_end = bar is not None and bar.value() >= bar.maximum() - 4
+            live.follow(trace.changes(live.known()), trace.sizes)
         except RuntimeError:
             self.assistant_live = None
             return
         if at_end:
             QTimer.singleShot(0, self.scroll_assistant_down)
+        elif self.assistant_jump is not None:
+            try:
+                self.assistant_jump.show_if(True)
+            except RuntimeError:
+                self.assistant_jump = None
 
     def stop_assistant(self):
         self.abort_assistant()
         self.toast.setText("Stopping the answer…")
+
+    def answer_now(self):
+        job = self.assistant_job
+        if job and "trace" in job and job["trace"].request_answer_now():
+            self.toast.setText("Answering now from what it has so far…")
 
     def assistant_answered(self, job, result):
         if job is not self.assistant_job:
@@ -482,6 +783,8 @@ class AssistantPage:
         self.assistant_job = None
         if not self.store.account or self.store.account["id"] != job["account"]:
             return
+        if result.get("caps"):
+            self.remember_caps(result["caps"])
         chat = (
             self.assistant_chat
             if self.assistant_chat and self.assistant_chat["id"] == job["chat_id"]
@@ -490,40 +793,101 @@ class AssistantPage:
         chat = chat or self.store.chat(job["chat_id"])
         if chat is None:
             return
-        now = int(time.time() * 1000)
-        # The steps go with the reply, folded; an answer that was stopped or failed keeps the
-        # steps it got to.
-        record = result.get("run") or job["trace"].record()
-        thinking = {
-            "steps": [
-                {"kind": s["kind"], "text": s["text"]}
-                for s in record["steps"]
-                if s["kind"] in ("think", "tool", "note")
-            ],
-            "seconds": round(record["seconds"]),
-        }
-        if thinking["steps"]:
-            chat["items"].append({"type": "thinking", "id": str(uuid.uuid4()), **thinking})
+        trace = job["trace"]
         if result.get("cancelled"):
-            chat["items"].append({"type": "note", "text": "Stopped."})
+            trace.finish("stopped")
         elif result.get("error"):
-            chat["items"].append({"type": "error", "text": result["error"]})
+            trace.finish("interrupted" if trace.received() else "failed", result["error"])
+        record = result.get("run") or trace.record()
+        items = self.answer_items(chat, record, result)
+        chat["items"] += items
+        self.save_chat(chat)
+        self.keep_run(chat, items, record)
+        self.show_new_items(chat, items, result)
+        model = trace.model or job["client"].model
+        if (
+            self.probe_after_answer
+            and not result.get("error")
+            and not result.get("cancelled")
+            and model
+            and not self.ai_caps(model).get("probed")
+        ):
+            self.probe_ai(model)
+
+    def answer_items(self, chat, record, result):
+        """The transcript items for a finished answer: its thinking, then the answer or what
+        stopped it, then its proposals. The model's messages join the conversation."""
+        now = int(time.time() * 1000)
+        summary = T.summary(record)
+        items = []
+        if any(r["kind"] != "answer" for r in summary["rows"]) or summary["outcome"] != "answered":
+            keep = self.data["settings"]["aiKeepThinking"]
+            items.append(
+                {
+                    "type": "thinking",
+                    "id": str(uuid.uuid4()),
+                    "run": record["id"] if keep else "",
+                    "summary": summary,
+                }
+            )
+        if result.get("cancelled"):
+            items.append({"type": "note", "text": "Stopped."})
+        elif result.get("error"):
+            items.append({"type": "error", "text": result["error"]})
             self.assistant_status = None
             self.assistant_checked = 0.0
         else:
             chat["messages"].extend(result["messages"])
-            chat["items"].append({"type": "assistant", "text": result["reply"], "at": now})
+            stats = {k: summary[k] for k in STATS}
+            items.append({"type": "assistant", "text": result["reply"], "at": now, "stats": stats})
             chat["proposals"] += result["proposals"]
-            chat["items"] += [{"type": "proposal", "id": p["id"]} for p in result["proposals"]]
-        self.save_chat(chat)
-        if self.page == "Assistant":
+            items += [{"type": "proposal", "id": p["id"]} for p in result["proposals"]]
+        return items
+
+    def keep_run(self, chat, items, record):
+        """Keep the answer's full run when its thinking item points at it."""
+        if not any(i.get("type") == "thinking" and i.get("run") == record["id"] for i in items):
+            return
+        try:
+            self.store.save_run(chat["id"], T.fit(record))
+        except ValueError as exc:
+            self.toast.setText(str(exc))
+
+    def show_new_items(self, chat, items, result):
+        """Add the finished answer's items to the page without building it again."""
+        if self.page != "Assistant" or self.assistant_chat is not chat or self.assistant_items is None:
+            if self.page == "Assistant":
+                QTimer.singleShot(0, self.refresh_page)
+            else:
+                count = len(result.get("proposals") or [])
+                self.toast.setText(
+                    "The local AI answered"
+                    + (" with %d proposal%s" % (count, "" if count == 1 else "s") if count else "")
+                )
+            return
+        try:
+            live = self.assistant_live
+            if live is not None:
+                live.hide()
+                live.deleteLater()
+            self.assistant_live = None
+            if self.assistant_jump is not None:
+                self.assistant_jump.show_if(False)
+            proposals = {p["id"]: p for p in chat["proposals"]}
+            for item in items:
+                widget = self.assistant_item(item, proposals)
+                if widget is not None:
+                    self.assistant_items.addWidget(widget)
+            self.fill_pending_row()
+            send = getattr(self, "assistant_send", None)
+            if send is not None:
+                send.setEnabled(True)
+        except RuntimeError:
             QTimer.singleShot(0, self.refresh_page)
-        else:
-            count = len(result.get("proposals") or [])
-            self.toast.setText(
-                "The local AI answered"
-                + (" with %d proposal%s" % (count, "" if count == 1 else "s") if count else "")
-            )
+            return
+        QTimer.singleShot(0, self.scroll_assistant_down)
+        if result.get("error"):
+            self.check_assistant(force=True)
 
     # Proposals --------------------------------------------------------------------------------
 

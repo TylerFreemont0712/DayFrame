@@ -65,6 +65,15 @@ DEFAULTS = {
     "aiUrl": "http://127.0.0.1:9931/v1",
     "aiModel": "",
     "aiLauncher": "",
+    # How the Assistant thinks and shows its thinking (D-101): the default level for new
+    # conversations, thinking open while live and folded after ("fold"), always "open" or
+    # always "closed", whether full thinking is kept, for how many days (0: no limit), and the
+    # opt-in Inspector.
+    "aiThinking": "normal",
+    "aiThinkingDisplay": "fold",
+    "aiKeepThinking": True,
+    "aiThinkingDays": 0,
+    "aiInspector": False,
     # Translation (Settings > Integrations, D-096): LocForge's folder and workspace on this
     # computer, and the name LocForge records for the owner ("" = human:<user name>).
     "locforgeFolder": "",
@@ -91,7 +100,16 @@ OPTIONAL = {
     "githubUser",
     # When this device last looked for due reminders (milliseconds since the epoch).
     "remindersCheckedAt",
+    # What the local AI server supports (llm.Client.capabilities), kept per server and model.
+    "aiCapabilities",
 }
+AI_LEVELS = ("off", "quick", "normal", "deep")
+AI_DISPLAYS = (
+    ("fold", "Open while answering, folded afterwards"),
+    ("open", "Always open"),
+    ("closed", "Always folded"),
+)
+AI_THINKING_DAYS = ((0, "Keep it"), (7, "1 week"), (30, "1 month"), (90, "3 months"), (365, "1 year"))
 MAX_PATH = 1000
 LAYOUT_REVISION = 5
 NUMBER_RANGES = {
@@ -212,6 +230,17 @@ def validate(patch):
         isinstance(patch["aiLauncher"], str) and len(patch["aiLauncher"]) <= MAX_PATH
     ):
         raise ValueError("Invalid LLMLauncher folder.")
+    if "aiThinking" in patch and patch["aiThinking"] not in AI_LEVELS:
+        raise ValueError("Invalid thinking level.")
+    if "aiThinkingDisplay" in patch and patch["aiThinkingDisplay"] not in dict(AI_DISPLAYS):
+        raise ValueError("Invalid thinking display.")
+    for key in ("aiKeepThinking", "aiInspector"):
+        if key in patch and not isinstance(patch[key], bool):
+            raise ValueError("Invalid local AI switch.")
+    if "aiThinkingDays" in patch and patch["aiThinkingDays"] not in dict(AI_THINKING_DAYS):
+        raise ValueError("Invalid thinking retention.")
+    if "aiCapabilities" in patch and not _capabilities(patch["aiCapabilities"]):
+        raise ValueError("Invalid local AI capabilities.")
     for key in ("locforgeFolder", "locforgeWorkspace"):
         if key in patch and not (
             isinstance(patch[key], str) and len(patch[key]) <= MAX_PATH and patch[key].isprintable()
@@ -304,3 +333,20 @@ def _string_map(value):
             for k, v in value.items()
         )
     )
+
+
+def _capabilities(value):
+    """A small map of plain values per server and model (llm.Client.capabilities)."""
+    if not isinstance(value, dict) or len(value) > 20:
+        return False
+    for key, caps in value.items():
+        if not isinstance(key, str) or len(key) > 400 or not isinstance(caps, dict) or len(caps) > 40:
+            return False
+        for name, item in caps.items():
+            if not isinstance(name, str) or not (
+                item is None
+                or isinstance(item, (bool, int, float))
+                or (isinstance(item, str) and len(item) <= 400)
+            ):
+                return False
+    return True

@@ -497,6 +497,10 @@ class Run:
             )
         return text[-limit:]
 
+    def elapsed(self):
+        """Seconds since the answer began (until it ended), without waiting for the worker."""
+        return self._now() if self.ended is None else self.ended
+
     def received(self):
         with self.lock:
             return any(r["first_byte"] is not None for r in self.rounds)

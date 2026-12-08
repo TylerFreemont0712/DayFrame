@@ -150,12 +150,23 @@ SCHEMA13_COLUMNS = (
     ("time_entries", "pj_code", "TEXT NOT NULL DEFAULT ''"),
     ("time_entries", "task_code", "TEXT NOT NULL DEFAULT ''"),
 )
+# Schema 14: the full record of each Assistant answer (D-101): its thinking, tool calls and
+# timings, kept apart from the conversation, which keeps a summary and the run's id.
+# Device-only like the conversations: never queued for sync, removed with their conversation
+# and by Clear workspace, so the hub needs no update.
+SCHEMA14_TABLES = (
+    "CREATE TABLE IF NOT EXISTS assistant_runs(account_id TEXT NOT NULL,id TEXT NOT NULL,chat_id TEXT NOT NULL,"
+    "created_at REAL NOT NULL,size INTEGER NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),"
+    "PRIMARY KEY(account_id,id))",
+    "CREATE INDEX IF NOT EXISTS assistant_runs_chat ON assistant_runs(account_id,chat_id,created_at)",
+)
 # Kinds whose removed (archived) records the snapshot leaves out: nothing shows or counts them.
 # Removed work codes stay in it, so sessions booked to them keep their label.
 HIDDEN_WHEN_ARCHIVED = ("entry", "block")
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 MAX_CHATS = 50
 MAX_CHAT_BYTES = 2_000_000
+MAX_RUN_BYTES = 1_000_000
 WINDOWS_RESERVED = {
     "CON",
     "PRN",
@@ -175,6 +186,7 @@ FIXED_FILE_FIELDS = {
 
 # Every table that holds workspace records, children before the rows they reference.
 WORKSPACE_TABLES = (
+    "assistant_runs",
     "assistant_chats",
     "work_codes",
     "work_weeks",
@@ -338,6 +350,11 @@ class Store:
                     if field not in columns:
                         self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
                 self.db.execute("INSERT INTO schema_migrations VALUES(13)")
+        if version < 14:
+            with self.atomic():
+                for statement in SCHEMA14_TABLES:
+                    self.db.execute(statement)
+                self.db.execute("INSERT INTO schema_migrations VALUES(14)")
 
     def remember_session(self):
         """Remember trusted local access without storing a password or syncing it.
@@ -866,14 +883,19 @@ class Store:
     # Assistant conversations: on this device only -------------------------------------------
 
     def chats(self):
-        """This account's conversations on this device, newest first, without their messages."""
+        """This account's conversations on this device, newest first, without their messages:
+        {"id", "title", "created_at", "updated_at", "pinned", "size"}, size in bytes with the
+        answers' kept thinking."""
         with self.lock:
             account = self.auth()
             return [
-                dict(row)
+                {**dict(row), "pinned": bool(row["pinned"])}
                 for row in self.db.execute(
-                    "SELECT id,title,created_at,updated_at FROM assistant_chats WHERE account_id=? "
-                    "ORDER BY updated_at DESC, id",
+                    "SELECT c.id,c.title,c.created_at,c.updated_at,"
+                    "coalesce(json_extract(c.data,'$.pinned'),0) AS pinned,"
+                    "length(CAST(c.data AS BLOB))+coalesce((SELECT sum(r.size) FROM assistant_runs r "
+                    "WHERE r.account_id=c.account_id AND r.chat_id=c.id),0) AS size "
+                    "FROM assistant_chats c WHERE c.account_id=? ORDER BY c.updated_at DESC, c.id",
                     (account["id"],),
                 )
             ]
@@ -916,6 +938,11 @@ class Store:
                 "WHERE account_id=? ORDER BY updated_at DESC, id LIMIT ?)",
                 (account["id"], account["id"], MAX_CHATS),
             )
+            self.db.execute(
+                "DELETE FROM assistant_runs WHERE account_id=? AND chat_id NOT IN "
+                "(SELECT id FROM assistant_chats WHERE account_id=?)",
+                (account["id"], account["id"]),
+            )
         return self.chat(chat_id)
 
     def remove_chat(self, chat_id):
@@ -924,6 +951,82 @@ class Store:
             self.db.execute(
                 "DELETE FROM assistant_chats WHERE account_id=? AND id=?", (account["id"], chat_id)
             )
+            self.db.execute(
+                "DELETE FROM assistant_runs WHERE account_id=? AND chat_id=?", (account["id"], chat_id)
+            )
+
+    def save_run(self, chat_id, run):
+        """Keep an answer's run record (integrations/trace.py) for its conversation."""
+        run_id = D.text(run.get("id", ""), 120, True)
+        data = json.dumps(run, ensure_ascii=False)
+        size = len(data.encode("utf-8"))
+        if size > MAX_RUN_BYTES:
+            raise ValueError("This answer's thinking is too long to keep.")
+        with self.atomic():
+            account = self.auth()
+            self.db.execute(
+                "INSERT INTO assistant_runs(account_id,id,chat_id,created_at,size,data) VALUES(?,?,?,?,?,?) "
+                "ON CONFLICT(account_id,id) DO UPDATE SET chat_id=excluded.chat_id,size=excluded.size,"
+                "data=excluded.data",
+                (
+                    account["id"],
+                    run_id,
+                    chat_id,
+                    int(run.get("started_at") or time.time() * 1000),
+                    size,
+                    data,
+                ),
+            )
+
+    def run(self, run_id):
+        """An answer's run record, or None when it was not kept or was removed."""
+        with self.lock:
+            account = self.auth()
+            row = self.db.execute(
+                "SELECT data FROM assistant_runs WHERE account_id=? AND id=?", (account["id"], run_id)
+            ).fetchone()
+            return json.loads(row["data"]) if row else None
+
+    def runs(self, chat_id):
+        """[{"id", "created_at", "size"}] of a conversation's kept runs, oldest first."""
+        with self.lock:
+            account = self.auth()
+            return [
+                dict(row)
+                for row in self.db.execute(
+                    "SELECT id,created_at,size FROM assistant_runs WHERE account_id=? AND chat_id=? "
+                    "ORDER BY created_at, id",
+                    (account["id"], chat_id),
+                )
+            ]
+
+    def remove_runs(self, before=None, ids=None):
+        """Remove kept thinking: runs started before a time (milliseconds), or these ids. The
+        conversations keep their answers and the folded summaries. Returns how many went."""
+        with self.atomic():
+            account = self.auth()
+            if ids is not None:
+                ids = list(ids)
+                removed = 0
+                for start in range(0, len(ids), 500):
+                    part = ids[start : start + 500]
+                    removed += self.db.execute(
+                        "DELETE FROM assistant_runs WHERE account_id=? AND id IN (%s)"
+                        % ",".join("?" * len(part)),
+                        (account["id"], *part),
+                    ).rowcount
+                return removed
+            return self.db.execute(
+                "DELETE FROM assistant_runs WHERE account_id=? AND created_at<?", (account["id"], before or 0)
+            ).rowcount
+
+    def runs_size(self):
+        """Bytes of kept thinking on this device for this account."""
+        with self.lock:
+            account = self.auth()
+            return self.db.execute(
+                "SELECT coalesce(sum(size),0) FROM assistant_runs WHERE account_id=?", (account["id"],)
+            ).fetchone()[0]
 
     def auto_placement(self, ticket):
         placement = next((p for p in self.list("placement") if p["ticket_id"] == ticket["id"]), None)

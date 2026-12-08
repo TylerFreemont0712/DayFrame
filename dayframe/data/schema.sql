@@ -21,6 +21,7 @@ INSERT INTO "schema_migrations" VALUES(10);
 INSERT INTO "schema_migrations" VALUES(11);
 INSERT INTO "schema_migrations" VALUES(12);
 INSERT INTO "schema_migrations" VALUES(13);
+INSERT INTO "schema_migrations" VALUES(14);
 CREATE TABLE settings(account_id TEXT PRIMARY KEY REFERENCES accounts(id),data TEXT NOT NULL CHECK(json_valid(data)));
 CREATE TABLE sync_meta(account_id TEXT PRIMARY KEY,cursor INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE ticket_dependencies(account_id TEXT NOT NULL,ticket_id TEXT NOT NULL,prerequisite_id TEXT NOT NULL,PRIMARY KEY(account_id,ticket_id,prerequisite_id),FOREIGN KEY(account_id,ticket_id) REFERENCES tickets(account_id,id),FOREIGN KEY(account_id,prerequisite_id) REFERENCES tickets(account_id,id));
@@ -56,5 +57,7 @@ CREATE TABLE work_weeks(account_id TEXT NOT NULL,id TEXT NOT NULL,week_start TEX
 CREATE TABLE work_codes(account_id TEXT NOT NULL,id TEXT NOT NULL,code_type TEXT NOT NULL,code TEXT NOT NULL,name TEXT NOT NULL,note TEXT NOT NULL,variant TEXT NOT NULL,work_type TEXT NOT NULL,pinned INTEGER NOT NULL,archived INTEGER NOT NULL,PRIMARY KEY(account_id,id));
 CREATE TABLE assistant_chats(account_id TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,created_at REAL NOT NULL,updated_at REAL NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(account_id,id));
 CREATE INDEX assistant_chats_time ON assistant_chats(account_id,updated_at);
+CREATE TABLE assistant_runs(account_id TEXT NOT NULL,id TEXT NOT NULL,chat_id TEXT NOT NULL,created_at REAL NOT NULL,size INTEGER NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(account_id,id));
+CREATE INDEX assistant_runs_chat ON assistant_runs(account_id,chat_id,created_at);
 DELETE FROM "sqlite_sequence";
 COMMIT;

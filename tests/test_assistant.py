@@ -15,7 +15,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from dayframe.core import preferences as PREFS
-from dayframe.data.store import MAX_CHATS, SCHEMA_VERSION, Store
+from dayframe.data.store import MAX_CHATS, MAX_RUN_BYTES, SCHEMA_VERSION, Store
 from dayframe.integrations import assistant as A
 from dayframe.integrations import llm
 from dayframe.integrations import trace as T
@@ -946,6 +946,72 @@ class ChatStoreTests(unittest.TestCase):
         self.s.command("workspace.clear")
         self.assertEqual(self.s.chats(), [])
 
+    def test_runs_are_kept_with_their_conversation_on_this_device(self):
+        queued = self.s.db.execute("SELECT count(*) FROM outbox").fetchone()[0]
+        self.s.save_chat({"id": "c1", "title": "One", "messages": [], "pinned": True})
+        self.s.save_chat({"id": "c2", "title": "Two", "messages": []})
+        run = {"id": "r1", "started_at": 1000, "steps": [{"kind": "think", "text": "考える " * 100}]}
+        self.s.save_run("c1", run)
+        self.s.save_run("c1", {"id": "r2", "started_at": 5000, "steps": []})
+        self.s.save_run("c2", {"id": "r3", "started_at": 9000, "steps": []})
+        self.assertEqual(self.s.run("r1")["steps"][0]["text"][:3], "考える")
+        self.assertEqual([r["id"] for r in self.s.runs("c1")], ["r1", "r2"])
+        sizes = {c["id"]: c for c in self.s.chats()}
+        self.assertTrue(sizes["c1"]["pinned"])
+        self.assertGreater(sizes["c1"]["size"], sizes["c2"]["size"])
+        self.assertEqual(self.s.db.execute("SELECT count(*) FROM outbox").fetchone()[0], queued)
+        with self.assertRaisesRegex(ValueError, "too long"):
+            self.s.save_run("c1", {"id": "big", "steps": [{"text": "x" * MAX_RUN_BYTES}]})
+        self.assertEqual(self.s.remove_runs(before=6000), 2)
+        self.assertIsNone(self.s.run("r1"))
+        self.s.save_run("c1", {"id": "r4", "started_at": 7000})
+        self.assertEqual(self.s.remove_runs(ids=["r4", "nope"]), 1)
+        self.s.remove_chat("c2")
+        self.assertIsNone(self.s.run("r3"))
+        self.s.save_run("c1", {"id": "r5", "started_at": 8000})
+        self.assertGreater(self.s.runs_size(), 0)
+        self.s.command("workspace.clear")
+        self.assertEqual(self.s.runs("c1"), [])
+
+    def test_schema_13_profiles_gain_the_run_table(self):
+        self.s.close()
+        with closing(sqlite3.connect(self.root / "timemanager.db")) as db:
+            db.execute("DROP TABLE assistant_runs")
+            db.execute("DELETE FROM schema_migrations WHERE version>13")
+            db.commit()
+        self.s = Store(self.root)
+        self.assertEqual(
+            self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], SCHEMA_VERSION
+        )
+        self.s.login("owner", "pw")
+        self.s.save_chat({"id": "c", "messages": []})
+        self.s.save_run("c", {"id": "r"})
+        self.assertEqual(self.s.run("r"), {"id": "r"})
+
+    def test_thinking_preferences_are_checked(self):
+        PREFS.validate(
+            {
+                "aiThinking": "deep",
+                "aiThinkingDisplay": "closed",
+                "aiKeepThinking": False,
+                "aiThinkingDays": 30,
+                "aiInspector": True,
+                "aiCapabilities": {
+                    "http://127.0.0.1:9931/v1|m": {"thinks": True, "context": 16384, "build": "b1"}
+                },
+            }
+        )
+        self.assertEqual(PREFS.AI_LEVELS, tuple(k for k, _ in T.LEVELS))
+        for bad in (
+            {"aiThinking": "max"},
+            {"aiThinkingDisplay": "sometimes"},
+            {"aiKeepThinking": "yes"},
+            {"aiThinkingDays": 5},
+            {"aiCapabilities": {"k": {"nested": {"no": 1}}}},
+        ):
+            with self.assertRaises(ValueError):
+                PREFS.validate(bad)
+
     def test_schema_10_profiles_gain_the_conversation_table(self):
         self.s.close()
         with closing(sqlite3.connect(self.root / "timemanager.db")) as db:
@@ -959,6 +1025,61 @@ class ChatStoreTests(unittest.TestCase):
         self.s.login("owner", "pw")
         self.s.save_chat({"id": "c", "messages": []})
         self.assertEqual(len(self.s.chats()), 1)
+
+
+class ThinkingViewTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_long_thinking_streams_without_growing_or_slowing(self):
+        from PySide6.QtWidgets import QWidget
+
+        from dayframe.ui.views.thinking import RunView, live_plain
+
+        self.assertEqual(
+            live_plain("**Check the report**\n\n## Next\nThen *"), "Check the report\n\nNext\nThen "
+        )
+        run = A.Trace(budget=0, context=16384)
+        view = RunView(live=True, opened=True, on_stop=lambda: None, on_answer_now=lambda: None)
+        view.resize(900, 700)
+        view.show()
+        took, counts = [], []
+        pieces = 30000 // 8
+        for n in range(8):
+            run.begin_round(final=n == 7)
+            for i in range(pieces):
+                run.event("reasoning", "\n\nAnother idea. " if i % 60 == 0 else "word%d " % i)
+                if i % 150 == 0:
+                    start = time.perf_counter()
+                    view.follow(run.changes(view.known()), run.sizes)
+                    self.app.processEvents()
+                    took.append(time.perf_counter() - start)
+                    if n == 3:
+                        counts.append(len(view.findChildren(QWidget)))
+            if n < 7:
+                run.end_round(
+                    {"content": "", "tool_calls": [{"name": "overview"}], "finish_reason": "tool_calls"}
+                )
+                index = run.tool_start("overview", {}, "Reading the overview")
+                run.tool_end(index, "Read the overview", {"projects": ["x" * 200] * 20})
+            else:
+                run.event("content", "Done.")
+                run.end_round({"content": "Done.", "tool_calls": [], "finish_reason": "stop"})
+        view.follow(run.changes(view.known()), run.sizes)
+        self.app.processEvents()
+        # While one thought streams, no widgets are added; only text is.
+        self.assertEqual(len(set(counts[1:])), 1, counts)
+        live = [r for r in view.rows if r.live_text is not None][-1]
+        self.assertGreater(len(live.live_text.toPlainText()), 20000)
+        self.assertEqual(sum(1 for r in view.rows if r.kind() == "think"), 8)
+        self.assertEqual(sum(1 for r in view.rows if r.kind() == "tool"), 7)
+        # Each update takes well under a frame on average, and none takes long.
+        self.assertLess(sum(took) / len(took), 0.016, max(took))
+        self.assertLess(max(took), 0.25)
+        view.close()
 
 
 class WindowTests(unittest.TestCase):
@@ -977,9 +1098,10 @@ class WindowTests(unittest.TestCase):
         self.s.register("owner", "pw")
         self.project, self.report = workspace(self.s)
         # Never the real LLMLauncher: point the window at the fake server first.
-        self.s.settings({"aiUrl": self.fake.url})
+        self.s.settings({"aiUrl": self.fake.url, "aiLauncher": str(self.root / "no-launcher")})
         self.w = DayFrame(self.s)
         self.w.sync.persist_tokens = False
+        self.w.probe_after_answer = False
         self.w.show()
         self.settle()
 
@@ -1062,12 +1184,15 @@ class WindowTests(unittest.TestCase):
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
 
-        from dayframe.ui.views.thinking import ThinkingSection
+        from dayframe.ui.views.thinking import RunView, TextView
 
         self.w.navigate("Assistant")
         self.fake.script = [
             {"reasoning": "The owner asks about the report.", "hold": True, "tool_calls": [("overview", {})]},
-            {"reasoning": "Nothing is overdue.", "content": "Nothing is overdue."},
+            {
+                "reasoning": "**Nothing overdue**\n\nAll tickets are on time.",
+                "content": "Nothing is overdue.",
+            },
         ]
         box = self.w.assistant_input
         QTest.keyClicks(box, "Anything overdue?")
@@ -1078,38 +1203,185 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.w.assistant_chat["items"][-1]["text"], "Anything overdue?")
 
         def live():
-            section = self.w.findChild(ThinkingSection, "assistantLive")
-            return section if section is not None and section.labels else None
+            section = self.w.findChild(RunView, "assistantLive")
+            return section if section is not None and section.rows else None
 
         self.wait(live)
-        self.assertTrue(live().ladder.isVisible())
-        self.assertIn("The owner asks", live().labels[0].text())
+        self.assertTrue(live().timeline.isVisible())
+        row = live().rows[0]
+        self.assertTrue(row.opened, "a live thought is open")
+        self.assertIn("The owner", row.live_text.toPlainText())
         self.assertTrue(live().toggle.text().startswith("Thinking…"))
+        self.assertTrue(live().status.text.text().startswith("Thinking"), live().status.text.text())
+        self.assertTrue(live().answer_now.isVisible())
         self.fake.release.set()
         self.wait(lambda: self.w.assistant_job is None)
         self.settle()
         chat = self.w.assistant_chat
         thinking = next(i for i in chat["items"] if i["type"] == "thinking")
-        self.assertEqual(
-            [s["kind"] for s in thinking["steps"]], ["think", "tool", "think"], thinking["steps"]
-        )
-        self.assertEqual(
-            chat["items"][-1], {**chat["items"][-1], "type": "assistant", "text": "Nothing is overdue."}
-        )
+        summary = thinking["summary"]
+        self.assertEqual([r["kind"] for r in summary["rows"]], ["think", "tool", "think", "answer"], summary)
+        self.assertEqual((summary["thoughts"], summary["tools"], summary["rounds"]), (2, 1, 2))
+        self.assertEqual(summary["rows"][2]["title"], "Nothing overdue")
+        run = self.s.run(thinking["run"])
+        self.assertEqual(run["steps"][1]["name"], "overview")
+        answer = chat["items"][-1]
+        self.assertEqual((answer["type"], answer["text"]), ("assistant", "Nothing is overdue."))
+        self.assertEqual(answer["stats"]["model"], "test-model")
+        self.assertGreater(answer["stats"]["answer_tokens"], 0)
 
         def shown(name):
             # A refreshed page leaves its old widgets hidden until they are deleted.
-            return [w for w in self.w.findChildren(ThinkingSection, name) if w.isVisible()]
+            return [w for w in self.w.findChildren(RunView, name) if w.isVisible()]
 
         self.assertEqual(shown("assistantLive"), [])
         (folded,) = shown("assistantThinking")
-        self.assertFalse(folded.ladder.isVisible())
-        self.assertIn("3 steps", folded.toggle.text())
+        self.assertFalse(folded.timeline.isVisible())
+        self.assertIn("2 thoughts · 1 tool", folded.toggle.text())
         folded.toggle.click()
-        self.assertTrue(folded.ladder.isVisible())
+        self.assertTrue(folded.timeline.isVisible())
+        thought = folded.rows[2]
+        self.assertIsNone(thought.body, "bodies are built when opened")
+        thought.setFocus()
+        QTest.keyClick(thought, Qt.Key_Return)
+        self.assertIn("All tickets are on time.", thought.findChild(TextView).toPlainText())
+        tool = folded.rows[1]
+        tool.toggle()
+        self.assertIn('"projects"', tool.findChildren(TextView)[-1].toPlainText())
         self.w.refresh_page()
         self.settle()
-        self.assertTrue(shown("assistantThinking")[0].ladder.isVisible())
+        self.assertTrue(shown("assistantThinking")[0].timeline.isVisible())
+        # Ctrl+Shift+T folds and opens all thinking on the page.
+        self.w.toggle_all_thinking()
+        self.assertFalse(shown("assistantThinking")[0].timeline.isVisible())
+        QTest.keyClick(self.w.assistant_input, Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
+        self.assertTrue(shown("assistantThinking")[0].timeline.isVisible())
+
+    def test_answer_now_and_escape(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        from dayframe.ui.views.thinking import RunView
+
+        key = self.fake.url + "|test-model"
+        self.s.settings(
+            {
+                "aiCapabilities": {
+                    key: {
+                        "url": self.fake.url,
+                        "model": "test-model",
+                        "probed": True,
+                        "thinks": True,
+                        "thinking_off": True,
+                    }
+                }
+            }
+        )
+        self.w.data = self.s.snapshot()
+        self.w.navigate("Assistant")
+        self.fake.thinking_off = True
+        self.fake.script = [
+            {"reasoning": "Let me think about this for a long time", "hold": True},
+            {"content": "Here is the short answer."},
+        ]
+        self.w.send_assistant("Think hard")
+        self.wait(lambda: (self.w.findChild(RunView, "assistantLive") or RunView()).rows)
+        self.w.findChild(RunView, "assistantLive").answer_now.click()
+        self.wait(lambda: self.w.assistant_job is None)
+        again = self.fake.requests[-1]
+        self.assertEqual(again["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertNotIn("tools", again)
+        self.assertIn("Your thinking so far", again["messages"][-1]["content"])
+        chat = self.w.assistant_chat
+        self.assertEqual(chat["items"][-1]["text"], "Here is the short answer.")
+        summary = next(i for i in chat["items"] if i["type"] == "thinking")["summary"]
+        self.assertEqual(summary["answer_now"], "owner")
+        self.assertEqual(summary["rows"][0].get("cut"), "owner")
+        self.assertNotIn("Your thinking so far", json.dumps(chat["messages"]))
+        # Esc stops an answer.
+        self.fake.release.clear()
+        self.fake.script = [{"wait": True}]
+        self.w.send_assistant("Slow one")
+        self.settle()
+        QTest.keyClick(self.w.assistant_input, Qt.Key_Escape)
+        self.wait(lambda: self.w.assistant_job is None)
+        self.assertEqual(self.w.assistant_chat["items"][-1], {"type": "note", "text": "Stopped."})
+
+    def test_old_thinking_and_the_capability_check(self):
+        from dayframe.ui.views.thinking import RunView, TextView
+
+        self.s.save_chat(
+            {
+                "id": "old",
+                "title": "Before runs",
+                "messages": [],
+                "proposals": [],
+                "items": [
+                    {"type": "user", "text": "Hi", "at": NOW},
+                    {
+                        "type": "thinking",
+                        "id": "t",
+                        "steps": [{"kind": "think", "text": "An old thought."}],
+                        "seconds": 3,
+                    },
+                    {"type": "assistant", "text": "Hello", "at": NOW},
+                ],
+            }
+        )
+        self.w.assistant_chat = None
+        self.w.navigate("Assistant")
+        self.settle()
+        view = next(v for v in self.w.findChildren(RunView, "assistantThinking") if v.isVisible())
+        self.assertEqual(view.toggle.text(), "Thought for 3 s · 1 step")
+        view.toggle.click()
+        view.rows[0].toggle()
+        self.assertIn("An old thought.", view.rows[0].findChild(TextView).toPlainText())
+        # After the first answer from a model, DayFrame learns quietly what the server supports.
+        self.fake.llama()
+        self.fake.thinking_off = True
+        self.fake.default_reasoning = "a b c d e f g h"
+        self.w.probe_after_answer = True
+        self.fake.script = [{"content": "Hi there."}]
+        self.w.send_assistant("Hello")
+        self.wait(lambda: self.w.ai_caps("test-model").get("probed"), 20)
+        caps = self.w.ai_caps("test-model")
+        self.assertTrue(caps["thinking_off"])
+        self.assertEqual(caps["context"], 16384)
+        self.assertEqual(A.levels(caps), ["off", "quick", "normal"])
+
+    def test_a_long_conversation_opens_at_its_latest_items(self):
+        from PySide6.QtWidgets import QPushButton
+
+        from dayframe.ui.views.thinking import RunView
+
+        items = []
+        for n in range(100):
+            summary = T.summary(
+                {
+                    "steps": [{"kind": "think", "round": 1, "text": "Thought %d" % n, "start": 0, "end": 1}],
+                    "rounds": [{"n": 1}],
+                    "seconds": 2,
+                    "outcome": "answered",
+                }
+            )
+            items += [
+                {"type": "user", "text": "Question %d" % n, "at": NOW},
+                {"type": "thinking", "id": "t%d" % n, "run": "", "summary": summary},
+                {"type": "assistant", "text": "Answer %d" % n, "at": NOW},
+            ]
+        self.s.save_chat({"id": "long", "title": "Long", "messages": [], "proposals": [], "items": items})
+        self.w.assistant_chat = None
+        start = time.perf_counter()
+        self.w.navigate("Assistant")
+        self.settle()
+        self.assertLess(time.perf_counter() - start, 3)
+        shown = [v for v in self.w.findChildren(RunView, "assistantThinking") if v.isVisible()]
+        self.assertLessEqual(len(shown), 80 // 3 + 1)
+        earlier = next(b for b in self.w.findChildren(QPushButton) if b.text().startswith("Show 220 earlier"))
+        earlier.click()
+        self.settle()
+        shown = [v for v in self.w.findChildren(RunView, "assistantThinking") if v.isVisible()]
+        self.assertEqual(len(shown), 100)
 
     def test_a_failing_change_in_apply_all_applies_nothing(self):
         self.w.navigate("Assistant")
