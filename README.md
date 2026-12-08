@@ -229,7 +229,7 @@ Setup, certificates, pairing steps and a systemd service template are in [docs/o
 
 Use `.venv/bin/python` on Linux and set `QT_QPA_PLATFORM=offscreen` when running UI tests without a display. The full suite takes several minutes. Tests build their own profiles under `build/test-data/`.
 
-Run the app from source in a separate profile with `.venv\Scripts\python.exe app.py --data-dir build/dev-profile`, or use **Preview DayFrame.cmd**. [CONTRIBUTING.md](CONTRIBUTING.md) covers branches, checks and pull requests. GitHub Actions runs Windows and Ubuntu source tests; packaging is opt-in.
+Run the app from source in a separate profile with `.venv\Scripts\python.exe app.py --data-dir build/dev-profile`, or use **Preview DayFrame.cmd**. [CONTRIBUTING.md](CONTRIBUTING.md) covers branches, checks and local commits. Development happens in-house on the owner's computer.
 
 ## Project layout
 
