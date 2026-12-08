@@ -730,6 +730,12 @@ def legacy_steps(steps):
     return found
 
 
+def summary_steps(item):
+    """A thinking item's steps from its kept summary (titles only), for when its run was
+    removed or never kept."""
+    return [{**r, "text": r.get("title", "")} for r in (item.get("summary") or {}).get("rows", [])]
+
+
 def size(record):
     return len(json.dumps(record, ensure_ascii=False).encode("utf-8"))
 
@@ -773,7 +779,7 @@ def markdown(chat, runs=None, thinking=True, tools=True):
             lines += ["_" + item.get("text", "") + "_", ""]
         elif kind == "thinking" and (thinking or tools):
             run = runs.get(item.get("run")) if item.get("run") else None
-            steps = (run or {}).get("steps") or legacy_steps(item.get("steps"))
+            steps = (run or {}).get("steps") or legacy_steps(item.get("steps")) or summary_steps(item)
             lines += steps_markdown(steps, thinking, tools)
     return "\n".join(lines).rstrip() + "\n"
 

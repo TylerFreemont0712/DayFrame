@@ -12,16 +12,21 @@ and shown by ui/views/thinking.py.
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMenu,
+    QPushButton,
     QPlainTextEdit,
     QToolButton,
     QVBoxLayout,
@@ -32,16 +37,16 @@ from ...core import weekly as W
 from ...integrations import assistant as A
 from ...integrations import llm
 from ...integrations import trace as T
-from ..code_dialogs import confirm
 from ..theme import CURRENT, icon
+from ..views.conversations import ConversationList, FindBar
 from ..views.thinking import (
     JumpChip,
     RunView,
     TextView,
+    copy_text,
     footer_details,
     footer_text,
     legacy_summary,
-    size_text,
 )
 from ..widgets import button, column, combo, error, fit_combo_width, label, panel, row, scroll
 
@@ -140,14 +145,18 @@ def new_chat():
 
 class PromptBox(QPlainTextEdit):
     """The message box: Shift+Enter or Ctrl+Enter sends, Enter starts a new line. Esc stops an
-    answer and Ctrl+Shift+T opens or folds all thinking, as anywhere on the page."""
+    answer, Ctrl+Shift+T opens or folds all thinking and Ctrl+F finds, as anywhere on the page."""
 
-    def __init__(self, text, send, escape=None, toggle=None, undo=None):
+    def __init__(self, text, send, escape=None, toggle=None, undo=None, find=None):
         super().__init__(text)
-        self.send, self.escape, self.toggle, self.undo = send, escape, toggle, undo
+        self.send, self.escape, self.toggle, self.undo, self.find = send, escape, toggle, undo, find
 
     def keyPressEvent(self, event):
         modifiers = event.modifiers()
+        if event.matches(QKeySequence.Find) and self.find:
+            event.accept()
+            self.find()
+            return
         if event.matches(QKeySequence.Undo) and self.undo and not self.document().isUndoAvailable():
             # Nothing typed to undo: Ctrl+Z undoes the page's last action, such as an edit.
             event.accept()
@@ -189,6 +198,9 @@ class AssistantPage:
     # The conversation whose last message is being edited, when it is.
     assistant_editing = None
     assistant_turn_buttons = ()
+    # The open find bar's text, matches and place, or None.
+    assistant_find = None
+    assistant_widgets = None
     # Check what the server supports after the first answer from a model (tests turn it off).
     probe_after_answer = True
 
@@ -345,11 +357,13 @@ class AssistantPage:
         body.addWidget(holder)
         proposals = {p["id"]: p for p in chat["proposals"]}
         self.assistant_turn_buttons = []
+        self.assistant_widgets = {}
         marks = self.turn_marks(chat)
         for item in items[start:]:
             widget = self.assistant_item(item, proposals, item is items[-1], marks)
             if widget is not None:
                 self.assistant_items.addWidget(widget)
+                self.assistant_widgets[id(item)] = widget
         self.assistant_pending = QWidget()
         pending = QVBoxLayout(self.assistant_pending)
         pending.setContentsMargins(0, 0, 0, 0)
@@ -364,11 +378,21 @@ class AssistantPage:
         area.setObjectName("assistantScroll")
         self.assistant_scroll = area
         self.assistant_jump = JumpChip(area, self.jump_to_latest)
+        self.assistant_find_holder = QWidget()
+        found = QVBoxLayout(self.assistant_find_holder)
+        found.setContentsMargins(0, 0, 0, 0)
+        self.work_layout.addWidget(self.assistant_find_holder)
         self.work_layout.addWidget(area, 1)
         inputs = self.assistant_input_row()
         self.work_layout.addWidget(inputs)
-        for keys, action in (("Esc", self.escape_assistant), ("Ctrl+Shift+T", self.toggle_all_thinking)):
+        for keys, action in (
+            ("Esc", self.escape_assistant),
+            ("Ctrl+Shift+T", self.toggle_all_thinking),
+            ("Ctrl+F", self.open_find),
+        ):
             QShortcut(QKeySequence(keys), area, action, context=Qt.WidgetWithChildrenShortcut)
+        if self.assistant_find is not None:
+            self.show_find_bar(focus=False)
         QTimer.singleShot(0, self.scroll_assistant_down)
 
     def show_earlier_items(self):
@@ -429,20 +453,13 @@ class AssistantPage:
         state.setObjectName("assistantState")
         if status and status.get("error"):
             state.setToolTip(status["error"])
-        chats = self.store.chats()
-        items = [(c["id"], c["title"]) for c in chats]
-        if chat["id"] not in [c["id"] for c in chats]:
-            items.insert(0, (chat["id"], chat["title"]))
-        picker = combo(items, chat["id"])
-        sizes = {c["id"]: c.get("size") or 0 for c in chats}
-        for index in range(picker.count()):
-            size = sizes.get(picker.itemData(index))
-            if size:
-                picker.setItemData(index, size_text(size) + " on this device", Qt.ToolTipRole)
-        picker.setAccessibleName("Conversation")
-        picker.setMaximumWidth(320)
-        fit_combo_width(picker)
-        picker.currentIndexChanged.connect(lambda _: self.open_chat(picker.currentData()))
+        picker = QPushButton(icon("thumbtack" if chat.get("pinned") else "comments"), "")
+        picker.setObjectName("assistantConversations")
+        picker.setAccessibleName("Conversations")
+        picker.setToolTip("Conversations on this device: search, open, rename, pin or delete")
+        picker.setMaximumWidth(300)
+        picker.setText(picker.fontMetrics().elidedText(chat["title"], Qt.ElideRight, 250))
+        picker.clicked.connect(lambda: self.show_conversations(picker))
         parts = [dot, state]
         if status is not None and not status["running"]:
             parts.append(button("Start LLMLauncher", self.start_llm_launcher, "play"))
@@ -450,12 +467,49 @@ class AssistantPage:
         parts[-1].setToolTip("Check the connection again")
         parts[-1].setAccessibleName("Check the connection")
         parts += [None, self.level_picker(chat), picker, button("New chat", self.new_assistant_chat, "plus")]
-        remove = button("", self.delete_assistant_chat, "trash-alt")
-        remove.setToolTip("Delete this conversation")
-        remove.setAccessibleName("Delete conversation")
-        remove.setEnabled(bool(chat["items"]))
-        parts.append(remove)
+        parts.append(self.chat_menu(chat))
         return row(*parts)
+
+    def chat_menu(self, chat):
+        """The conversation's menu: find, copy, export, rename, pin and delete."""
+        tool = QToolButton()
+        tool.setObjectName("assistantChatMenu")
+        tool.setIcon(icon("ellipsis-h"))
+        tool.setPopupMode(QToolButton.InstantPopup)
+        tool.setAccessibleName("Conversation menu")
+        tool.setToolTip("Find, copy, export, rename, pin or delete this conversation")
+        menu = QMenu(tool)
+        some = bool(chat["items"])
+        for entry in (
+            ("Find in conversation…\tCtrl+F", "search", self.open_find, some),
+            ("Copy conversation", "copy", self.copy_assistant_chat, some),
+            ("Export as Markdown…", "file-export", lambda: self.export_assistant_chat(), some),
+            ("Export with thinking…", "file-export", lambda: self.export_assistant_chat(True), some),
+            (
+                "Export with thinking and tool calls…",
+                "file-export",
+                lambda: self.export_assistant_chat(True, True),
+                some,
+            ),
+            None,
+            ("Rename…", "pen", lambda: self.rename_assistant_chat(chat["id"]), some),
+            (
+                "Unpin" if chat.get("pinned") else "Pin",
+                "thumbtack",
+                lambda: self.pin_assistant_chat(chat["id"], not chat.get("pinned")),
+                some,
+            ),
+            ("Delete conversation", "trash-alt", lambda: self.delete_assistant_chat(chat["id"]), some),
+        ):
+            if entry is None:
+                menu.addSeparator()
+                continue
+            text, glyph, action, enabled = entry
+            # The menu is still open while its action runs; act afterwards.
+            made = menu.addAction(icon(glyph), text, lambda a=action: QTimer.singleShot(0, a))
+            made.setEnabled(enabled)
+        tool.setMenu(menu)
+        return tool
 
     def level_picker(self, chat):
         """The conversation's thinking level, from the levels this server can honour."""
@@ -550,6 +604,23 @@ class AssistantPage:
         parts.append(None)
         return row(*parts)
 
+    def copy_button(self, item):
+        """Copy for an answer: a click copies the answer, the arrow offers it with its thinking."""
+        tool = QToolButton()
+        tool.setObjectName("assistantCopy")
+        tool.setIcon(icon("copy"))
+        tool.setText("Copy")
+        tool.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        tool.setPopupMode(QToolButton.MenuButtonPopup)
+        tool.setAccessibleName("Copy the answer")
+        tool.setToolTip("Copy the answer as Markdown")
+        tool.clicked.connect(lambda: self.copy_answer(item))
+        menu = QMenu(tool)
+        menu.addAction(icon("copy"), "Copy answer", lambda: self.copy_answer(item))
+        menu.addAction(icon("lightbulb"), "Copy with thinking", lambda: self.copy_answer(item, True))
+        tool.setMenu(menu)
+        return tool
+
     def answer_level(self, chat):
         marks = self.turn_marks(chat)
         stats = (marks.get("answer") or {}).get("stats") or {}
@@ -603,6 +674,8 @@ class AssistantPage:
             )
             edit.setObjectName("assistantEdit")
             layout.addWidget(row(heading, None, edit))
+        elif kind == "assistant":
+            layout.addWidget(row(heading, None, self.copy_button(item)))
         else:
             layout.addWidget(heading)
         if kind == "user":
@@ -745,6 +818,7 @@ class AssistantPage:
             self.escape_assistant,
             self.toggle_all_thinking,
             self.undo,
+            self.open_find,
         )
         box.setObjectName("assistantInput")
         box.setAccessibleName("Message to the local AI")
@@ -860,6 +934,8 @@ class AssistantPage:
         if not chat_id or (self.assistant_chat and chat_id == self.assistant_chat["id"]):
             return
         self.assistant_chat = self.store.chat(chat_id) or new_chat()
+        self.assistant_find = None
+        self.assistant_editing = None
         QTimer.singleShot(0, self.refresh_page)
 
     def new_assistant_chat(self):
@@ -868,21 +944,259 @@ class AssistantPage:
         self.assistant_chat = new_chat()
         self.refresh_page()
 
-    def delete_assistant_chat(self):
-        chat = self.current_chat()
-        if self.assistant_job and self.assistant_job["chat_id"] == chat["id"]:
+    def show_conversations(self, anchor):
+        chats = self.store.chats()
+        current = self.current_chat()["id"]
+        popup = ConversationList(
+            self, chats, current, self.data["settings"]["timezone"], int(time.time() * 1000)
+        )
+        popup.move(anchor.mapToGlobal(anchor.rect().bottomRight()) - popup.rect().topRight())
+        popup.show()
+        self.assistant_conversations = popup
+
+    def stored_chat(self, chat_id):
+        """The open conversation when it is this one, else the stored one."""
+        chat = self.assistant_chat
+        return chat if chat and chat["id"] == chat_id else self.store.chat(chat_id)
+
+    def rename_assistant_chat(self, chat_id):
+        chat = self.stored_chat(chat_id)
+        if chat is None:
+            return
+        title, ok = QInputDialog.getText(self, "Rename conversation", "Name", text=chat["title"])
+        title = " ".join(title.split())[:200]
+        if ok and title:
+            chat["title"] = title
+            self.store.save_chat(chat, touch=False)
+            self.refresh_page()
+
+    def pin_assistant_chat(self, chat_id, pinned):
+        chat = self.stored_chat(chat_id)
+        if chat is None:
+            return
+        chat["pinned"] = bool(pinned)
+        self.store.save_chat(chat, touch=False)
+        self.toast.setText("Pinned: it stays in the list" if pinned else "Unpinned")
+        self.refresh_page()
+
+    def delete_assistant_chat(self, chat_id=None):
+        """Delete a conversation and its kept thinking from this device; Ctrl+Z brings it back."""
+        chat_id = chat_id or self.current_chat()["id"]
+        if self.assistant_job and self.assistant_job["chat_id"] == chat_id:
             self.toast.setText("Stop the answer before deleting this conversation")
             return
-        if not confirm(
-            self,
-            "Delete conversation",
-            "Delete “" + chat["title"] + "” from this device? Changes you applied stay in DayFrame.",
-            action="Delete",
-        ):
+        chat = self.store.chat(chat_id)
+        if chat is None:
+            if self.assistant_chat and self.assistant_chat["id"] == chat_id:
+                self.assistant_chat = None
+                self.refresh_page()
             return
-        self.store.remove_chat(chat["id"])
-        self.assistant_chat = None
+        runs = [self.store.run(r["id"]) for r in self.store.runs(chat_id)]
+        self.store.remove_chat(chat_id)
+        if self.assistant_chat and self.assistant_chat["id"] == chat_id:
+            self.assistant_chat = None
+            self.assistant_find = None
+        self.undo_action = lambda: self.restore_assistant_chat(chat, runs)
+        self.toast.setText("Deleted “%s”. Ctrl+Z brings it back." % chat["title"])
         self.refresh_page()
+
+    def restore_assistant_chat(self, chat, runs):
+        self.store.save_chat(chat, touch=False)
+        for run in runs:
+            if run:
+                self.store.save_run(chat["id"], run)
+        self.assistant_chat = self.store.chat(chat["id"])
+        self.toast.setText("“%s” is back" % chat["title"])
+        if self.page == "Assistant":
+            self.refresh_page()
+        else:
+            self.navigate("Assistant")
+
+    # Copying, exporting and finding -----------------------------------------------------------
+
+    def chat_runs(self, chat, items=None):
+        """The kept runs of a conversation's thinking items, by id."""
+        runs = {}
+        for item in chat["items"] if items is None else items:
+            if item.get("type") == "thinking" and item.get("run") and item["run"] not in runs:
+                runs[item["run"]] = self.store.run(item["run"])
+        return runs
+
+    def copy_assistant_chat(self):
+        copy_text(T.markdown(self.current_chat(), thinking=False, tools=False))
+        self.toast.setText("Copied the conversation")
+
+    def answer_markdown(self, item, thinking=False):
+        """An answer as Markdown, with the thinking of its turn before it when asked."""
+        if not thinking:
+            return item.get("text", "")
+        chat = self.current_chat()
+        index = next((i for i, x in enumerate(chat["items"]) if x is item), None)
+        if index is None:
+            return item.get("text", "")
+        start = max((i for i in range(index) if chat["items"][i].get("type") == "user"), default=0)
+        turn = chat["items"][start:index]
+        runs = self.chat_runs(chat, turn)
+        lines = []
+        for x in turn:
+            if x.get("type") == "thinking":
+                run = runs.get(x.get("run")) if x.get("run") else None
+                steps = (run or {}).get("steps") or T.legacy_steps(x.get("steps")) or T.summary_steps(x)
+                lines += T.steps_markdown(steps)
+        return "\n".join(lines + [item.get("text", "")]).strip()
+
+    def copy_answer(self, item, thinking=False):
+        copy_text(self.answer_markdown(item, thinking))
+        self.toast.setText("Copied the answer" + (" with its thinking" if thinking else ""))
+
+    def export_assistant_chat(self, thinking=False, tools=False):
+        chat = self.current_chat()
+        if not chat["items"]:
+            return
+        name = re.sub(r'[\\/:*?"<>|]+', " ", chat["title"]).strip()[:80] or "Conversation"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export conversation", str(Path.home() / (name + ".md")), "Markdown (*.md)"
+        )
+        if not path:
+            return
+        runs = self.chat_runs(chat) if thinking or tools else {}
+        try:
+            Path(path).write_text(T.markdown(chat, runs, thinking, tools), encoding="utf-8")
+        except OSError as exc:
+            error(self, exc)
+            return
+        self.toast.setText("Exported to " + path)
+
+    def open_find(self):
+        if self.page != "Assistant" or not self.current_chat()["items"]:
+            return
+        if self.assistant_find is None:
+            self.assistant_find = {"text": "", "matches": [], "index": 0}
+        self.show_find_bar(focus=True)
+
+    def show_find_bar(self, focus):
+        holder = getattr(self, "assistant_find_holder", None)
+        if holder is None:
+            return
+        layout = holder.layout()
+        bar = holder.findChild(FindBar)
+        if bar is None:
+            state = self.assistant_find
+            bar = FindBar(state["text"], self.find_in_chat, self.find_step, self.close_find)
+            layout.addWidget(bar)
+            bar.show_count(state["index"], len(state["matches"]), state["text"])
+        if focus:
+            bar.field.setFocus()
+            bar.field.selectAll()
+
+    def close_find(self):
+        self.assistant_find = None
+        self.clear_found()
+        holder = getattr(self, "assistant_find_holder", None)
+        bar = holder.findChild(FindBar) if holder is not None else None
+        if bar is not None:
+            bar.hide()
+            bar.deleteLater()
+        box = getattr(self, "assistant_input", None)
+        if box is not None:
+            box.setFocus()
+
+    def find_steps(self, item):
+        if "summary" in item:
+            run = self.store.run(item["run"]) if item.get("run") else None
+            return (run or {}).get("steps") or T.summary_steps(item)
+        return T.legacy_steps(item.get("steps"))
+
+    def find_matches(self, chat, text):
+        """[(item index, step index or None)] of the places the text occurs, case ignored."""
+        needle = text.casefold()
+        proposals = {p["id"]: p for p in chat["proposals"]}
+        found = []
+        for index, item in enumerate(chat["items"]):
+            kind = item.get("type")
+            if kind == "thinking":
+                for number, step in enumerate(self.find_steps(item)):
+                    hay = " ".join(str(step.get(k) or "") for k in ("text", "title", "name", "result"))
+                    if needle in hay.casefold():
+                        found.append((index, number))
+            elif kind == "proposal":
+                if needle in (proposals.get(item["id"]) or {}).get("summary", "").casefold():
+                    found.append((index, None))
+            elif needle in (item.get("text") or "").casefold():
+                found.append((index, None))
+        return found
+
+    def find_in_chat(self, text):
+        state = self.assistant_find
+        if state is None:
+            return
+        state["text"] = text
+        state["matches"] = self.find_matches(self.current_chat(), text) if text.strip() else []
+        state["index"] = 0
+        self.show_found()
+
+    def find_step(self, step):
+        state = self.assistant_find
+        if not state or not state["matches"]:
+            return
+        state["index"] = (state["index"] + step) % len(state["matches"])
+        self.show_found()
+
+    def clear_found(self):
+        for widget in self.__dict__.pop("_found", []):
+            try:
+                for view in widget.findChildren(TextView):
+                    view.mark_found("")
+                for text in widget.findChildren(QLabel) + ([widget] if isinstance(widget, QLabel) else []):
+                    if text.hasSelectedText():
+                        text.setText(text.text())
+            except RuntimeError:
+                pass
+
+    def show_found(self):
+        """Show the current match: scroll to it, open the thinking it is in, highlight it."""
+        state = self.assistant_find
+        holder = getattr(self, "assistant_find_holder", None)
+        bar = holder.findChild(FindBar) if holder is not None else None
+        self.clear_found()
+        if bar is not None:
+            bar.show_count(state["index"], len(state["matches"]), state["text"])
+        if not state["matches"]:
+            return
+        chat = self.current_chat()
+        index, step = state["matches"][state["index"]]
+        item = chat["items"][index]
+        widget = (self.assistant_widgets or {}).get(id(item))
+        if widget is None:
+            # The match is older than the items shown: show them all, then look again.
+            if self.__dict__.get("_all_items") != chat["id"]:
+                self.__dict__["_all_items"] = chat["id"]
+                self.refresh_page()
+                QTimer.singleShot(0, self.show_found)
+            return
+        target = widget
+        if step is not None and isinstance(widget, RunView):
+            widget.set_open(True)
+            if step < len(widget.rows):
+                target = widget.rows[step]
+                target.mark_found(state["text"])
+        else:
+            for view in widget.findChildren(TextView):
+                view.mark_found(state["text"])
+            for text in widget.findChildren(QLabel) + ([widget] if isinstance(widget, QLabel) else []):
+                where = text.text().casefold().find(state["text"].casefold())
+                if where >= 0 and text.textInteractionFlags() & Qt.TextSelectableByMouse:
+                    text.setSelection(where, len(state["text"]))
+        self.__dict__["_found"] = [widget]
+        area = getattr(self, "assistant_scroll", None)
+        if area is not None:
+            QTimer.singleShot(0, lambda: self._scroll_to(area, target))
+
+    def _scroll_to(self, area, target):
+        try:
+            area.ensureWidgetVisible(target, 0, 80)
+        except RuntimeError:
+            pass
 
     # Asking -----------------------------------------------------------------------------------
 
@@ -1303,6 +1617,8 @@ class AssistantPage:
                 widget = self.assistant_item(item, proposals, item is chat["items"][-1], marks)
                 if widget is not None:
                     self.assistant_items.addWidget(widget)
+                    if self.assistant_widgets is not None:
+                        self.assistant_widgets[id(item)] = widget
             self.fill_pending_row()
             send = getattr(self, "assistant_send", None)
             if send is not None:

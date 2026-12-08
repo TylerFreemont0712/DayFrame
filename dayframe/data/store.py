@@ -175,7 +175,7 @@ WINDOWS_RESERVED = {
     *("COM%d" % n for n in range(1, 10)),
     *("LPT%d" % n for n in range(1, 10)),
 }
-NOTICE_SOURCES = ("reminder", "system", "work")
+NOTICE_SOURCES = ("reminder", "system", "work", "assistant")
 NOTICE_DAYS = 30
 # Fields that identify a stored file's content and owner; they never change after saving.
 FIXED_FILE_FIELDS = {
@@ -914,8 +914,9 @@ class Store:
                 **{k: row[k] for k in ("id", "title", "created_at", "updated_at")},
             }
 
-    def save_chat(self, chat):
-        """Save a conversation ({"id", "title", ...}); only the newest MAX_CHATS are kept."""
+    def save_chat(self, chat, touch=True):
+        """Save a conversation ({"id", "title", ...}); only the newest MAX_CHATS are kept, and
+        pinned ones always. Without touch (a rename or pin) it keeps its place in the list."""
         chat_id = D.text(chat.get("id", ""), 120, True)
         title = D.text(chat.get("title") or "New chat", 200)
         data = json.dumps(
@@ -929,13 +930,15 @@ class Store:
             account = self.auth()
             self.db.execute(
                 "INSERT INTO assistant_chats(account_id,id,title,created_at,updated_at,data) VALUES(?,?,?,?,?,?) "
-                "ON CONFLICT(account_id,id) DO UPDATE SET title=excluded.title,updated_at=excluded.updated_at,"
+                "ON CONFLICT(account_id,id) DO UPDATE SET title=excluded.title,"
+                "updated_at=CASE WHEN ? THEN excluded.updated_at ELSE assistant_chats.updated_at END,"
                 "data=excluded.data",
-                (account["id"], chat_id, title, int(chat.get("created_at") or now), now, data),
+                (account["id"], chat_id, title, int(chat.get("created_at") or now), now, data, bool(touch)),
             )
             self.db.execute(
-                "DELETE FROM assistant_chats WHERE account_id=? AND id NOT IN (SELECT id FROM assistant_chats "
-                "WHERE account_id=? ORDER BY updated_at DESC, id LIMIT ?)",
+                "DELETE FROM assistant_chats WHERE account_id=? AND coalesce(json_extract(data,'$.pinned'),0)=0 "
+                "AND id NOT IN (SELECT id FROM assistant_chats WHERE account_id=? "
+                "AND coalesce(json_extract(data,'$.pinned'),0)=0 ORDER BY updated_at DESC, id LIMIT ?)",
                 (account["id"], account["id"], MAX_CHATS),
             )
             self.db.execute(

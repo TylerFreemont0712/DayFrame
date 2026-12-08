@@ -366,6 +366,12 @@ Thinking has four levels: Off (no thinking), Quick (about 512 tokens), Normal (a
 
 The latest answer offers Ask again (the same question at the same level) and Think harder (one level up, when the server allows one). The latest message offers Edit: its text goes back into the message box, and sending it asks again with the edited text; Ctrl+Z (or Esc before sending) brings the earlier message and its answer back. Each of these makes a new version of the latest turn, kept beside the others, and the arrows under the answer ("2 / 3 · Thought harder: Deep") switch between them; proposals stay with the version that made them, and Apply all only applies the version shown. Sending a new message keeps the version shown and lets the others go, with their thinking and waiting proposals (applied ones stay applied). Settings > Integrations > Local AI shows what the server supports and has Check what it supports, which runs the full check; Show thinking chooses open while answering and folded afterwards, always open, or always folded.
 
+### AI-08: finding, copying and keeping conversations
+
+The conversation button in the Assistant header shows the open conversation's name and opens the conversation list: a search field and the conversations grouped as Pinned, Today, Yesterday, Previous 7 days and Earlier, each with its time and size on the device, and Open, Rename…, Pin or Unpin and Delete (also the Delete key). Pinned conversations are never removed by the 50-conversation limit. Renaming or pinning does not move a conversation to the top. Deleting removes the conversation and its kept thinking from the device, and Ctrl+Z brings both back while nothing else has been done.
+
+The conversation menu (⋯ in the header) has Find in conversation (Ctrl+F), Copy conversation, Export as Markdown, Export with thinking, Export with thinking and tool calls, Rename, Pin and Delete. Each answer has Copy, which copies the answer as Markdown, and its arrow offers Copy with thinking. Right-clicking a thought or tool row offers Copy this thought or tool call and Copy all thinking. Find searches the messages, answers, notes and thinking of the conversation, the folded and kept thinking included: Enter and the arrows go to the next and previous match (Shift+Enter goes back), each match opens its row and is highlighted, the bar shows "2 of 7" or "No matches", and Esc closes it.
+
 ## 14c. Translation jobs and LocForge
 
 ### TRN-01: jobs

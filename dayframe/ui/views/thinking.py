@@ -14,15 +14,17 @@ import json
 import re
 
 from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QFont, QGuiApplication, QTextCursor
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QProgressBar,
     QPushButton,
     QSizePolicy,
     QTextBrowser,
+    QTextEdit,
     QToolButton,
     QVBoxLayout,
 )
@@ -398,6 +400,28 @@ class TextView(QTextBrowser):
     def lines(self, count):
         return count * self.fontMetrics().lineSpacing() + 8
 
+    def mark_found(self, text):
+        """Highlight every place the text occurs (case ignored) and show the first; returns how
+        many there are. An empty text clears the marks."""
+        marks = []
+        if text:
+            color = QColor(CURRENT["accent"])
+            color.setAlpha(90)
+            cursor = self.document().find(text, 0)
+            while not cursor.isNull():
+                mark = QTextEdit.ExtraSelection()
+                mark.cursor = cursor
+                mark.format.setBackground(color)
+                marks.append(mark)
+                cursor = self.document().find(text, cursor)
+        self.setExtraSelections(marks)
+        place = QTextCursor(marks[0].cursor) if marks else self.textCursor()
+        place.clearSelection()
+        self.setTextCursor(place)
+        if marks:
+            self.ensureCursorVisible()
+        return len(marks)
+
 
 class Meter(QProgressBar):
     """A thin bar for the thinking budget or the context; amber near its end."""
@@ -697,6 +721,30 @@ class StepRow(QFrame):
         line.addStretch()
         layout.addLayout(line)
 
+    def full(self):
+        """This step with its long parts (None when its thinking was removed)."""
+        return {**self.step, "text": self.text} if self.live else self.view.full_step(self.index)
+
+    def mark_found(self, text):
+        """Open the row and highlight the text in it."""
+        self.set_open(True)
+        found = 0
+        for view in self.findChildren(TextView):
+            found += view.mark_found(text)
+        return found
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        step = self.full()
+        what = {"think": "thought", "tool": "tool call"}.get(self.kind(), "step")
+        one = menu.addAction(icon("copy"), "Copy this " + what)
+        one.setEnabled(step is not None)
+        one.triggered.connect(
+            lambda: copy_text(tool_text(step) if self.kind() == "tool" else (step or {}).get("text", ""))
+        )
+        menu.addAction(icon("copy"), "Copy all thinking", self.view.copy_all)
+        menu.exec(event.globalPos())
+
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
             self.toggle()
@@ -830,6 +878,17 @@ class RunView(QFrame):
         self.steps_layout.addWidget(row)
         self.rows.append(row)
         return row
+
+    def all_steps(self):
+        """Every step with its long parts as far as they are kept (titles only when removed)."""
+        steps = []
+        for row in self.rows:
+            step = row.full()
+            steps.append(step if step is not None else {**row.step, "text": row.step.get("title", "")})
+        return steps
+
+    def copy_all(self):
+        copy_text("\n".join(T.steps_markdown(self.all_steps())).strip())
 
     def full_step(self, index):
         """A finished step with its long parts, loaded with the run the first time it is asked for."""

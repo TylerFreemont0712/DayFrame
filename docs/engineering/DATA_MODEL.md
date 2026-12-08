@@ -149,7 +149,7 @@ Layout-only map edits use `map.save`, which accepts only section `x`, `y`, `widt
 
 ## Assistant conversations in schema 11
 
-`assistant_chats` keeps the local AI assistant's conversations (D-095) per account: `id`, `title`, `created_at`, `updated_at` and `data`, a JSON object with the messages sent to the model, the transcript shown on the page and the proposals with their status and undo plans. Like notices, the table is device-only: it is written by `Store.save_chat` and `remove_chat` without outbox rows, never synced, kept to the newest 50 conversations of up to 2 MB each, and removed by Clear workspace. Version 10 profiles migrate by adding the table; the hub needs no update.
+`assistant_chats` keeps the local AI assistant's conversations (D-095) per account: `id`, `title`, `created_at`, `updated_at` and `data`, a JSON object with the messages sent to the model, the transcript shown on the page, the proposals with their status and undo plans, and `pinned` when the owner pinned it. Like notices, the table is device-only: it is written by `Store.save_chat` and `remove_chat` without outbox rows, never synced, kept to the newest 50 unpinned conversations (pinned ones are never pruned) of up to 2 MB each; renaming or pinning saves with `touch=False` so `updated_at` stays, and removed by Clear workspace. Version 10 profiles migrate by adding the table; the hub needs no update.
 
 ## Work hours in schema 10
 

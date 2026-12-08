@@ -946,6 +946,46 @@ class ChatStoreTests(unittest.TestCase):
         self.s.command("workspace.clear")
         self.assertEqual(self.s.chats(), [])
 
+    def test_pinned_conversations_stay_and_renames_keep_their_place(self):
+        self.s.save_chat({"id": "keep", "title": "Keep", "messages": [], "pinned": True})
+        for n in range(MAX_CHATS + 2):
+            self.s.save_chat({"id": "c%d" % n, "title": str(n), "messages": []})
+        chats = self.s.chats()
+        self.assertEqual(len(chats), MAX_CHATS + 1)
+        self.assertTrue(next(c for c in chats if c["id"] == "keep")["pinned"])
+        order = [c["id"] for c in chats]
+        renamed = self.s.chat(order[-1])
+        renamed["title"] = "Renamed"
+        self.s.save_chat(renamed, touch=False)
+        self.assertEqual([c["id"] for c in self.s.chats()], order)
+
+    def test_conversation_groups_and_search(self):
+        from dayframe.ui.views.conversations import grouped
+
+        day = 86_400_000
+        chats = [
+            {"id": "a", "title": "Plan the week", "updated_at": NOW, "pinned": False, "size": 10},
+            {"id": "b", "title": "Report draft", "updated_at": NOW - day, "pinned": False, "size": 10},
+            {"id": "c", "title": "Old plan", "updated_at": NOW - 3 * day, "pinned": False, "size": 10},
+            {"id": "d", "title": "Archive", "updated_at": NOW - 30 * day, "pinned": False, "size": 10},
+            {"id": "e", "title": "Pinned plan", "updated_at": NOW - 90 * day, "pinned": True, "size": 10},
+        ]
+        groups = grouped(chats, "Asia/Tokyo", NOW)
+        self.assertEqual(
+            [(name, [c["id"] for c in found]) for name, found in groups],
+            [
+                ("Pinned", ["e"]),
+                ("Today", ["a"]),
+                ("Yesterday", ["b"]),
+                ("Previous 7 days", ["c"]),
+                ("Earlier", ["d"]),
+            ],
+        )
+        self.assertEqual(
+            [c["id"] for _, found in grouped(chats, "Asia/Tokyo", NOW, "PLAN") for c in found],
+            ["e", "a", "c"],
+        )
+
     def test_runs_are_kept_with_their_conversation_on_this_device(self):
         queued = self.s.db.execute("SELECT count(*) FROM outbox").fetchone()[0]
         self.s.save_chat({"id": "c1", "title": "One", "messages": [], "pinned": True})
@@ -1574,6 +1614,91 @@ class WindowTests(unittest.TestCase):
         self.w.send_assistant("Once more")
         answered()
         self.assertEqual(self.fake.requests[-1]["thinking_budget_tokens"], T.QUICK_BUDGET)
+
+    def test_copy_export_find_and_the_conversation_list(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QGuiApplication
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QFileDialog, QInputDialog, QPushButton
+
+        from dayframe.ui.views.conversations import ConversationList, FindBar
+        from dayframe.ui.views.thinking import RunView
+
+        self.w.navigate("Assistant")
+        self.fake.script = [
+            {
+                "reasoning": "**Check the deadline**\n\nThe report is due on the ninth.",
+                "content": "The report is due.",
+            }
+        ]
+        self.w.send_assistant("When is the report due?")
+        self.wait(lambda: self.w.assistant_job is None)
+        chat = self.w.assistant_chat
+        answer = chat["items"][-1]
+        # Copy: the answer alone, or with its turn's thinking as a quoted block.
+        self.w.copy_answer(answer)
+        self.assertEqual(QGuiApplication.clipboard().text(), "The report is due.")
+        self.w.copy_answer(answer, True)
+        copied = QGuiApplication.clipboard().text()
+        self.assertIn("> **Thought:** Check the deadline", copied)
+        self.assertTrue(copied.endswith("The report is due."))
+
+        # Export with thinking writes Markdown where the owner chose.
+        target = self.root / "export.md"
+        original = QFileDialog.getSaveFileName
+        QFileDialog.getSaveFileName = staticmethod(lambda *args, **kwargs: (str(target), "Markdown (*.md)"))
+        try:
+            self.w.export_assistant_chat(True)
+        finally:
+            QFileDialog.getSaveFileName = original
+        text = target.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# When is the report due?"))
+        self.assertIn("The report is due on the ninth.", text)
+
+        # Ctrl+F finds inside folded thinking and opens it there.
+        QTest.keyClick(self.w.assistant_input, Qt.Key_F, Qt.ControlModifier)
+        bar = self.w.findChild(FindBar)
+        self.assertIsNotNone(bar)
+        bar.field.setText("ninth")
+        self.settle()
+        self.assertEqual(bar.count.text(), "1 of 1")
+        view = next(v for v in self.w.findChildren(RunView, "assistantThinking") if v.isVisible())
+        self.assertTrue(view.timeline.isVisible())
+        self.assertTrue(view.rows[0].opened)
+        bar.field.setText("report")
+        self.settle()
+        self.assertEqual(bar.count.text(), "1 of 4")
+        bar.go(1)
+        self.assertEqual(bar.count.text(), "2 of 4")
+        QTest.keyClick(bar.field, Qt.Key_Escape)
+        self.settle()
+        self.assertIsNone(self.w.assistant_find)
+
+        # The conversation list: rename, pin, delete with Undo.
+        original = QInputDialog.getText
+        QInputDialog.getText = staticmethod(lambda *args, **kwargs: ("Report date", True))
+        try:
+            self.w.rename_assistant_chat(chat["id"])
+        finally:
+            QInputDialog.getText = original
+        self.assertEqual(self.s.chat(chat["id"])["title"], "Report date")
+        self.w.pin_assistant_chat(chat["id"], True)
+        self.settle()
+        self.assertTrue(self.s.chats()[0]["pinned"])
+        button = next(b for b in self.w.findChildren(QPushButton, "assistantConversations") if b.isVisible())
+        self.assertEqual(button.text(), "Report date")
+        button.click()
+        popup = self.w.findChild(ConversationList)
+        self.assertIn("Pinned", [popup.list.item(i).text() for i in range(popup.list.count())])
+        popup.close()
+        run_ids = [r["id"] for r in self.s.runs(chat["id"])]
+        self.w.delete_assistant_chat(chat["id"])
+        self.assertIsNone(self.s.chat(chat["id"]))
+        self.assertEqual(self.s.runs(chat["id"]), [])
+        self.w.undo()
+        self.assertEqual(self.s.chat(chat["id"])["title"], "Report date")
+        self.assertEqual([r["id"] for r in self.s.runs(chat["id"])], run_ids)
+        self.assertEqual(self.w.assistant_chat["id"], chat["id"])
 
     def test_thinking_is_removed_after_its_time_and_on_request(self):
         from dayframe.ui.views import settings_panel
