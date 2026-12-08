@@ -35,10 +35,11 @@ from .assistant import AssistantPage
 from .translate import TranslatePage
 from .workcodes import WorkCodesMixin
 from .trash import TrashMixin
+from .notes import NotesPage
 
 
 # Pages with the side pane next to the work area.
-CONTEXT_PAGES = ("Projects", "Tickets", "Code", "Assistant")
+CONTEXT_PAGES = ("Projects", "Tickets", "Code", "Assistant", "Notes")
 
 
 class DayFrame(
@@ -55,6 +56,7 @@ class DayFrame(
     ReceiptsPage,
     TranslatePage,
     AssistantPage,
+    NotesPage,
     SettingsPage,
     CodePage,
     CodeRepoViews,
@@ -185,6 +187,8 @@ class DayFrame(
             self.tickets_context()
         elif self.page == "Assistant":
             self.assistant_context()
+        elif self.page == "Notes":
+            self.notes_context()
         title = self.page
         if self.page == "Projects":
             title = self.project_name(self.project_id) if self.project_id else "All tickets"
@@ -203,12 +207,17 @@ class DayFrame(
 
     def execute(self, method, payload=None, refresh=True):
         try:
+            before = self.data
             result = self.store.command(method, payload)
             self.data = self.store.snapshot()
             if refresh:
                 self.refresh_page()
             self.tick()
             self.toast.setText("Saved locally")
+            try:
+                self.auto_notes(before, self.data)
+            except Exception:  # noqa: BLE001 - a note is never worth failing a saved change
+                pass
             return result or True
         except Exception as exc:
             error(self, exc)
@@ -248,6 +257,7 @@ class DayFrame(
         # what it had so far.
         self.keep_unfinished_answer("closed")
         self.abort_assistant()
+        self.close_notes_vault()
         self.stop_draft(quiet=True)
         if self.jobs:
             self.toast.setText(

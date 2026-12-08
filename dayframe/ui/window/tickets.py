@@ -780,6 +780,14 @@ class TicketsPage:
             "Save as template…",
             lambda: QTimer.singleShot(0, lambda: self.save_as_template(t)),
         )
+        menu.addAction(
+            icon("book"), "Save to notes", lambda: QTimer.singleShot(0, lambda: self.save_ticket_note(t))
+        )
+        menu.addAction(
+            icon("search"),
+            "Find in notes",
+            lambda: QTimer.singleShot(0, lambda: self.find_ticket_in_notes(t)),
+        )
         menu.addSeparator()
         menu.addAction(icon("archive"), "Archive ticket…", lambda: self.archive_from_page(t))
         menu.addAction(

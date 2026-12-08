@@ -255,6 +255,7 @@ class TicketsUiTests(unittest.TestCase):
                 "Calendar",
                 "Time",
                 "Assistant",
+                "Notes",
                 "Settings",
             ],
         )

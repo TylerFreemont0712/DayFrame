@@ -231,7 +231,7 @@ class CalendarAndMapTests(unittest.TestCase):
         t = self.ticket(title="Unscheduled new ticket")
         self.event(title="Ordinary event", date=day)
         w = self.window()
-        self.assertNotIn("Notes", w.nav)
+        # The older in-database notes stay hidden: no note capture. The Notes page reads the vault.
         self.assertEqual(w.quick_type.findData("note"), -1)
         self.assertTrue(any(b.text() == t["title"] for b in w.workspace.findChildren(QPushButton)))
         self.assertTrue(any("Ordinary event" in b.text() for b in w.workspace.findChildren(QPushButton)))

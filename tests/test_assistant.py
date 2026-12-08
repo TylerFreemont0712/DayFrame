@@ -1911,7 +1911,8 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: self.w.assistant_job is None)
         sent = self.fake.requests[-1]
         names = [t["function"]["name"] for t in sent["tools"]]
-        self.assertEqual(names, A.mode_tools("translation"))
+        # Without a notes vault the notes tools are left out.
+        self.assertEqual(names, [n for n in A.mode_tools("translation") if n not in A.NOTE_TOOLS])
         self.assertIn("Mode: translation", sent["messages"][0]["content"])
         # A new chat starts in the same mode.
         self.w.new_assistant_chat()

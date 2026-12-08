@@ -1544,6 +1544,7 @@ class AssistantPage:
             n for n in (A.MODES[mode]["notes"], A.proposal_notes(A.shown_proposals(chat))) if n
         )
         inspect = settings["aiInspector"]
+        vault = self.assistant_vault()
         kept = dict(settings.get("aiCapabilities") or {})
         where = (settings["aiUrl"], settings["aiLauncher"])
 
@@ -1578,6 +1579,7 @@ class AssistantPage:
                     level=level,
                     caps=caps,
                     inspect=inspect,
+                    vault=vault,
                 )
                 return {**result, **found}
             except (llm.Aborted, A.Cancelled):
@@ -1895,7 +1897,10 @@ class AssistantPage:
         return next((p for p in chat["proposals"] if p["id"] == proposal_id), None)
 
     def _apply(self, p):
-        """Run one proposal's command; returns the record before and after (for undo)."""
+        """Run one proposal's command; returns the record before and after (for undo). A note
+        is written to the vault, with its own undo plan in place of the records."""
+        if p["method"].startswith("notes."):
+            return "note", self.apply_note_proposal(p)
         kind, record_id = p.get("kind"), p.get("record_id")
         before = self.store.read(kind, record_id) if kind and record_id else None
         self.store.command(p["method"], p["payload"])
@@ -1906,7 +1911,7 @@ class AssistantPage:
         p["status"] = "applied"
         p["error"] = ""
         p["applied_at"] = int(time.time() * 1000)
-        p["undo"] = A.undo_plan(p, before, after)
+        p["undo"] = after if before == "note" else A.undo_plan(p, before, after)
 
     def apply_proposal(self, proposal_id):
         p = self.find_proposal(proposal_id)
@@ -1933,6 +1938,9 @@ class AssistantPage:
             return
         results = []
         failed = None
+        # Notes are files, outside the transaction: they are written once the rest succeeded.
+        notes = [p for p in pending if p["method"].startswith("notes.")]
+        pending = [p for p in pending if p not in notes]
         try:
             with self.store.atomic():
                 for p in pending:
@@ -1946,6 +1954,12 @@ class AssistantPage:
             self.refresh()
             self.toast.setText("Nothing was applied: one change could not be made")
             return
+        for p in notes:
+            try:
+                results.append((p, *self._apply(p)))
+            except Exception as exc:
+                p["status"] = "failed"
+                p["error"] = str(exc)
         for p, before, after in results:
             self._applied(p, before, after)
         self.save_chat(self.current_chat())
@@ -1965,6 +1979,17 @@ class AssistantPage:
         if not p or p["status"] != "applied":
             return
         plan = p.get("undo")
+        if plan and plan["method"] == "notes.restore":
+            try:
+                self.undo_note_proposal(plan)
+            except Exception as exc:
+                error(self, exc)
+                return
+            p["status"] = "undone"
+            self.save_chat(self.current_chat())
+            self.refresh()
+            self.toast.setText("Undone")
+            return
         current = self.store.read(plan["kind"], plan["id"]) if plan else None
         problem = A.undo_blocker(plan, current)
         if problem:

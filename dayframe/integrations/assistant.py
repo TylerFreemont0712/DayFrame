@@ -22,6 +22,7 @@ from ..core import translation as TR
 from ..core import workcodes as WC
 from ..core import workhours as WH
 from . import llm
+from . import notes as N
 from . import trace as T
 
 MAX_ROUNDS = 8
@@ -169,8 +170,10 @@ def preview(text, limit=PREVIEW):
 class Context:
     """What one answer reads, and the proposals it has made so far."""
 
-    def __init__(self, snapshot, now_ms=None):
+    def __init__(self, snapshot, now_ms=None, vault=None):
         self.data = snapshot
+        # The owner's notes (notes.Vault), when a vault is set up and the assistant may read it.
+        self.vault = vault
         self.zone_name = snapshot["settings"]["timezone"]
         self.zone = ZoneInfo(self.zone_name)
         self.now_ms = now_ms or int(time.time() * 1000)
@@ -1848,6 +1851,125 @@ def run_command(ctx, args):
     return ctx.propose("run_command", method, payload, summary, kind, record_id)
 
 
+# Notes ------------------------------------------------------------------------------------
+
+NOTE_TOOLS = ("search_notes", "read_note", "list_notes", "write_note")
+
+
+def _vault(ctx):
+    if ctx.vault is None:
+        raise ToolError(
+            "No notes folder is set up. The owner can choose one in Settings > Integrations > Notes."
+        )
+    return ctx.vault
+
+
+def _notes_call(call):
+    try:
+        return call()
+    except N.NotesError as exc:
+        raise ToolError(str(exc)) from exc
+    except OSError as exc:
+        raise ToolError("The notes folder could not be read: " + str(exc)) from exc
+
+
+@tool(
+    "search_notes",
+    "Search the owner's notes (an Obsidian vault) for words or a phrase, in any language. "
+    "Returns short snippets with the note's path and heading; read_note gets more.",
+    {
+        "query": TEXT,
+        "folder": {"type": "string", "description": "Only notes in this vault folder"},
+        "limit": {"type": "integer", "description": "At most this many results (default 6, up to 12)"},
+    },
+    ("query",),
+)
+def search_notes(ctx, args):
+    vault = _vault(ctx)
+    limit = max(1, min(int(args.get("limit") or 6), 12))
+    found = _notes_call(lambda: vault.search(args.get("query", ""), limit, args.get("folder", "")))
+    return {
+        "count": len(found),
+        "results": [{k: r[k] for k in ("path", "heading", "snippet", "at")} for r in found],
+        "hint": "read_note with the path and a section, or offset=at, reads more" if found else "",
+    }
+
+
+@tool(
+    "read_note",
+    "Read part of a note: one section by heading, or the text from an offset. Long notes come in "
+    "pieces; next_offset continues where this piece ended.",
+    {
+        "note": {"type": "string", "description": "The note's path or name"},
+        "section": {"type": "string", "description": "A heading in the note"},
+        "offset": {"type": "integer"},
+    },
+    ("note",),
+)
+def read_note(ctx, args):
+    vault = _vault(ctx)
+    found = _notes_call(
+        lambda: vault.read(args.get("note"), args.get("section") or "", args.get("offset") or 0, 2500)
+    )
+    if found["next_offset"] is None:
+        found.pop("next_offset")
+    found.pop("length", None)
+    return found
+
+
+@tool(
+    "list_notes",
+    "List notes and folders in the owner's vault, by path or the most recently changed first.",
+    {"folder": TEXT, "recent": {"type": "boolean"}},
+)
+def list_notes(ctx, args):
+    vault = _vault(ctx)
+    folder = args.get("folder") or ""
+    found = _notes_call(lambda: vault.notes(folder, 40, bool(args.get("recent"))))
+    out = {"count": len(found), "notes": [{k: n[k] for k in ("path", "title", "modified")} for n in found]}
+    if not folder:
+        out["folders"] = _notes_call(vault.folders)[:40]
+    return out
+
+
+@tool(
+    "write_note",
+    "Propose a new note in the owner's vault, or adding to an existing one with append_to. Use it "
+    "for decisions, how-tos, meeting notes and summaries worth keeping. Never put passwords or "
+    "other secrets in notes.",
+    {
+        "title": TEXT,
+        "text": {"type": "string", "description": "Markdown; link other notes as [[Note name]]"},
+        "folder": {"type": "string", "description": "Vault folder; DayFrame's own folder if left out"},
+        "tags": {"type": "array", "items": TEXT},
+        "append_to": {"type": "string", "description": "Path or name of a note to add to instead"},
+        "heading": {"type": "string", "description": "Heading for the added part, with append_to"},
+    },
+    ("text",),
+    write=True,
+)
+def write_note(ctx, args):
+    vault = _vault(ctx)
+    text = str(args.get("text") or "").strip()
+    if not text:
+        raise ToolError("Say what the note should contain.")
+    if len(text) > 20000:
+        raise ToolError("That is too long for one note; split it.")
+    if args.get("append_to"):
+        path = _notes_call(lambda: vault.resolve(args["append_to"]))
+        heading = " ".join(str(args.get("heading") or "").split())[:120]
+        payload = {"path": path, "text": text, "heading": heading}
+        return ctx.propose("write_note", "notes.append", payload, "Add to note " + path, "note", path)
+    title = " ".join(str(args.get("title") or "").split())[:120]
+    if not title:
+        raise ToolError("Give the note a title.")
+    tags = ["dayframe"] + [str(t) for t in (args.get("tags") or [])][:8]
+    folder = args.get("folder")
+    path = _notes_call(lambda: vault.new_path(title, folder if folder else None))
+    payload = {"path": path, "text": vault.compose(title, text, tags, when=ctx.now.replace(tzinfo=None))}
+    return ctx.propose("write_note", "notes.write", payload, "New note " + path, "note", path)
+
+
 # Modes ------------------------------------------------------------------------------------
 
 # A conversation's mode picks what the model is told to focus on and which tools it is sent.
@@ -2078,6 +2200,16 @@ def activity_line(name, arguments, output):
         return "Looked in the Trash (%d items)" % output.get("count", 0)
     if name == "templates":
         return "Read the ticket templates (%d)" % output.get("count", 0)
+    if name == "search_notes":
+        return "Searched the notes for “%s” (%d found)" % (arguments.get("query", ""), output.get("count", 0))
+    if name == "read_note":
+        return (
+            "Read the note "
+            + output.get("path", "")
+            + (" › " + arguments["section"] if arguments.get("section") else "")
+        )
+    if name == "list_notes":
+        return "Listed notes (%d)" % output.get("count", 0)
     if name == "translation_jobs":
         return "Looked up translation jobs (%d found)" % output.get("count", 0)
     if name == "work_codes":
@@ -2103,6 +2235,12 @@ def system_message(ctx, notes=""):
         "work); work_codes and timesheet show them, book_sessions books sessions.\n"
         "- Reply in the language the owner writes in. Keep replies short."
     ) % (ctx.now.strftime("%Y-%m-%d %H:%M"), ctx.now.strftime("%A"), ctx.zone_name)
+    if ctx.vault is not None:
+        text += (
+            "\n- The owner's notes are an Obsidian vault: search_notes finds short snippets, read_note reads "
+            "one section or piece at a time. Read only what the question needs and name the notes you used. "
+            "Never repeat passwords or other secrets."
+        )
     return {"role": "system", "content": text + ("\n" + notes if notes else "")}
 
 
@@ -2151,8 +2289,10 @@ def answer(
     level="normal",
     caps=None,
     inspect=False,
+    vault=None,
 ):
-    """Run the model until it answers the latest owner message.
+    """Run the model until it answers the latest owner message. vault (a notes.Vault) lets it
+    search and read the owner's notes.
 
     history ends with that message. Returns {"messages": the new assistant and tool messages,
     "proposals", "activity", "reply", "outcome", "run": the run's record}. The answer is
@@ -2162,8 +2302,8 @@ def answer(
     """
     trace = trace or Trace()
     trace.client = client
-    ctx = Context(snapshot, now_ms)
-    names = tools or list(TOOLS)
+    ctx = Context(snapshot, now_ms, vault)
+    names = [n for n in (tools or list(TOOLS)) if vault is not None or n not in NOTE_TOOLS]
     tool_list = schemas(names)
     system = system_message(ctx, notes)
     sent = fit_history(history)

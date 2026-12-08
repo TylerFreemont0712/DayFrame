@@ -79,6 +79,14 @@ DEFAULTS = {
     "locforgeFolder": "",
     "locforgeWorkspace": "",
     "locforgeActor": "",
+    # Notes (Settings > Integrations, D-104): the Obsidian vault on this computer, extra folder
+    # names or vault paths kept out of the index, the folder DayFrame writes its notes in,
+    # whether the local AI may search and read notes, and notes written for finished tickets.
+    "notesVault": "",
+    "notesExclude": [],
+    "notesFolder": "DayFrame",
+    "notesAssistant": True,
+    "notesAuto": False,
     # Work codes (D-098) that General work (the timer with no ticket) books on this device.
     "generalPjCode": "",
     "generalTaskCode": "",
@@ -267,6 +275,30 @@ def validate(patch):
             or (url and not url.startswith("https://") and not local)
         ):
             raise ValueError("The GitHub API address must start with https://.")
+    if "notesVault" in patch and not (
+        isinstance(patch["notesVault"], str)
+        and len(patch["notesVault"]) <= MAX_PATH
+        and patch["notesVault"].isprintable()
+    ):
+        raise ValueError("Invalid notes folder.")
+    if "notesExclude" in patch and not (
+        isinstance(patch["notesExclude"], list)
+        and len(patch["notesExclude"]) <= 50
+        and all(isinstance(x, str) and 0 < len(x) <= 200 and x.isprintable() for x in patch["notesExclude"])
+    ):
+        raise ValueError("Invalid excluded note folders.")
+    if "notesFolder" in patch and not (
+        isinstance(patch["notesFolder"], str)
+        and len(patch["notesFolder"]) <= 120
+        and patch["notesFolder"].isprintable()
+        and ".." not in patch["notesFolder"]
+        and not patch["notesFolder"].startswith(("/", "\\"))
+        and ":" not in patch["notesFolder"]
+    ):
+        raise ValueError("The folder for DayFrame's notes is a folder inside the vault, such as DayFrame.")
+    for key in ("notesAssistant", "notesAuto"):
+        if key in patch and not isinstance(patch[key], bool):
+            raise ValueError("Invalid notes switch.")
     if "githubUser" in patch and not (
         isinstance(patch["githubUser"], str) and len(patch["githubUser"]) <= 100
     ):

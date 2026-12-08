@@ -165,6 +165,14 @@ class InspectorMixin:
                 0, lambda: self.new_from_template(parent_ticket=t, values=self.template_values(t))
             ),
         )
+        more.addAction(
+            icon("book"), "Save to notes", lambda: QTimer.singleShot(0, lambda: self.save_ticket_note(t))
+        )
+        more.addAction(
+            icon("search"),
+            "Find in notes",
+            lambda: QTimer.singleShot(0, lambda: self.find_ticket_in_notes(t)),
+        )
         more.addAction(icon("archive"), "Archive ticket", lambda: self.archive_ticket(t))
         more.addAction(
             icon("trash-alt"), "Delete ticket…", lambda: QTimer.singleShot(0, lambda: self.delete_ticket(t))

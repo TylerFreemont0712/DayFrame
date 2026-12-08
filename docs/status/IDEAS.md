@@ -89,7 +89,8 @@ Collected from [SPEC.md](../../SPEC.md), [DECISIONS.md](../product/DECISIONS.md)
 - **planned** Per-project workflow customization (TKT-02).
 - **planned** Goal and reference objects; linked map references (D-018, D-022).
 - **planned** Inspector Activity and Files/attachments tabs (TKT-04, D-026).
-- **parked** Notes UI and note capture; saved notes stay intact (SPEC §10).
+- **parked** UI for the older in-database notes; saved notes stay intact (SPEC §10). The Obsidian-based Notes page (D-104) is delivered instead.
+- **idea** Notes: semantic search with a local embedding model next to the trigram index, and suggesting related notes on the ticket page.
 
 ### Time tracking
 - **planned** Stronger cross-device timer leasing instead of the advisory shared record (TIME-01).

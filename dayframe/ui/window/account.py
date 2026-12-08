@@ -182,6 +182,9 @@ class AccountMixin:
         self.stop_notifications()
         self.reset_assistant()
         self.reset_translate()
+        self.close_notes_vault()
+        self.notes_open = ""
+        self.notes_query = ""
         self.sync.token = None
         self.selected = None
         self.search_text = ""

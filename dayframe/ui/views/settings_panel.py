@@ -821,6 +821,7 @@ class SettingsPanel(QWidget):
 
         self.build_receipts(body)
         self.build_translation(body)
+        self.build_notes(body)
         self.build_local_ai(body)
 
     def build_receipts(self, body):
@@ -911,6 +912,55 @@ class SettingsPanel(QWidget):
                 button("Check LocForge", self.check_translation, "plug"),
                 None,
             )
+        )
+
+    def build_notes(self, body):
+        settings = self.window.data["settings"]
+        layout, form = self.form(body, "Notes")
+        vault = QLineEdit(settings["notesVault"])
+        vault.setPlaceholderText("The Obsidian vault folder (the one with .obsidian in it)")
+        vault.setAccessibleName("Notes vault")
+        self.fields["notesVault"] = vault
+        form.addRow(
+            "Vault",
+            row(vault, button("Browse…", lambda: self.browse_folder(vault, "notes vault"), "folder-open")),
+        )
+        exclude = QLineEdit(", ".join(settings["notesExclude"]))
+        exclude.setPlaceholderText("Folder names or paths, separated by commas")
+        exclude.setAccessibleName("Folders to leave out")
+        self.fields["notesExclude"] = exclude
+        form.addRow("Leave out", exclude)
+        folder = self.field(form, "DayFrame's folder", "notesFolder", QLineEdit(settings["notesFolder"]))
+        folder.setPlaceholderText("DayFrame")
+        reads = self.field(form, "", "notesAssistant", QCheckBox("Let the local AI search and read notes"))
+        reads.setChecked(settings["notesAssistant"])
+        auto = self.field(form, "", "notesAuto", QCheckBox("Save a note when a ticket is finished"))
+        auto.setChecked(settings["notesAuto"])
+        for text in (
+            "The Notes page shows the vault's notes, and tickets can be saved to it or found in it. "
+            "DayFrame writes new notes, and finished tickets when asked, in its own folder; it never "
+            "moves or renames your notes.",
+            "Dot folders, .obsidian and .trash, anything named like password, secret or credential, "
+            "and the folders left out above are never indexed, shown or sent to the local AI. The "
+            "search index is kept in the DayFrame profile on this device, not in the vault.",
+            "Other tools can search the same notes through DayFrame's notes server: "
+            "python -m dayframe.notes_mcp --vault <folder> (see SPEC NOTES-04).",
+        ):
+            note = label(text, "muted")
+            note.setWordWrap(True)
+            layout.addWidget(note)
+        body.addWidget(row(button("Apply notes settings", self.apply_notes, "check", True), None))
+
+    def apply_notes(self):
+        names = [" ".join(n.split()) for n in self.fields["notesExclude"].text().split(",")]
+        self.save_preferences(
+            {
+                "notesVault": self.fields["notesVault"].text().strip(),
+                "notesExclude": [n for n in names if n][:50],
+                "notesFolder": self.fields["notesFolder"].text().strip().strip("/\\") or "DayFrame",
+                "notesAssistant": self.fields["notesAssistant"].isChecked(),
+                "notesAuto": self.fields["notesAuto"].isChecked(),
+            }
         )
 
     def browse_folder(self, edit, title):
