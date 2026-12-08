@@ -65,7 +65,7 @@ Why: recurring kinds of work (release checklists, bug triage, weekly chores) cur
 
 ## Owner requests, 2026-12-08
 
-**Accepted (D-101) and delivered unreleased.** The phased design is in [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md); not yet checked against LLMLauncher's real server.
+**Accepted (D-101) and delivered unreleased.** The phased design is in [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md); checked against LLMLauncher's real server on 2026-12-08 (see CURRENT_STATUS.md).
 
 - A truthful live status for the Assistant: model loading, reading the conversation, thinking with token counts, budget and speed, tools, writing.
 - A thinking timeline: titled thoughts in full, tool calls with their arguments and results, rounds, and time and token figures per answer.
