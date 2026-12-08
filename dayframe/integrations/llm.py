@@ -36,7 +36,10 @@ THINKING = re.compile(r"<think>.*?</think>\s*", re.S)
 MAX_CAPTURE = 256 * 1024
 # Request fields llama-server reads to set the thinking budget of one answer, in the order tried.
 BUDGET_FIELDS = ("reasoning_budget_tokens", "thinking_budget_tokens")
-PROBE_QUESTION = "What is 17 times 23? Answer with the number."
+# The capability check asks this. It has to make the model think for a while (MiniCPM: 54 to
+# 120 tokens), so a one-token thinking budget (about 10 tokens with the server's stop message)
+# is clearly shorter; a quick sum sometimes thought too little to tell, and Deep went missing.
+PROBE_QUESTION = "Is 221 a prime number? Check it step by step, then answer yes or no."
 
 
 class LocalModelError(Exception):
