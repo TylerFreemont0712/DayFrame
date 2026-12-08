@@ -22,8 +22,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMenu,
     QPlainTextEdit,
     QProgressBar,
@@ -44,7 +42,7 @@ from ..views.charts import BarList, ColumnChart, stat_tile
 from ..views.files import FileList
 from ..views.kanban import project_color
 from ..views.ticket_thread import MarkdownView, PasteEdit, Thumb, avatar, pending_thumb, prepare_image
-from ..widgets import ElidingLabel, button, column, combo, error, label, panel, row, scroll
+from ..widgets import ElidingLabel, button, column, combo, counted_list, error, label, panel, row, scroll
 
 TICKET_COLUMNS = (
     "Ticket",
@@ -153,43 +151,28 @@ class TicketsPage:
             b.setChecked(self.tickets_view == view)
             l.addWidget(b)
         l.addWidget(label("VIEWS", "muted"))
-        views = QListWidget()
-        views.setObjectName("projectTree")
-        views.setAccessibleName("Ticket views")
         tickets = [t for t in self.data["ticket"] if not t["archived"]]
         by_id = {t["id"]: t for t in self.data["ticket"]}
         today = D.day_key(self.data["settings"]["timezone"])
         week_start = D.day_bounds(S.P.sunday(today).isoformat(), self.data["settings"]["timezone"])[0]
-        for key, title in S.QUICK_VIEWS:
-            count = len(S.quick_filter(key, tickets, by_id, today, week_start))
-            item = QListWidgetItem(title + "   " + str(count))
-            item.setData(Qt.UserRole, key)
-            views.addItem(item)
-            if key == self.tickets_quick:
-                item.setSelected(True)
-                views.setCurrentItem(item)
+        views = counted_list(
+            [
+                (key, title, len(S.quick_filter(key, tickets, by_id, today, week_start)))
+                for key, title in S.QUICK_VIEWS
+            ],
+            self.tickets_quick,
+            "Ticket views",
+        )
         views.itemClicked.connect(lambda item: self.choose_tickets_view(item.data(Qt.UserRole)))
-        views.setMaximumHeight(len(S.QUICK_VIEWS) * 26 + 8)
         l.addWidget(views)
         l.addWidget(label("PROJECTS", "muted"))
-        projects = QListWidget()
-        projects.setObjectName("projectTree")
-        projects.setAccessibleName("Filter by project")
-        everything = QListWidgetItem(icon("layer-group"), "All projects")
-        everything.setData(Qt.UserRole, None)
-        projects.addItem(everything)
+        entries = [(None, "All projects", None, icon("layer-group"))]
         for p in self.data["project"]:
             if p["archived"]:
                 continue
             count = sum(t["project_id"] == p["id"] and t["status"] != "done" for t in tickets)
-            item = QListWidgetItem(
-                icon("folder", project_color(p["id"]).name()), p["name"] + "   " + str(count)
-            )
-            item.setData(Qt.UserRole, p["id"])
-            projects.addItem(item)
-        for i in range(projects.count()):
-            if projects.item(i).data(Qt.UserRole) == self.tickets_project:
-                projects.setCurrentRow(i)
+            entries.append((p["id"], p["name"], count, icon("folder", project_color(p["id"]).name())))
+        projects = counted_list(entries, self.tickets_project, "Filter by project", grow=True)
         projects.itemClicked.connect(lambda item: self.choose_tickets_project(item.data(Qt.UserRole)))
         l.addWidget(projects, 1)
 

@@ -8,13 +8,17 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGridLayout,
     QMenu,
+    QSizePolicy,
     QTimeEdit,
+    QWidget,
 )
 from ...core import domain as D
 from ..status import status_icon
 from ..ticket_editor import TicketEditDialog
 from ..views.kanban import TicketList
-from ..widgets import button, column, ElidingLabel, FormDialog, label, row, scroll
+from ..labels import FlowLayout
+from ..theme import icon
+from ..widgets import button, column, ElidingLabel, fit_button, FormDialog, label, row, scroll
 
 
 class InspectorMixin:
@@ -46,7 +50,9 @@ class InspectorMixin:
         close.setAccessibleName("Close inspector")
         for small in (edit, close):
             small.setFixedWidth(30)
-        l.addWidget(row(label(self.ticket_key(t), "section"), None, edit, close))
+        key = ElidingLabel(self.ticket_key(t), "section")
+        key.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        l.addWidget(row(key, edit, close))
         title = label(t["title"], "inspectorTitle")
         title.setWordWrap(True)
         title.setAccessibleName("Ticket title")
@@ -68,8 +74,10 @@ class InspectorMixin:
         priority = label(t["priority"].title(), "count")
         priority.setToolTip("Priority")
         project = ElidingLabel(self.project_name(t["project_id"]), "badge")
-        project.setMaximumWidth(130)
-        l.addWidget(row(status, priority, project, None))
+        project.setMaximumWidth(160)
+        project.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        status.setMinimumWidth(0)
+        l.addWidget(row(status, priority, project))
         note = self.blocked_note(t)
         if note:
             l.addWidget(label("Blocked · unfinished prerequisite" if note == "Blocked" else note, "warning"))
@@ -121,7 +129,13 @@ class InspectorMixin:
         facts.setColumnStretch(1, 1)
         l.addLayout(facts)
         if t["labels"]:
-            l.addWidget(row(*[label(name, "badge") for name in t["labels"][:4]], None))
+            chips = QWidget()
+            flow = FlowLayout(chips)
+            for name in t["labels"][:8]:
+                chip = ElidingLabel(name, "badge")
+                chip.setMaximumWidth(140)
+                flow.addWidget(chip)
+            l.addWidget(chips)
         summary = t["description"].strip()
         text = label(
             (summary[:260].rstrip() + "…") if len(summary) > 260 else (summary or "No description yet."),
@@ -141,7 +155,10 @@ class InspectorMixin:
         actions = QGridLayout()
         actions.setSpacing(5)
         more = QMenu(self)
-        more.addAction("Archive ticket", lambda: self.archive_ticket(t))
+        more.addAction(
+            icon("external-link-alt"), "Open details page", lambda: self.open_ticket_details(t["id"])
+        )
+        more.addAction(icon("archive"), "Archive ticket", lambda: self.archive_ticket(t))
         placement = next((p for p in self.data["placement"] if p["ticket_id"] == t["id"]), None)
         if placement and placement["manual"]:
             more.addAction(
@@ -151,18 +168,18 @@ class InspectorMixin:
                     {"ticket_id": t["id"], "section_id": placement["section_id"], "manual": 0},
                 ),
             )
-        more_actions = button("More", None, "ellipsis-h")
+        more_actions = fit_button("More", None, "ellipsis-h")
         more_actions.setMenu(more)
         buttons = [
-            button("Edit", lambda: self.edit_ticket(t["id"]), "pen", True),
-            button(
+            fit_button("Edit", lambda: self.edit_ticket(t["id"]), "pen", True),
+            fit_button(
                 "Track",
                 lambda: self.execute("timer.action", {"action": "start", "ticket_id": t["id"]}),
                 "play",
             ),
-            button("Details", lambda: self.open_ticket_details(t["id"]), "external-link-alt"),
-            button("Schedule", lambda: self.schedule_ticket(t), "calendar-plus"),
-            button("Code", lambda: self.open_code(t["id"]), "code"),
+            fit_button("Details", lambda: self.open_ticket_details(t["id"]), "external-link-alt"),
+            fit_button("Schedule", lambda: self.schedule_ticket(t), "calendar-plus"),
+            fit_button("Code", lambda: self.open_code(t["id"]), "code"),
             more_actions,
         ]
         buttons[4].setToolTip(
@@ -173,7 +190,7 @@ class InspectorMixin:
         for index, widget in enumerate(buttons):
             actions.addWidget(widget, index // 2, index % 2)
         l.addLayout(actions)
-        self.inspect_layout.addWidget(scroll(root), 1)
+        self.inspect_layout.addWidget(scroll(root, fit_width=True), 1)
         for lane in self.findChildren(TicketList):
             lane.viewport().update()
 

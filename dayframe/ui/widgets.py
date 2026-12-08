@@ -18,8 +18,87 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QStyle,
     QStyleOptionComboBox,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+    QListWidget,
+    QListWidgetItem,
 )
-from .theme import icon
+from PySide6.QtCore import QSize
+from PySide6.QtGui import QColor
+from .theme import CURRENT, icon
+
+COUNT_ROLE = Qt.UserRole + 7
+
+
+class CountDelegate(QStyledItemDelegate):
+    """List rows with the name on the left and a count kept to the right edge, sized from the
+    font so rows never overlap whatever the text size."""
+
+    def sizeHint(self, option, index):
+        metrics = option.fontMetrics
+        return QSize(80, max(22, metrics.height() + 10))
+
+    def paint(self, painter, option, index):
+        count = index.data(COUNT_ROLE)
+        text = index.data(Qt.DisplayRole) or ""
+        plain = QStyleOptionViewItem(option)
+        self.initStyleOption(plain, index)
+        plain.text = ""
+        style = plain.widget.style() if plain.widget else QApplication.style()
+        style.drawControl(QStyle.CE_ItemViewItem, plain, painter, plain.widget)
+        painter.save()
+        rect = option.rect.adjusted(8, 0, -8, 0)
+        if not plain.icon.isNull():
+            size = plain.decorationSize
+            plain.icon.paint(
+                painter,
+                rect.left(),
+                rect.top() + (rect.height() - size.height()) // 2,
+                size.width(),
+                size.height(),
+            )
+            rect.setLeft(rect.left() + size.width() + 6)
+        metrics = option.fontMetrics
+        number = "" if count is None else str(count)
+        number_width = metrics.horizontalAdvance(number) + (8 if number else 0)
+        selected = bool(option.state & QStyle.State_Selected)
+        painter.setPen(QColor(CURRENT["accent"] if selected else CURRENT["text"]))
+        painter.drawText(
+            rect.adjusted(0, 0, -number_width, 0),
+            Qt.AlignVCenter | Qt.AlignLeft,
+            metrics.elidedText(text, Qt.ElideRight, max(0, rect.width() - number_width)),
+        )
+        if number:
+            painter.setPen(QColor(CURRENT["muted"]))
+            painter.drawText(rect, Qt.AlignVCenter | Qt.AlignRight, number)
+        painter.restore()
+
+
+def counted_list(entries, current=None, name="", grow=False):
+    """A list of (key, text, count[, icon]) rows with right-aligned counts. Without grow it is
+    exactly as tall as its rows, so short lists never scroll or squeeze."""
+    w = QListWidget()
+    w.setObjectName("projectTree")
+    w.setAccessibleName(name)
+    w.setItemDelegate(CountDelegate(w))
+    w.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    w.setTextElideMode(Qt.ElideRight)
+    for entry in entries:
+        key, text, count = entry[:3]
+        item = QListWidgetItem(text)
+        if len(entry) > 3 and entry[3] is not None:
+            item.setIcon(entry[3])
+        item.setData(Qt.UserRole, key)
+        item.setData(COUNT_ROLE, count)
+        item.setToolTip(text + ("" if count is None else " · " + str(count)))
+        w.addItem(item)
+        if key == current:
+            w.setCurrentItem(item)
+    if not grow:
+        rows = sum(w.sizeHintForRow(i) for i in range(w.count()))
+        w.setFixedHeight(rows + 2 * w.frameWidth() + 4)
+        w.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    return w
 
 
 def label(text="", kind=None):
@@ -117,12 +196,58 @@ def panel(title=None):
     return w, l
 
 
-def scroll(w):
+def scroll(w, fit_width=False):
+    """A frameless scroll area. fit_width keeps the content to the area's width (no sideways
+    scrolling), for narrow panes whose content can shrink."""
     s = QScrollArea()
     s.setWidgetResizable(True)
     s.setWidget(w)
     s.setFrameShape(QFrame.NoFrame)
+    if fit_width:
+        s.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        w.setMinimumWidth(0)
+        w.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
     return s
+
+
+class FitButton(QPushButton):
+    """A button that keeps its icon and drops its text when the pane is too narrow for it, so
+    a row of buttons shrinks with the pane instead of spilling past its edge."""
+
+    def __init__(self, text, callback=None, glyph=None, accent=False):
+        super().__init__(text)
+        self.full_text = text
+        self.setAutoDefault(False)
+        if glyph:
+            self.setIcon(icon(glyph))
+        if accent:
+            self.setObjectName("accent")
+        if callback:
+            self.clicked.connect(callback)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setMinimumWidth(30)
+        self.setToolTip(text)
+        self.setAccessibleName(text)
+
+    def full_width(self):
+        extra = self.iconSize().width() + 26 if not self.icon().isNull() else 22
+        return self.fontMetrics().horizontalAdvance(self.full_text) + extra
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        wanted = self.full_text if self.width() >= self.full_width() else ""
+        if self.text() != wanted:
+            QPushButton.setText(self, wanted)
+
+    def setText(self, text):
+        self.full_text = text
+        self.setToolTip(text)
+        self.setAccessibleName(text)
+        QPushButton.setText(self, text if self.width() >= self.full_width() else "")
+
+
+def fit_button(text, callback=None, glyph=None, accent=False):
+    return FitButton(text, callback, glyph, accent)
 
 
 def combo(items, current=None):

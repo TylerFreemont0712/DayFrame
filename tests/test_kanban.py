@@ -328,3 +328,36 @@ class KanbanTests(unittest.TestCase):
             self.assertNotEqual(images[0], images[1], theme)
             self.assertEqual(images[0].copy(0, 60, 180, 45), images[1].copy(0, 60, 180, 45), theme)
         item.setData(Qt.UserRole + 1, ticket)
+
+    def test_click_shows_the_inspector_and_double_click_opens_the_details_page(self):
+        ticket = self.ticket(title="Open me")
+        lanes = self.board()
+        item = lanes["inbox"].item(0)
+        lanes["inbox"].itemClicked.emit(item)
+        APP.processEvents()
+        self.assertEqual(self.window.selected, ticket["id"])
+        self.assertEqual(self.window.page, "Projects")
+        lanes["inbox"].itemDoubleClicked.emit(item)
+        APP.processEvents()
+        self.assertEqual(self.window.page, "Tickets")
+        self.assertEqual((self.window.tickets_view, self.window.tickets_ticket), ("Details", ticket["id"]))
+
+    def test_cards_grow_with_the_text_size_instead_of_overlapping(self):
+        from PySide6.QtGui import QFontMetrics
+        from dayframe.ui.views.kanban import card_font, card_rows
+
+        ticket = self.ticket(labels=["bug"], due_date="2026-12-31")
+        try:
+            heights = []
+            for scale in (75, 140):
+                apply_theme({"theme": "graphite", "textScale": scale})
+                rows = card_rows(ticket, QFontMetrics(card_font()))
+                line = QFontMetrics(card_font()).height()
+                order = [rows[k] for k in ("key", "title", "project", "labels", "figures", "due")]
+                self.assertEqual(order, sorted(order))
+                for upper, lower in zip(order, order[1:]):
+                    self.assertGreaterEqual(lower - upper, line)
+                heights.append(rows["height"])
+            self.assertGreater(heights[1], heights[0])
+        finally:
+            apply_theme({"theme": "graphite"})

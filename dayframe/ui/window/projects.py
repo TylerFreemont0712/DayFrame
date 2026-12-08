@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 from ...core import domain as D
 from ...core import map_layout as ML
-from ..views.kanban import card_size, project_color, TicketList
+from ..views.kanban import project_color, TicketList
 from ..views.project_map import ProjectMap, UnsortedList
 from ..dialogs import SectionDialog
 from ..link_dialogs import TicketPickerDialog
@@ -282,14 +282,13 @@ class ProjectsPage:
                 # Narrow enough that all five lanes fit beside the inspector; wide enough for the
                 # longest visible project key, the Code badge and the priority dot.
                 key_width = max([lst.fontMetrics().horizontalAdvance(k + " · FFFFFF") for k in keys] or [60])
-                lst.setMinimumWidth(max(150, header.sizeHint().width(), key_width + 70))
+                lst.setMinimumWidth(max(128, min(header.sizeHint().width(), 170), min(key_width + 40, 170)))
                 for t in group:
                     item = QListWidgetItem(t["title"])
                     item.setData(Qt.UserRole, t["id"])
                     item.setData(Qt.UserRole + 1, t)
                     blockers = D.blockers_text(self.blockers_of(t), self.ticket_key)
                     item.setToolTip(t["title"] + ("\n\n" + blockers if blockers else ""))
-                    item.setSizeHint(card_size(t))
                     lst.addItem(item)
                 cl.addWidget(lst, 1)
                 lanes.addWidget(col, 1)
