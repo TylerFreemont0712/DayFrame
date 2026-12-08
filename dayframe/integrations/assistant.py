@@ -1850,9 +1850,189 @@ def run_command(ctx, args):
 
 # Modes ------------------------------------------------------------------------------------
 
-
 # A conversation's mode picks what the model is told to focus on and which tools it is sent.
 # Fewer tools leave more of a small local model's context for the conversation itself.
+MODES = {
+    "general": {
+        "name": "General",
+        "glyph": "robot",
+        "about": "Everything DayFrame holds: tickets, calendar, time, translation and notes.",
+        "tools": None,
+        "notes": "",
+        "suggestions": (
+            "What is due this week?",
+            "Plan my day around my calendar",
+            "Which tickets have no due date?",
+            "Draft this week's summary",
+        ),
+    },
+    "tickets": {
+        "name": "Tickets and planning",
+        "glyph": "ticket-alt",
+        "about": "Break work into tickets, set priorities and deadlines, use templates, tidy up.",
+        "tools": (
+            "overview",
+            "find_tickets",
+            "get_ticket",
+            "calendar",
+            "sections",
+            "templates",
+            "trash",
+            "create_project",
+            "create_ticket",
+            "update_ticket",
+            "add_comment",
+            "create_from_template",
+            "schedule_work_block",
+            "archive",
+            "delete",
+            "restore",
+            "run_command",
+            "search_notes",
+            "read_note",
+        ),
+        "notes": "Mode: tickets and planning. Help the owner turn work into tickets with clear titles, "
+        "checklists, priorities and deadlines; prefer templates where one fits; suggest archiving or "
+        "deleting stale tickets only when asked to tidy up.",
+        "suggestions": (
+            "What should I work on next?",
+            "Which tickets are overdue or blocked?",
+            "Turn this into tickets: ",
+            "Tidy up finished tickets",
+        ),
+    },
+    "translation": {
+        "name": "Translation",
+        "glyph": "language",
+        "about": "Translation jobs with LocForge: progress, deadlines, follow-ups and terminology.",
+        "tools": (
+            "overview",
+            "translation_jobs",
+            "find_tickets",
+            "get_ticket",
+            "calendar",
+            "templates",
+            "create_ticket",
+            "update_ticket",
+            "add_comment",
+            "create_from_template",
+            "schedule_work_block",
+            "search_notes",
+            "read_note",
+            "write_note",
+        ),
+        "notes": "Mode: translation. Focus on translation jobs and their LocForge progress, deadlines "
+        "and work time. Use the Translation templates for reviews, deliveries and waiting for client "
+        "feedback (create_from_template with parent set to the job). Look up terminology and client "
+        "notes with search_notes before answering questions about them.",
+        "suggestions": (
+            "Which translation jobs are due soon?",
+            "Add delivery and feedback tickets for my latest job",
+            "How far along is each job in LocForge?",
+            "What do my notes say about this client?",
+        ),
+    },
+    "admin": {
+        "name": "Email and admin",
+        "glyph": "envelope",
+        "about": "Emails to answer or wait for, approvals, expenses and paperwork.",
+        "tools": (
+            "overview",
+            "find_tickets",
+            "get_ticket",
+            "calendar",
+            "templates",
+            "create_ticket",
+            "update_ticket",
+            "add_comment",
+            "create_from_template",
+            "archive",
+            "delete",
+            "search_notes",
+            "read_note",
+            "write_note",
+        ),
+        "notes": "Mode: email and administrative work. Track emails and paperwork as Email and "
+        "Administrative tickets: use the Admin templates (waiting for a reply, email received, send, "
+        "approval, expense, paperwork), keep their state and follow-up date current, and point out "
+        "replies that are overdue.",
+        "suggestions": (
+            "Which emails am I still waiting on?",
+            "I'm waiting for a reply from ",
+            "What admin work is due this week?",
+            "Remind me to follow up on ",
+        ),
+    },
+    "time": {
+        "name": "Time and timesheet",
+        "glyph": "clock",
+        "about": "Sessions, the weekly sheet, work codes and the timesheet.",
+        "tools": (
+            "overview",
+            "time_report",
+            "timesheet",
+            "work_codes",
+            "find_sessions",
+            "find_tickets",
+            "log_time",
+            "update_session",
+            "remove_sessions",
+            "book_sessions",
+            "timer",
+            "save_week_summary",
+            "calendar",
+        ),
+        "notes": "Mode: time and timesheet. Help with recorded sessions, the weekly What I did sheet, "
+        "work codes and the company timesheet. Check sessions that need review first.",
+        "suggestions": (
+            "Which sessions need review?",
+            "Summarise my week",
+            "Book this week's General work",
+            "How many hours did I work today?",
+        ),
+    },
+    "notes": {
+        "name": "Notes and research",
+        "glyph": "book",
+        "about": "Answer from your notes vault and keep what you learn as notes.",
+        "tools": (
+            "search_notes",
+            "read_note",
+            "write_note",
+            "list_notes",
+            "find_tickets",
+            "get_ticket",
+            "create_ticket",
+            "add_comment",
+            "overview",
+        ),
+        "notes": "Mode: notes and research. Answer from the owner's notes: search_notes first, then "
+        "read_note for the parts you need, and name the notes you used by path. Offer to save useful "
+        "answers, decisions and how-tos as notes with write_note.",
+        "suggestions": (
+            "What do my notes say about ",
+            "Summarise my onboarding notes",
+            "Save what we decided as a note",
+            "Which notes mention ordering?",
+        ),
+    },
+}
+
+
+def mode_of(chat):
+    mode = (chat or {}).get("mode") or "general"
+    return mode if mode in MODES else "general"
+
+
+def mode_tools(mode):
+    """The tool names a mode sends, from those that exist; None for every tool."""
+    names = MODES.get(mode, MODES["general"])["tools"]
+    return None if names is None else [n for n in names if n in TOOLS]
+
+
+# Running tools ------------------------------------------------------------------------------
+
+
 def schemas(names=None):
     return [
         {"type": "function", "function": {k: TOOLS[name][k] for k in ("name", "description", "parameters")}}

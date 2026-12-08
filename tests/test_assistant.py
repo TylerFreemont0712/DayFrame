@@ -962,6 +962,37 @@ class ChatStoreTests(unittest.TestCase):
         self.s.save_chat(renamed, touch=False)
         self.assertEqual([c["id"] for c in self.s.chats()], order)
 
+    def test_conversations_in_folders_are_kept_and_listed_by_folder(self):
+        from dayframe.ui.views.conversations import FOLDER, folders_of, grouped
+
+        self.s.save_chat(
+            {"id": "filed", "title": "Glossary", "messages": [], "folder": "Clients", "mode": "translation"}
+        )
+        for n in range(MAX_CHATS + 2):
+            self.s.save_chat({"id": "c%d" % n, "title": str(n), "messages": []})
+        chats = self.s.chats()
+        filed = next(c for c in chats if c["id"] == "filed")
+        self.assertEqual((filed["folder"], filed["mode"]), ("Clients", "translation"))
+        self.assertEqual(len(chats), MAX_CHATS + 1)
+        self.assertEqual(folders_of(chats), ["Clients"])
+        groups = grouped(chats, "Asia/Tokyo", int(time.time() * 1000))
+        self.assertEqual(groups[0][0], FOLDER + "Clients")
+        self.assertEqual([c["id"] for c in groups[0][1]], ["filed"])
+        # Search looks at folder names too.
+        found = grouped(chats, "Asia/Tokyo", int(time.time() * 1000), "clients")
+        self.assertEqual([c["id"] for _, group in found for c in group], ["filed"])
+
+    def test_modes_send_fewer_tools_and_say_what_to_focus_on(self):
+        self.assertIsNone(A.mode_tools("general"))
+        self.assertEqual(A.mode_of({"mode": "unknown"}), "general")
+        for key, mode in A.MODES.items():
+            names = A.mode_tools(key)
+            self.assertTrue(names is None or set(names) <= set(A.TOOLS), key)
+            self.assertTrue(mode["suggestions"], key)
+        self.assertIn("create_from_template", A.mode_tools("translation"))
+        self.assertNotIn("log_time", A.mode_tools("translation"))
+        self.assertIn("log_time", A.mode_tools("time"))
+
     def test_conversation_groups_and_search(self):
         from dayframe.ui.views.conversations import grouped
 
@@ -1841,12 +1872,17 @@ class WindowTests(unittest.TestCase):
         self.w.pin_assistant_chat(chat["id"], True)
         self.settle()
         self.assertTrue(self.s.chats()[0]["pinned"])
+        # The side pane lists the conversations; folded away, the header offers them instead.
+        self.assertEqual(self.w.findChildren(QPushButton, "assistantConversations"), [])
+        self.w.toggle_context()
+        self.settle()
         button = next(b for b in self.w.findChildren(QPushButton, "assistantConversations") if b.isVisible())
         self.assertEqual(button.text(), "Report date")
         button.click()
         popup = self.w.findChild(ConversationList)
         self.assertIn("Pinned", [popup.list.item(i).text() for i in range(popup.list.count())])
         popup.close()
+        self.w.toggle_context()
         run_ids = [r["id"] for r in self.s.runs(chat["id"])]
         self.w.delete_assistant_chat(chat["id"])
         self.assertIsNone(self.s.chat(chat["id"]))
@@ -1855,6 +1891,60 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.s.chat(chat["id"])["title"], "Report date")
         self.assertEqual([r["id"] for r in self.s.runs(chat["id"])], run_ids)
         self.assertEqual(self.w.assistant_chat["id"], chat["id"])
+
+    def test_conversation_side_pane_modes_folders_and_deleting_several(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QInputDialog
+
+        from dayframe.ui.views.conversations import ChatSidebar
+
+        self.w.navigate("Assistant")
+        self.fake.script = [{"content": "Two jobs are due."}]
+        self.w.send_assistant("Which jobs are due?")
+        self.wait(lambda: self.w.assistant_job is None)
+        first = self.w.assistant_chat
+        # Switching the mode keeps it with the conversation and sends only that mode's tools.
+        self.w.set_chat_mode("translation")
+        self.assertEqual(self.s.chat(first["id"])["mode"], "translation")
+        self.fake.script = [{"content": "Nothing else."}]
+        self.w.send_assistant("Anything else?")
+        self.wait(lambda: self.w.assistant_job is None)
+        sent = self.fake.requests[-1]
+        names = [t["function"]["name"] for t in sent["tools"]]
+        self.assertEqual(names, A.mode_tools("translation"))
+        self.assertIn("Mode: translation", sent["messages"][0]["content"])
+        # A new chat starts in the same mode.
+        self.w.new_assistant_chat()
+        self.assertEqual(A.mode_of(self.w.assistant_chat), "translation")
+        self.fake.script = [{"content": "Done."}]
+        self.w.send_assistant("Second question")
+        self.wait(lambda: self.w.assistant_job is None)
+        second = self.w.assistant_chat
+        self.settle()
+        side = self.w.assistant_sidebar
+        self.assertIsInstance(side, ChatSidebar)
+        self.assertTrue(side.isVisible())
+        self.assertEqual(side.mode.currentData(), "translation")
+        titles = [side.list.item(i).text() for i in range(side.list.count())]
+        self.assertIn("TODAY", titles)
+        self.assertEqual(len([i for i in range(side.list.count()) if side.list.item(i).data(Qt.UserRole)]), 2)
+        # File both in a new folder from the menu's helper, then delete both with one Undo.
+        for i in range(side.list.count()):
+            if side.list.item(i).data(Qt.UserRole):
+                side.list.item(i).setSelected(True)
+        original = QInputDialog.getText
+        QInputDialog.getText = staticmethod(lambda *args, **kwargs: ("Clients", True))
+        try:
+            side.move_to(None)
+        finally:
+            QInputDialog.getText = original
+        self.settle()
+        self.assertEqual({c["folder"] for c in self.s.chats()}, {"Clients"})
+        self.w.delete_assistant_chats([first["id"], second["id"]])
+        self.assertEqual(self.s.chats(), [])
+        self.w.undo()
+        self.assertEqual({c["id"] for c in self.s.chats()}, {first["id"], second["id"]})
+        self.assertEqual({c["folder"] for c in self.s.chats()}, {"Clients"})
 
     def test_inspector_links_in_answers_and_slow_answer_notices(self):
         from PySide6.QtCore import QUrl

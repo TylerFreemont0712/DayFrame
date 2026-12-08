@@ -37,6 +37,10 @@ from .workcodes import WorkCodesMixin
 from .trash import TrashMixin
 
 
+# Pages with the side pane next to the work area.
+CONTEXT_PAGES = ("Projects", "Tickets", "Code", "Assistant")
+
+
 class DayFrame(
     RecordLookups,
     AccountMixin,
@@ -108,6 +112,7 @@ class DayFrame(
             self,
             activated=lambda: self.new_from_template() if self.data else None,
         )
+        QShortcut(QKeySequence("Ctrl+Shift+O"), self, activated=self.shortcut_new_chat)
 
     def run_async(self, fn, done, owner=None, guard=True):
         # guard=False is for jobs that never use the Store (the local AI), so a slow answer does
@@ -169,7 +174,7 @@ class DayFrame(
         self.rebuilding = True
         self.clear_layout(self.work_layout)
         self.clear_layout(self.context_layout)
-        self.context.setVisible(self.page in ("Projects", "Tickets", "Code") and not self.context_collapsed)
+        self.context.setVisible(self.page in CONTEXT_PAGES and not self.context_collapsed)
         for name, w in self.nav.items():
             w.setChecked(name == self.page)
         if self.page == "Projects":
@@ -178,6 +183,8 @@ class DayFrame(
             self.code_context()
         elif self.page == "Tickets":
             self.tickets_context()
+        elif self.page == "Assistant":
+            self.assistant_context()
         title = self.page
         if self.page == "Projects":
             title = self.project_name(self.project_id) if self.project_id else "All tickets"
@@ -187,7 +194,7 @@ class DayFrame(
             dt = datetime.strptime(D.day_key(self.data["settings"]["timezone"]), "%Y-%m-%d")
             self.page_header.layout().addWidget(label(dt.strftime("%A, %b %d").replace(" 0", " "), "muted"))
         self.page_header.layout().addStretch()
-        if self.page in ("Projects", "Tickets", "Code") and self.context_collapsed:
+        if self.page in CONTEXT_PAGES and self.context_collapsed:
             self.page_header.layout().addWidget(button("", self.toggle_context, "bars"))
         self.work_layout.addWidget(self.page_header)
         getattr(self, "show_" + self.page.lower())()

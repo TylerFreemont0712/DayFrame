@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -38,7 +38,8 @@ from ...integrations import assistant as A
 from ...integrations import llm
 from ...integrations import trace as T
 from ..theme import CURRENT, icon
-from ..views.conversations import ConversationList, FindBar
+from ..labels import FlowLayout
+from ..views.conversations import ChatSidebar, ConversationList, FindBar
 from ..views.inspector import InspectorDialog
 from ..views.thinking import (
     JumpChip,
@@ -53,12 +54,6 @@ from ..views.thinking import (
 )
 from ..widgets import button, column, combo, error, fit_combo_width, label, panel, row, scroll
 
-SUGGESTIONS = (
-    "What is due this week?",
-    "Plan my day around my calendar",
-    "Which tickets have no due date?",
-    "Draft this week's summary",
-)
 STATUS_TEXT = {
     "pending": "Waiting for you",
     "applied": "Applied",
@@ -147,8 +142,31 @@ def whole(value):
         return 0
 
 
-def new_chat():
-    return {"id": str(uuid.uuid4()), "title": "New chat", "messages": [], "items": [], "proposals": []}
+def new_chat(mode=""):
+    chat = {"id": str(uuid.uuid4()), "title": "New chat", "messages": [], "items": [], "proposals": []}
+    if mode and mode != "general":
+        chat["mode"] = mode
+    return chat
+
+
+def centered(widget):
+    """The widget in the middle of a row that grows with the page; the widget's own maximum
+    width decides how wide it gets."""
+    holder = QWidget()
+    layout = QHBoxLayout(holder)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(0)
+    layout.addStretch(1)
+    layout.addWidget(widget, 1000)
+    layout.addStretch(1)
+    return holder
+
+
+def transcript_width(widget):
+    """The widest the transcript and message box get: a comfortable reading measure that
+    follows the text size, so a wide window does not stretch every line across it."""
+    widget.ensurePolished()
+    return max(560, widget.fontMetrics().averageCharWidth() * 96)
 
 
 class PromptBox(QPlainTextEdit):
@@ -341,7 +359,9 @@ class AssistantPage:
         self.work_layout.addWidget(self.assistant_header(chat))
         content, body = column(spacing=8)
         content.setObjectName("assistantTranscript")
+        content.setMaximumWidth(transcript_width(content))
         if not chat["items"]:
+            mode = A.MODES[A.mode_of(chat)]
             intro = label(
                 "Ask about your projects, tickets, calendar and time, or ask for changes. The assistant "
                 "runs on this computer through LLMLauncher. It reads DayFrame freely; every change it "
@@ -350,10 +370,22 @@ class AssistantPage:
             )
             intro.setWordWrap(True)
             body.addWidget(intro)
-            suggestions = row(
-                *[button(text, lambda _=False, t=text: self.send_assistant(t)) for text in SUGGESTIONS]
-            )
-            suggestions.layout().addStretch()
+            if A.mode_of(chat) != "general":
+                focus = label(mode["name"] + " mode: " + mode["about"], "muted")
+                focus.setWordWrap(True)
+                body.addWidget(focus)
+            suggestions = QWidget()
+            suggestions.setObjectName("assistantSuggestions")
+            flow = FlowLayout(suggestions)
+            flow.setSpacing(6)
+            for text in mode["suggestions"]:
+                # A suggestion ending in a space is the start of a question: it goes in the box.
+                action = (
+                    (lambda _=False, t=text: self.start_assistant_message(t))
+                    if text.endswith(" ")
+                    else (lambda _=False, t=text: self.send_assistant(t))
+                )
+                flow.addWidget(button(text.strip(), action))
             body.addWidget(suggestions)
         items = chat["items"]
         start = 0 if self.__dict__.get("_all_items") == chat["id"] else max(0, len(items) - RECENT_ITEMS)
@@ -382,7 +414,7 @@ class AssistantPage:
         if job and "trace" in job and job["chat_id"] == chat["id"]:
             body.addWidget(self.live_view(job))
         body.addStretch()
-        area = scroll(content)
+        area = scroll(centered(content))
         area.setObjectName("assistantScroll")
         self.assistant_scroll = area
         self.assistant_jump = JumpChip(area, self.jump_to_latest)
@@ -398,7 +430,8 @@ class AssistantPage:
         self.work_layout.addWidget(self.assistant_find_holder)
         self.work_layout.addWidget(area, 1)
         inputs = self.assistant_input_row()
-        self.work_layout.addWidget(inputs)
+        inputs.setMaximumWidth(transcript_width(self))
+        self.work_layout.addWidget(centered(inputs))
         for keys, action in (
             ("Esc", self.escape_assistant),
             ("Ctrl+Shift+T", self.toggle_all_thinking),
@@ -480,7 +513,12 @@ class AssistantPage:
         parts.append(button("", lambda: self.check_assistant(force=True), "sync-alt"))
         parts[-1].setToolTip("Check the connection again")
         parts[-1].setAccessibleName("Check the connection")
-        parts += [None, self.level_picker(chat), picker, button("New chat", self.new_assistant_chat, "plus")]
+        parts += [None, self.level_picker(chat)]
+        if self.context_collapsed:
+            # The side pane lists the conversations; folded away, the header offers them instead.
+            mode = A.MODES[A.mode_of(chat)]
+            picker.setToolTip(picker.toolTip() + "\nMode: " + mode["name"])
+            parts += [picker, button("New chat", self.new_assistant_chat, "plus")]
         parts.append(self.chat_menu(chat))
         return row(*parts)
 
@@ -1006,8 +1044,89 @@ class AssistantPage:
 
     def new_assistant_chat(self):
         if self.assistant_chat and not self.assistant_chat["items"]:
+            if self.page == "Assistant":
+                QTimer.singleShot(
+                    0, lambda: getattr(self, "assistant_input", None) and self.assistant_input.setFocus()
+                )
             return
-        self.assistant_chat = new_chat()
+        self.assistant_chat = new_chat(A.mode_of(self.assistant_chat))
+        self.assistant_find = None
+        self.assistant_editing = None
+        self.refresh_page()
+
+    def shortcut_new_chat(self):
+        """Ctrl+Shift+O: a new conversation, opening the Assistant page from anywhere."""
+        if not self.data:
+            return
+        if self.page != "Assistant":
+            self.navigate("Assistant")
+        self.new_assistant_chat()
+
+    def assistant_context(self):
+        """The side pane: New chat, the conversation's mode and every conversation on this
+        device, to open, rename, pin, file in folders or delete."""
+        chat = self.current_chat()
+        sidebar = ChatSidebar(
+            self,
+            self.store.chats(),
+            chat["id"],
+            self.data["settings"]["timezone"],
+            int(time.time() * 1000),
+            A.mode_of(chat),
+            A.MODES,
+            self.__dict__.get("_chat_search", ""),
+        )
+        sidebar.search.textChanged.connect(lambda text: self.__dict__.__setitem__("_chat_search", text))
+        self.context_layout.addWidget(sidebar, 1)
+        self.assistant_sidebar = sidebar
+
+    def set_chat_mode(self, mode):
+        """Switch the open conversation to a mode: what the assistant focuses on and which tools
+        it is sent. The mode stays with the conversation."""
+        chat = self.current_chat()
+        if mode not in A.MODES or A.mode_of(chat) == mode:
+            return
+        if self.assistant_job and self.assistant_job["chat_id"] == chat["id"]:
+            self.toast.setText("Wait for the current answer, or press Stop")
+            self.refresh_page()
+            return
+        if mode == "general":
+            chat.pop("mode", None)
+        else:
+            chat["mode"] = mode
+        if chat["items"]:
+            self.store.save_chat(chat, touch=False)
+        self.toast.setText(A.MODES[mode]["name"] + " mode for this conversation")
+        self.refresh_page()
+
+    def start_assistant_message(self, text):
+        self.assistant_draft = text
+        self.refresh_page()
+        box = getattr(self, "assistant_input", None)
+        if box is not None:
+            box.setFocus()
+            box.moveCursor(QTextCursor.End)
+
+    def file_assistant_chats(self, chat_ids, folder):
+        """Put conversations in a folder, or take them out with an empty name. Filed ones are
+        kept however many newer conversations follow."""
+        moved = 0
+        for chat_id in chat_ids:
+            chat = self.stored_chat(chat_id)
+            if chat is None:
+                continue
+            if folder:
+                chat["folder"] = folder
+            else:
+                chat.pop("folder", None)
+            if chat["items"]:
+                self.store.save_chat(chat, touch=False)
+                moved += 1
+        if moved:
+            self.toast.setText(
+                ("Moved to “%s”" % folder if folder else "Taken out of the folder")
+                + (" (%d conversations)" % moved if moved > 1 else "")
+            )
         self.refresh_page()
 
     def show_conversations(self, anchor):
@@ -1047,32 +1166,47 @@ class AssistantPage:
 
     def delete_assistant_chat(self, chat_id=None):
         """Delete a conversation and its kept thinking from this device; Ctrl+Z brings it back."""
-        chat_id = chat_id or self.current_chat()["id"]
-        if self.assistant_job and self.assistant_job["chat_id"] == chat_id:
+        self.delete_assistant_chats([chat_id or self.current_chat()["id"]])
+
+    def delete_assistant_chats(self, chat_ids):
+        """Delete conversations and their kept thinking from this device; Ctrl+Z brings them
+        all back."""
+        if self.assistant_job and self.assistant_job["chat_id"] in chat_ids:
             self.toast.setText("Stop the answer before deleting this conversation")
             return
-        chat = self.store.chat(chat_id)
-        if chat is None:
-            if self.assistant_chat and self.assistant_chat["id"] == chat_id:
-                self.assistant_chat = None
-                self.refresh_page()
-            return
-        runs = [self.store.run(r["id"]) for r in self.store.runs(chat_id)]
-        self.store.remove_chat(chat_id)
-        if self.assistant_chat and self.assistant_chat["id"] == chat_id:
+        gone = []
+        for chat_id in chat_ids:
+            chat = self.store.chat(chat_id)
+            if chat is None:
+                continue
+            gone.append((chat, [self.store.run(r["id"]) for r in self.store.runs(chat_id)]))
+            self.store.remove_chat(chat_id)
+        if self.assistant_chat and self.assistant_chat["id"] in chat_ids:
             self.assistant_chat = None
             self.assistant_find = None
-        self.undo_action = lambda: self.restore_assistant_chat(chat, runs)
-        self.toast.setText("Deleted “%s”. Ctrl+Z brings it back." % chat["title"])
+        if gone:
+            self.undo_action = lambda: self.restore_assistant_chats(gone)
+            self.toast.setText(
+                "Deleted “%s”. Ctrl+Z brings it back." % gone[0][0]["title"]
+                if len(gone) == 1
+                else "Deleted %d conversations. Ctrl+Z brings them back." % len(gone)
+            )
         self.refresh_page()
 
     def restore_assistant_chat(self, chat, runs):
-        self.store.save_chat(chat, touch=False)
-        for run in runs:
-            if run:
-                self.store.save_run(chat["id"], run)
+        self.restore_assistant_chats([(chat, runs)])
+
+    def restore_assistant_chats(self, gone):
+        for chat, runs in gone:
+            self.store.save_chat(chat, touch=False)
+            for run in runs:
+                if run:
+                    self.store.save_run(chat["id"], run)
+        chat = gone[0][0]
         self.assistant_chat = self.store.chat(chat["id"])
-        self.toast.setText("“%s” is back" % chat["title"])
+        self.toast.setText(
+            "“%s” is back" % chat["title"] if len(gone) == 1 else "%d conversations are back" % len(gone)
+        )
         if self.page == "Assistant":
             self.refresh_page()
         else:
@@ -1404,7 +1538,11 @@ class AssistantPage:
         self.assistant_job = job
         history = list(chat["messages"])
         snapshot = self.data
-        notes = A.proposal_notes(A.shown_proposals(chat))
+        mode = A.mode_of(chat)
+        tools = A.mode_tools(mode)
+        notes = "\n\n".join(
+            n for n in (A.MODES[mode]["notes"], A.proposal_notes(A.shown_proposals(chat))) if n
+        )
         inspect = settings["aiInspector"]
         kept = dict(settings.get("aiCapabilities") or {})
         where = (settings["aiUrl"], settings["aiLauncher"])
@@ -1434,6 +1572,7 @@ class AssistantPage:
                     client,
                     history,
                     snapshot,
+                    tools=tools,
                     notes=notes,
                     trace=trace,
                     level=level,

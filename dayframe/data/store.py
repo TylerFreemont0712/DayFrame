@@ -1148,8 +1148,8 @@ class Store:
 
     def chats(self):
         """This account's conversations on this device, newest first, without their messages:
-        {"id", "title", "created_at", "updated_at", "pinned", "size"}, size in bytes with the
-        answers' kept thinking."""
+        {"id", "title", "created_at", "updated_at", "pinned", "folder", "mode", "size"}, size in
+        bytes with the answers' kept thinking."""
         with self.lock:
             account = self.auth()
             return [
@@ -1157,6 +1157,8 @@ class Store:
                 for row in self.db.execute(
                     "SELECT c.id,c.title,c.created_at,c.updated_at,"
                     "coalesce(json_extract(c.data,'$.pinned'),0) AS pinned,"
+                    "coalesce(json_extract(c.data,'$.folder'),'') AS folder,"
+                    "coalesce(json_extract(c.data,'$.mode'),'') AS mode,"
                     "length(CAST(c.data AS BLOB))+coalesce((SELECT sum(r.size) FROM assistant_runs r "
                     "WHERE r.account_id=c.account_id AND r.chat_id=c.id),0) AS size "
                     "FROM assistant_chats c WHERE c.account_id=? ORDER BY c.updated_at DESC, c.id",
@@ -1180,7 +1182,8 @@ class Store:
 
     def save_chat(self, chat, touch=True):
         """Save a conversation ({"id", "title", ...}); only the newest MAX_CHATS are kept, and
-        pinned ones always. Without touch (a rename or pin) it keeps its place in the list."""
+        pinned ones and those filed in a folder always. Without touch (a rename, pin or move)
+        it keeps its place in the list."""
         chat_id = D.text(chat.get("id", ""), 120, True)
         title = D.text(chat.get("title") or "New chat", 200)
         data = json.dumps(
@@ -1201,8 +1204,10 @@ class Store:
             )
             self.db.execute(
                 "DELETE FROM assistant_chats WHERE account_id=? AND coalesce(json_extract(data,'$.pinned'),0)=0 "
+                "AND coalesce(json_extract(data,'$.folder'),'')='' "
                 "AND id NOT IN (SELECT id FROM assistant_chats WHERE account_id=? "
-                "AND coalesce(json_extract(data,'$.pinned'),0)=0 ORDER BY updated_at DESC, id LIMIT ?)",
+                "AND coalesce(json_extract(data,'$.pinned'),0)=0 AND coalesce(json_extract(data,'$.folder'),'')='' "
+                "ORDER BY updated_at DESC, id LIMIT ?)",
                 (account["id"], account["id"], MAX_CHATS),
             )
             self.db.execute(
