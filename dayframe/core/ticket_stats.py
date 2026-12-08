@@ -142,3 +142,88 @@ def quick_filter(view, tickets, by_id, today, week_start_ms):
     }
     test = tests.get(view, tests["open"])
     return [t for t in tickets if not t["archived"] and test(t)]
+
+
+# The Current view: what is being worked on and what comes next --------------------------
+
+CURRENT_GROUPS = (
+    ("active", "Working on", "In progress or processed, most urgent first"),
+    ("review", "In review", "Finished work waiting for a check"),
+    ("waiting", "Waiting", "Blocked by unfinished tickets or waiting on a reply"),
+    ("next", "Up next", "Not started, due within two weeks or high priority"),
+)
+NEXT_DAYS = 14
+
+
+def is_waiting(ticket):
+    """A ticket waiting on someone else: an email or admin ticket marked as waiting."""
+    details = ticket.get("details") or {}
+    return details.get("state") in ("waiting", "sent")
+
+
+def progress(ticket, tracked_ms):
+    """(fraction 0..1 or None, short text) for how far along a ticket is: translated lines for
+    translation jobs, then the checklist, then tracked time against the estimate."""
+    details = ticket.get("details") or {}
+    segments = details.get("segments") or 0
+    if ticket.get("ticket_type") == "translation" and isinstance(segments, (int, float)) and segments > 0:
+        done = details.get("approved") or details.get("translated") or 0
+        done = done if isinstance(done, (int, float)) else 0
+        word = "approved" if details.get("approved") else "translated"
+        return min(1.0, done / segments), "%d / %d lines %s" % (done, segments, word)
+    if ticket["checklist"]:
+        done = sum(bool(step["done"]) for step in ticket["checklist"])
+        return done / len(ticket["checklist"]), "%d / %d steps" % (done, len(ticket["checklist"]))
+    if ticket["estimate_min"]:
+        estimate = ticket["estimate_min"] * 60000
+        return min(1.0, tracked_ms / estimate), D.short_time(tracked_ms) + " of " + D.short_time(estimate)
+    if tracked_ms:
+        return None, D.short_time(tracked_ms) + " tracked"
+    return None, ""
+
+
+def next_step(ticket):
+    """The first unchecked checklist step, or ""."""
+    return next((step["text"] for step in ticket["checklist"] if not step["done"]), "")
+
+
+def due_text(due, today):
+    """("overdue" | "today" | "soon" | "later" | "", text) for a due date."""
+    if not due:
+        return "", ""
+    days = (date.fromisoformat(due) - date.fromisoformat(today)).days
+    if days < 0:
+        return "overdue", "%d day%s overdue" % (-days, "" if days == -1 else "s")
+    if days == 0:
+        return "today", "Due today"
+    if days == 1:
+        return "soon", "Due tomorrow"
+    if days < 7:
+        return "soon", "Due in %d days" % days
+    return "later", "Due " + due[5:]
+
+
+def _urgency(ticket, today):
+    order = {"urgent": 0, "high": 1, "medium": 2, "low": 3}
+    due = ticket["due_date"] or "9999-12-31"
+    return (due, order.get(ticket["priority"], 2), -ticket.get("created_at", 0))
+
+
+def current_groups(tickets, by_id, today, timer_ticket=""):
+    """{group: [ticket, ...]} for the Current view; the timer's ticket leads Working on."""
+    soon = (date.fromisoformat(today) + timedelta(days=NEXT_DAYS)).isoformat()
+    groups = {key: [] for key, _, _ in CURRENT_GROUPS}
+    for t in tickets:
+        if t["archived"] or t["status"] == "done":
+            continue
+        if t["status"] != "review" and (is_blocked(t, by_id) or is_waiting(t)):
+            groups["waiting"].append(t)
+        elif t["status"] in ("ready", "doing") or t["id"] == timer_ticket:
+            groups["active"].append(t)
+        elif t["status"] == "review":
+            groups["review"].append(t)
+        elif (t["due_date"] and t["due_date"] <= soon) or t["priority"] in ("high", "urgent"):
+            groups["next"].append(t)
+    for key, items in groups.items():
+        items.sort(key=lambda t: (t["id"] != timer_ticket, *_urgency(t, today)))
+    return groups

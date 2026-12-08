@@ -23,7 +23,7 @@ dayframe/
 │   ├── workcodes.py     PJCD/業務CD work codes: which codes a session books, the half-hour Timesheet, TSV and Excel
 │   ├── translation.py   translation jobs: direction, document type, kit and checklist, speed and estimates, free slots, job lists
 │   ├── xlsx.py          a small .xlsx writer (text, numbers, bold, [h]:mm durations, widths, frozen header)
-│   ├── ticket_stats.py  Tickets overview numbers, daily/weekly series, breakdowns and quick views
+│   ├── ticket_stats.py  Tickets overview numbers, daily/weekly series, breakdowns, quick views and the Current view's groups and progress
 │   ├── palettes.py      themes, color schemes, custom/advanced color roles, contrast helpers
 │   ├── preferences.py   device preference defaults and validation (used by Store.settings)
 │   └── timezones.py     time zone list, UTC offsets and labels for pickers and world clocks
@@ -82,7 +82,7 @@ Import direction is one way: `ui → sync → data → core`, `ui → code → c
 | today.py | `TodayPage` | `show_today`, layout modes, focus and figures, ticket rows, week strip and day selection, Day Agenda, countdowns and upcoming events, completion |
 | projects.py | `ProjectsPage` | `show_projects`, project tree, Map/Kanban/Details, filters, sections, rules, Map Layout menu, milestones |
 | inspector.py | `InspectorMixin` | compact read-only inspector, status menu, `edit_ticket` (Edit dialog), archive, work-block scheduling and `remove_block`, `open_ticket` |
-| tickets.py | `TicketsPage` | `show_tickets`, `open_ticket_details`, quick views, overview tiles/charts/table, ticket page with comments, screenshots and in-place editing |
+| tickets.py | `TicketsPage` | `show_tickets`, `open_ticket_details`, quick views, overview tiles/charts/table, the Current view (`tickets_current`), ticket page with comments, screenshots and in-place editing |
 | schedule.py | `CalendarPage` | `show_calendar`, opening and moving calendar items |
 | tracking.py | `TimePage` | `show_time` with Week (weekly sheet, summary, Export to Excel with the 工数 sheet, clock-time corrections), Timesheet (from workcodes.py), To describe (describe, assign, codes, split General work) and Sessions (Needs review, edit, codes, split, `remove_time` with Undo); manual time entry dialog with PJCD and 業務CD |
 | workcodes.py | `WorkCodesMixin` | the code library (`open_code_library`, `save_work_code`, `remove_work_codes`, project and General work defaults), `set_session_codes` and `apply_session_codes` with Undo, the Time page's Timesheet view (`time_timesheet_view`, row sessions, Copy, Export to Excel) |
@@ -128,6 +128,7 @@ Each widget in `ui/views/` takes the window as its first argument and stores it 
 | agenda.py `Agenda` | today.py, shell.py (`tick`) | `open_calendar_item` |
 | home.py `WeekStrip`, `CountdownTiles`, `StatChip`, event symbols | today.py, shell.py (`tick`) | `data`, `home_select_day`, `quick_add`, `open_calendar_item` |
 | charts.py `ColumnChart`, `BarList`, `stat_tile` | tickets.py | none |
+| current.py `CurrentRow`, `Meter` | tickets.py | `data`, `ticket_key`, `project_name`, `tracked_ms`, `blocked`, `blocked_note`, `select_ticket`, `set_ticket_status`, `open_ticket_details`, `execute` |
 | ticket_thread.py `MarkdownView`, `Thumb`, `PasteEdit`, `prepare_image` | tickets.py | `store` (reads attachment images) |
 | receipts.py `ReceiptList`, `ReceiptEditor` | receipts.py | `data`, `receipt_id`, `select_receipt`, `add_receipts`, `file_paths`, `open_file`, `show_file_in_folder`, `set_receipt_state`, `remove_receipts`, `copy_receipt_field`, `toast` |
 | jobs.py `JobList`, `job_state` | translate.py | `data`, `translate_job`, `translate_running`, `select_job`, `new_jobs`, `send_job`, `open_job_in_locforge`, `open_ticket_details`, `mark_delivered`, `reopen_job`, `archive_job`, `find_ticket` |

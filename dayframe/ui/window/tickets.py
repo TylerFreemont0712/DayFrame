@@ -39,6 +39,7 @@ from ..status import add_status_icons, status_icon
 from ..theme import CURRENT as C, icon
 from ..ticket_editor import TicketEditor
 from ..views.charts import BarList, ColumnChart, stat_tile
+from ..views.current import CurrentRow
 from ..views.files import FileList
 from ..views.kanban import project_color
 from ..views.ticket_thread import MarkdownView, PasteEdit, Thumb, avatar, pending_thumb, prepare_image
@@ -145,7 +146,7 @@ class TicketsPage:
         l.addWidget(
             row(label("TICKETS", "section"), None, button("", self.toggle_context, "angle-double-left"))
         )
-        for view, glyph in (("Overview", "chart-bar"), ("Details", "file-alt")):
+        for view, glyph in (("Overview", "chart-bar"), ("Current", "tasks"), ("Details", "file-alt")):
             b = button(view, lambda checked=False, v=view: self.change_tickets_view(v), glyph)
             b.setCheckable(True)
             b.setChecked(self.tickets_view == view)
@@ -185,18 +186,20 @@ class TicketsPage:
     def choose_tickets_view(self, key):
         if self.leave_editor():
             self.tickets_quick = key
-            self.tickets_view = "Overview"
+            if self.tickets_view == "Details":
+                self.tickets_view = "Overview"
             QTimer.singleShot(0, self.refresh_page)
 
     def choose_tickets_project(self, project_id):
         if self.leave_editor():
             self.tickets_project = project_id
-            self.tickets_view = "Overview"
+            if self.tickets_view == "Details":
+                self.tickets_view = "Overview"
             QTimer.singleShot(0, self.refresh_page)
 
     def show_tickets(self):
         self.tickets_state()
-        views = ["Overview", "Details"]
+        views = ["Overview", "Current", "Details"]
         tabs = QTabBar()
         tabs.setExpanding(False)
         for view in views:
@@ -217,8 +220,73 @@ class TicketsPage:
             return
         if self.tickets_view == "Details":
             self.tickets_details()
+        elif self.tickets_view == "Current":
+            self.tickets_current()
         else:
             self.tickets_overview()
+
+    # Current ----------------------------------------------------------------------------------
+
+    def tickets_current(self):
+        """The tickets being worked on, in review, waiting and up next, with their progress."""
+        zone = self.data["settings"]["timezone"]
+        today = D.day_key(zone)
+        by_id = {t["id"]: t for t in self.data["ticket"]}
+        tickets = [t for t in self.data["ticket"] if not t["archived"]]
+        if self.tickets_project:
+            tickets = [t for t in tickets if t["project_id"] == self.tickets_project]
+        if self.tickets_search:
+            needle = self.tickets_search.casefold()
+            tickets = [t for t in tickets if needle in self.ticket_haystack(t)]
+        timer = next((x for x in self.data["timer"] if x["id"] == "active"), None)
+        running = timer["ticket_id"] if timer and timer["start_at"] else ""
+        groups = S.current_groups(tickets, by_id, today, running)
+        page, pl = column(spacing=8)
+        search = QLineEdit(self.tickets_search)
+        search.setPlaceholderText("Filter by key, title, label or description")
+        search.setAccessibleName("Filter current tickets")
+        search.setClearButtonEnabled(True)
+        search.setMaximumWidth(320)
+
+        def apply(text):
+            self.tickets_search = text
+            QTimer.singleShot(250, lambda: self.tickets_search == text and self.refresh_page())
+
+        search.textChanged.connect(apply)
+        scope = self.project_name(self.tickets_project) if self.tickets_project else "All projects"
+        tracked_today = sum(
+            min(e["end_at"], int(time.time() * 1000)) - e["start_at"]
+            for e in self.data["entry"]
+            if D.day_key(zone, e["start_at"]) == today
+            and (
+                not self.tickets_project
+                or (by_id.get(e["ticket_id"]) or {}).get("project_id") == self.tickets_project
+            )
+        )
+        summary = (
+            " · ".join("%d %s" % (len(groups[key]), name.lower()) for key, name, _ in S.CURRENT_GROUPS)
+            + " · "
+            + D.short_time(tracked_today)
+            + " tracked today"
+        )
+        pl.addWidget(row(label(scope, "section"), label(summary, "muted"), None, search))
+        for key, name, hint in S.CURRENT_GROUPS:
+            items = groups[key]
+            pl.addWidget(
+                row(label(name, "section"), label(str(len(items)), "count"), label(hint, "muted"), None)
+            )
+            if not items:
+                pl.addWidget(label("Nothing here.", "muted"))
+                continue
+            for t in items[:40]:
+                pl.addWidget(CurrentRow(self, t, today, running == t["id"]))
+            if len(items) > 40:
+                pl.addWidget(label("+ %d more in the Overview table" % (len(items) - 40), "muted"))
+        pl.addStretch()
+        self.work_layout.addWidget(scroll(page, fit_width=True), 1)
+        if self.tickets_search:
+            search.setFocus()
+            search.setCursorPosition(len(self.tickets_search))
 
     # Overview -------------------------------------------------------------------------------
 

@@ -116,6 +116,64 @@ class TicketRecordTests(unittest.TestCase):
             self.s.command("demo.load")
 
 
+class CurrentViewRulesTests(unittest.TestCase):
+    def ticket(self, **fields):
+        base = {
+            "id": uuid.uuid4().hex,
+            "title": "Work",
+            "status": "inbox",
+            "priority": "medium",
+            "due_date": "",
+            "dependencies": [],
+            "checklist": [],
+            "estimate_min": 0,
+            "archived": 0,
+            "created_at": 1,
+            "details": {},
+            "ticket_type": "task",
+        }
+        return {**base, **fields}
+
+    def test_groups_put_each_open_ticket_in_one_place(self):
+        from dayframe.core import ticket_stats as S
+
+        today = "2026-12-08"
+        blocker = self.ticket(status="ready")
+        tickets = [
+            blocker,
+            self.ticket(status="doing", due_date="2026-12-01"),
+            self.ticket(status="review"),
+            self.ticket(status="inbox", dependencies=[blocker["id"]]),
+            self.ticket(status="inbox", ticket_type="email", details={"state": "waiting"}),
+            self.ticket(status="inbox", due_date="2026-12-15"),
+            self.ticket(status="inbox", priority="urgent"),
+            self.ticket(status="inbox", due_date="2027-03-01"),
+            self.ticket(status="done"),
+            self.ticket(status="ready", archived=1),
+        ]
+        timer = self.ticket(status="inbox", due_date="2027-05-05")
+        tickets.append(timer)
+        groups = S.current_groups(tickets, {t["id"]: t for t in tickets}, today, timer["id"])
+        self.assertEqual([len(groups[k]) for k, _, _ in S.CURRENT_GROUPS], [3, 1, 2, 2])
+        # The timer's ticket leads, then the most urgent.
+        self.assertEqual(groups["active"][0]["id"], timer["id"])
+        self.assertEqual(groups["active"][1]["due_date"], "2026-12-01")
+
+    def test_progress_prefers_lines_then_steps_then_time(self):
+        from dayframe.core import ticket_stats as S
+
+        job = self.ticket(ticket_type="translation", details={"segments": 40, "translated": 10})
+        self.assertEqual(S.progress(job, 0), (0.25, "10 / 40 lines translated"))
+        steps = self.ticket(checklist=[{"text": "a", "done": True}, {"text": "b", "done": False}])
+        self.assertEqual(S.progress(steps, 0), (0.5, "1 / 2 steps"))
+        self.assertEqual(S.next_step(steps), "b")
+        timed = self.ticket(estimate_min=60)
+        self.assertEqual(S.progress(timed, 30 * 60000)[0], 0.5)
+        self.assertEqual(S.progress(self.ticket(), 0), (None, ""))
+        self.assertEqual(S.due_text("2026-12-06", "2026-12-08"), ("overdue", "2 days overdue"))
+        self.assertEqual(S.due_text("2026-12-08", "2026-12-08"), ("today", "Due today"))
+
+
 class DiscussionSyncTests(unittest.TestCase):
     def test_comment_and_screenshot_reach_the_other_device(self):
         root = BASE / uuid.uuid4().hex
@@ -232,6 +290,35 @@ class TicketsUiTests(unittest.TestCase):
         self.w.ticket_table.cellDoubleClicked.emit(0, 0)
         self.settle()
         self.assertEqual((self.w.tickets_view, self.w.tickets_ticket), ("Details", first))
+
+    def test_current_view_lists_work_with_actions(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from dayframe.ui.views.current import CurrentRow
+
+        self.w.navigate("Tickets")
+        self.w.change_tickets_view("Current")
+        self.settle()
+        rows = self.w.workspace.findChildren(CurrentRow)
+        self.assertTrue(rows)
+        first = rows[0]
+        QTest.mouseClick(first, Qt.LeftButton)
+        self.settle()
+        self.assertEqual(self.w.selected, first.ticket["id"])
+        self.assertTrue(self.w.inspector.isVisible())
+        before = first.ticket["status"]
+        first.advance()
+        self.settle()
+        after = self.s.read("ticket", first.ticket["id"])["status"]
+        self.assertEqual(D.STATUSES.index(after), D.STATUSES.index(before) + 1)
+        self.w.undo()
+        self.assertEqual(self.s.read("ticket", first.ticket["id"])["status"], before)
+        self.settle()
+        row = self.w.workspace.findChildren(CurrentRow)[0]
+        ticket_id = row.ticket["id"]
+        QTest.mouseDClick(row, Qt.LeftButton)
+        self.settle()
+        self.assertEqual((self.w.tickets_view, self.w.tickets_ticket), ("Details", ticket_id))
 
     def test_activity_header_counts_time_sessions(self):
         from PySide6.QtWidgets import QLabel
