@@ -34,6 +34,7 @@ from .workclock import WorkClockMixin
 from .assistant import AssistantPage
 from .translate import TranslatePage
 from .workcodes import WorkCodesMixin
+from .trash import TrashMixin
 
 
 class DayFrame(
@@ -57,6 +58,7 @@ class DayFrame(
     FilesMixin,
     NotificationsMixin,
     WorkClockMixin,
+    TrashMixin,
     QMainWindow,
 ):
     def __init__(self, store):
@@ -101,6 +103,11 @@ class DayFrame(
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self.focus_search)
         QShortcut(QKeySequence("Ctrl+N"), self, activated=lambda: self.quick_add() if self.data else None)
         QShortcut(QKeySequence("Ctrl+Z"), self, activated=self.undo)
+        QShortcut(
+            QKeySequence("Ctrl+Shift+N"),
+            self,
+            activated=lambda: self.new_from_template() if self.data else None,
+        )
 
     def run_async(self, fn, done, owner=None, guard=True):
         # guard=False is for jobs that never use the Store (the local AI), so a slow answer does

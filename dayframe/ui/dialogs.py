@@ -46,6 +46,7 @@ class AddDialog(FormDialog):
         self.snapshot = snapshot
         self.existing = existing or {}
         self.archive_requested = False
+        self.delete_requested = False
         self.submit_handler = None
         self.saved_count = 0
         self.preset_label = ""
@@ -242,6 +243,8 @@ class AddDialog(FormDialog):
         if existing:
             archive = self.buttons.addButton("Archive event", QDialogButtonBox.ActionRole)
             archive.clicked.connect(self.request_archive)
+            delete = self.buttons.addButton("Delete event…", QDialogButtonBox.ActionRole)
+            delete.clicked.connect(self.request_delete)
         self.kind.currentIndexChanged.connect(self.visibility)
         self.more.toggled.connect(self.visibility)
         self.dated.toggled.connect(self.visibility)
@@ -274,6 +277,10 @@ class AddDialog(FormDialog):
 
     def request_archive(self):
         self.archive_requested = True
+        self.reject()
+
+    def request_delete(self):
+        self.delete_requested = True
         self.reject()
 
     def set_date_offset(self, offset):

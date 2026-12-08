@@ -14,13 +14,11 @@ class RecordLookups:
         return p.get("project_key", "T") + " · " + t["id"][:6].upper()
 
     def blocked(self, t):
-        return any(
-            self.find_ticket(dep) and self.find_ticket(dep)["status"] != "done" for dep in t["dependencies"]
-        )
+        return any(b["status"] != "done" for b in self.blockers_of(t))
 
     def blockers_of(self, t):
-        """The ticket's blockers that still exist, finished or not."""
-        return [b for b in map(self.find_ticket, t["dependencies"]) if b]
+        """The ticket's blockers that still exist (not in the Trash), finished or not."""
+        return [b for b in map(self.find_ticket, t["dependencies"]) if b and not b.get("deleted_at")]
 
     def blocked_note(self, t):
         return D.blocking_summary(self.blockers_of(t))

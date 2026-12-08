@@ -87,10 +87,77 @@ def _describe_translation(record, today):
     return TR.describe(record, today)
 
 
+EMAIL_STATES = (
+    ("draft", "To write"),
+    ("sent", "Sent, waiting"),
+    ("waiting", "Waiting for a reply"),
+    ("received", "Received, to answer"),
+    ("replied", "Replied"),
+    ("done", "Done"),
+)
+ADMIN_STATES = (
+    ("todo", "To do"),
+    ("waiting", "Waiting on someone"),
+    ("submitted", "Submitted"),
+    ("approved", "Approved"),
+    ("rejected", "Rejected"),
+    ("done", "Done"),
+)
+# Details states that mean the ticket is waiting on someone else (the Current view's Waiting).
+WAITING_STATES = ("sent", "waiting", "submitted")
+
+
+def _describe_state(states, who_field):
+    names = dict(states)
+
+    def describe(record, today):
+        details = record.get("details") or {}
+        state = details.get("state", "")
+        if not state:
+            return ""
+        text = names.get(state, state)
+        people = details.get(who_field) or []
+        if people and state in WAITING_STATES + ("received",):
+            text += (" · " if state == "received" else " on ") + ", ".join(people)
+        follow = details.get("follow_up", "")
+        if follow and state in WAITING_STATES:
+            text += " · follow up " + (follow[5:] if follow[:4] == str(today)[:4] else follow)
+        return text
+
+    return describe
+
+
 TICKET_KINDS = {
     "task": Kind("task", "Task"),
     "translation": Kind(
         "translation", "Translation", "#7c9ef0", _translation_fields(), _describe_translation
+    ),
+    "email": Kind(
+        "email",
+        "Email",
+        "#6cc4b0",
+        (
+            Field("state", "State", "choice", choices=EMAIL_STATES),
+            Field("with", "With", "people", help="Who the email is from or to."),
+            Field("subject", "Subject"),
+            Field("sent", "Sent or received", "date"),
+            Field("follow_up", "Follow up on", "date", help="When to chase a reply that has not come."),
+            Field("reference", "Where it is", help="Mail folder, thread link or message id.", maximum=1000),
+        ),
+        _describe_state(EMAIL_STATES, "with"),
+    ),
+    "admin": Kind(
+        "admin",
+        "Administrative",
+        "#c7a06b",
+        (
+            Field("state", "State", "choice", choices=ADMIN_STATES),
+            Field("requester", "Asked by or approver", "people"),
+            Field("reference", "Reference", help="A form, request or claim number."),
+            Field("system", "Where it is filed", help="The system, folder or office it goes to."),
+            Field("follow_up", "Follow up on", "date"),
+        ),
+        _describe_state(ADMIN_STATES, "requester"),
     ),
 }
 

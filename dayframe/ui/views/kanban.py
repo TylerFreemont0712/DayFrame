@@ -441,6 +441,10 @@ class TicketList(QListWidget):
             lambda: w.execute("timer.action", {"action": "start", "ticket_id": ticket_id}),
         )
         menu.addAction(icon("calendar-plus"), "Schedule work", lambda: w.schedule_ticket(ticket))
+        menu.addSeparator()
+        menu.addAction(
+            icon("trash-alt"), "Delete ticket…", lambda: QTimer.singleShot(0, lambda: w.delete_ticket(ticket))
+        )
         menu.exec(event.globalPos())
 
     def startDrag(self, actions):

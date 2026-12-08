@@ -139,6 +139,9 @@ class JobList(QTreeWidget):
         else:
             menu.addAction(icon("paper-plane"), "Send to LocForge", lambda: w.send_job(job["id"]))
         menu.addAction(icon("file-alt"), "Open ticket", lambda: w.open_ticket_details(job["id"]))
+        menu.addAction(
+            icon("sitemap"), "Add follow-ups…", lambda: QTimer.singleShot(0, lambda: w.job_follow_ups(job))
+        )
         menu.addSeparator()
         if job["status"] == "done":
             menu.addAction(icon("undo"), "Reopen", lambda: w.reopen_job(job["id"]))

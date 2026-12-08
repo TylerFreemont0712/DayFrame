@@ -109,6 +109,7 @@ NUMBER_FIELDS = (
     "amount",
     "idx",
     "warn_minutes",
+    "deleted_at",
 )
 
 

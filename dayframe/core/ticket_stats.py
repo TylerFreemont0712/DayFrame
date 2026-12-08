@@ -14,7 +14,10 @@ OPEN_STAGES = ("inbox", "ready", "doing", "review")
 
 
 def is_blocked(ticket, by_id):
-    return any(by_id.get(dep) and by_id[dep]["status"] != "done" for dep in ticket["dependencies"])
+    return any(
+        by_id.get(dep) and by_id[dep]["status"] != "done" and not by_id[dep].get("deleted_at")
+        for dep in ticket["dependencies"]
+    )
 
 
 def day_of(ms, zone):
@@ -157,8 +160,10 @@ NEXT_DAYS = 14
 
 def is_waiting(ticket):
     """A ticket waiting on someone else: an email or admin ticket marked as waiting."""
+    from .kinds import WAITING_STATES
+
     details = ticket.get("details") or {}
-    return details.get("state") in ("waiting", "sent")
+    return ticket.get("ticket_type") in ("email", "admin") and details.get("state") in WAITING_STATES
 
 
 def progress(ticket, tracked_ms):

@@ -1,7 +1,7 @@
 """Projects page: project tree, Map/Kanban/Details views, sections and filters."""
 
 from __future__ import annotations
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -63,7 +63,52 @@ class ProjectsPage:
                 item.addChild(child)
             item.setExpanded(p["id"] == self.project_id)
         tree.itemClicked.connect(self.context_clicked)
+        tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        tree.customContextMenuRequested.connect(lambda pos: self.project_menu(tree, pos))
         l.addWidget(tree, 1)
+
+    def project_menu(self, tree, pos):
+        """Right-click on a project: open, rename, archive or delete it."""
+        item = tree.itemAt(pos)
+        if item is None:
+            return
+        _kind, project_id = item.data(0, Qt.UserRole)
+        project = next((p for p in self.data["project"] if p["id"] == project_id), None)
+        if not project:
+            return
+        menu = QMenu(tree)
+        menu.addAction(icon("th-large"), "Open", lambda: self.choose_project(project_id))
+        menu.addAction(
+            icon("pen"), "Rename…", lambda: QTimer.singleShot(0, lambda: self.rename_project(project))
+        )
+        menu.addSeparator()
+        menu.addAction(
+            icon("archive"),
+            "Archive project",
+            lambda: QTimer.singleShot(0, lambda: self.archive_project(project)),
+        )
+        menu.addAction(
+            icon("trash-alt"),
+            "Delete project…",
+            lambda: QTimer.singleShot(0, lambda: self.delete_project(project_id)),
+        )
+        menu.exec(tree.viewport().mapToGlobal(pos))
+
+    def rename_project(self, project):
+        name = ask_text(self, "Rename project", "Project name", project["name"])
+        if name and name.strip() != project["name"]:
+            old = project["name"]
+            if self.execute("project.save", {"id": project["id"], "name": name.strip()}):
+                self.undo_action = lambda: self.execute("project.save", {"id": project["id"], "name": old})
+
+    def archive_project(self, project):
+        if self.execute("project.save", {"id": project["id"], "archived": 1}, refresh=False):
+            if self.project_id == project["id"]:
+                self.project_id = None
+                self.project_view = "Kanban"
+            self.undo_action = lambda: self.execute("project.save", {"id": project["id"], "archived": 0})
+            self.toast.setText("Archived “" + project["name"] + "” · Ctrl+Z to undo")
+            self.refresh_page()
 
     def choose_project(self, project_id):
         if not self.leave_editor():
@@ -257,6 +302,7 @@ class ProjectsPage:
                 status_filter,
                 label_filter,
                 None,
+                button("From template…", lambda: self.new_from_template(self.project_id), "clone"),
                 button("Ticket", lambda: self.quick_add("ticket"), "plus", True),
             )
         )

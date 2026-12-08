@@ -7,7 +7,8 @@
       "description",
       "archived",
       "pj_code",
-      "task_code"
+      "task_code",
+      "deleted_at"
     ],
     "defaults": {
       "name": "",
@@ -15,7 +16,8 @@
       "description": "",
       "archived": 0,
       "pj_code": "",
-      "task_code": ""
+      "task_code": "",
+      "deleted_at": 0
     }
   },
   "ticket": {
@@ -41,7 +43,8 @@
       "ticket_type",
       "details",
       "reminders",
-      "task_code"
+      "task_code",
+      "deleted_at"
     ],
     "json": [
       "checklist",
@@ -73,7 +76,8 @@
       "ticket_type": "task",
       "details": {},
       "reminders": [],
-      "task_code": ""
+      "task_code": "",
+      "deleted_at": 0
     }
   },
   "event": {
@@ -93,7 +97,8 @@
       "recurrence",
       "archived",
       "details",
-      "reminders"
+      "reminders",
+      "deleted_at"
     ],
     "defaults": {
       "title": "",
@@ -110,7 +115,8 @@
       "recurrence": "",
       "archived": 0,
       "details": {},
-      "reminders": []
+      "reminders": [],
+      "deleted_at": 0
     },
     "json": [
       "details",

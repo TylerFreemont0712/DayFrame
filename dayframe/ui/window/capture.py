@@ -1,6 +1,7 @@
 """Quick Add dialog wiring for tickets and events (new and existing)."""
 
 from __future__ import annotations
+from PySide6.QtCore import QTimer
 from ...core import domain as D
 from ..dialogs import AddDialog
 
@@ -44,7 +45,68 @@ class CaptureMixin:
 
         d.set_submit_handler(save_capture)
         d.exec()
+        if d.delete_requested and existing:
+            QTimer.singleShot(0, lambda: self.delete_event(existing["id"]))
         if d.archive_requested and existing:
             if self.execute("event.save", {"id": existing["id"], "archived": 1}):
                 self.undo_action = lambda: self.execute("event.save", {"id": existing["id"], "archived": 0})
         return d.saved_count > 0
+
+    # Templates ------------------------------------------------------------------------------
+
+    def new_from_template(self, project_id=None, parent_ticket=None, values=None, group=None, chosen=None):
+        """Open the template picker; the created tickets open in the inspector."""
+        from ..template_dialog import TemplateDialog
+
+        if not self.leave_editor():
+            return []
+        if not any(not p["archived"] for p in self.data["project"]):
+            self.toast.setText("Create a project first")
+            return []
+        project_id = project_id or getattr(self, "project_id", None) or getattr(self, "tickets_project", None)
+        dialog = TemplateDialog(self, project_id, parent_ticket, values, group, chosen)
+        dialog.exec()
+        return dialog.result_ids
+
+    def create_from_template(self, template, values, project_id, due_date="", parent_id="", no_due=False):
+        """Create a template's tickets in one step; Ctrl+Z moves them to the Trash again."""
+        from ...core import templates as TP
+
+        today = D.day_key(self.data["settings"]["timezone"])
+        tickets = TP.instantiate(template, values, project_id, today, due_date, parent_id)
+        if no_due:
+            for t in tickets:
+                t["due_date"] = ""
+        created = self.execute("ticket.create_many", {"tickets": tickets}, refresh=False)
+        if not created:
+            return None
+        main = created[0]
+        self.undo_action = lambda: self.execute("trash.delete", {"kind": "ticket", "id": main["id"]})
+        self.toast.setText(
+            "Created "
+            + main["title"]
+            + (" with %d child tickets" % (len(created) - 1) if len(created) > 1 else "")
+            + " · Ctrl+Z to undo"
+        )
+        if self.page in ("Projects", "Tickets"):
+            self.selected = main["id"]
+        QTimer.singleShot(0, self.refresh_page)
+        return created
+
+    def save_as_template(self, ticket):
+        """Keep a ticket (title, description, labels, estimate, checklist, child titles) as a
+        saved template for its project."""
+        from ...core import templates as TP
+        from ..widgets import ask_text
+
+        name = ask_text(self, "Save as template", "Template name", ticket["title"])
+        if not name:
+            return None
+        children = [
+            t for t in self.data["ticket"] if t.get("parent_id") == ticket["id"] and not t["archived"]
+        ]
+        saved = self.execute("template.save", TP.from_ticket(ticket, children, name.strip()), refresh=False)
+        if saved:
+            self.undo_action = lambda: self.execute("template.save", {"id": saved["id"], "archived": 1})
+            self.toast.setText("Saved the template " + saved["name"] + " · Ctrl+Z to undo")
+        return saved

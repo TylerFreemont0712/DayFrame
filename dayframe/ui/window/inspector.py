@@ -158,7 +158,17 @@ class InspectorMixin:
         more.addAction(
             icon("external-link-alt"), "Open details page", lambda: self.open_ticket_details(t["id"])
         )
+        more.addAction(
+            icon("sitemap"),
+            "Add follow-ups from a template…",
+            lambda: QTimer.singleShot(
+                0, lambda: self.new_from_template(parent_ticket=t, values=self.template_values(t))
+            ),
+        )
         more.addAction(icon("archive"), "Archive ticket", lambda: self.archive_ticket(t))
+        more.addAction(
+            icon("trash-alt"), "Delete ticket…", lambda: QTimer.singleShot(0, lambda: self.delete_ticket(t))
+        )
         placement = next((p for p in self.data["placement"] if p["ticket_id"] == t["id"]), None)
         if placement and placement["manual"]:
             more.addAction(

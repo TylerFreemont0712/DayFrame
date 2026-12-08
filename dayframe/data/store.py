@@ -20,6 +20,7 @@ from ..core import domain as D
 from ..core import map_layout as ML
 from ..core import preferences
 from ..core import workhours as WH
+from ..core import workcodes as WC
 
 
 # Schema 5: version-control records. Kept here so the migration and schema.sql agree.
@@ -160,10 +161,18 @@ SCHEMA14_TABLES = (
     "PRIMARY KEY(account_id,id))",
     "CREATE INDEX IF NOT EXISTS assistant_runs_chat ON assistant_runs(account_id,chat_id,created_at)",
 )
+# Schema 15: projects, tickets and events can be deleted into the Trash. deleted_at is the
+# moment of deletion, shared by everything one delete took with it (a project's tickets, a
+# ticket's children), so a restore brings back exactly that. The field syncs, so the hub
+# needs the update before a client sends it.
+SCHEMA15_COLUMNS = tuple(
+    (table, "deleted_at", "REAL NOT NULL DEFAULT 0") for table in ("projects", "tickets", "events")
+)
+TRASH_KINDS = ("project", "ticket", "event")
 # Kinds whose removed (archived) records the snapshot leaves out: nothing shows or counts them.
 # Removed work codes stay in it, so sessions booked to them keep their label.
 HIDDEN_WHEN_ARCHIVED = ("entry", "block")
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 MAX_CHATS = 50
 MAX_CHAT_BYTES = 2_000_000
 MAX_RUN_BYTES = 1_000_000
@@ -355,6 +364,13 @@ class Store:
                 for statement in SCHEMA14_TABLES:
                     self.db.execute(statement)
                 self.db.execute("INSERT INTO schema_migrations VALUES(14)")
+        if version < 15:
+            with self.atomic():
+                for table, field, definition in SCHEMA15_COLUMNS:
+                    columns = {row[1] for row in self.db.execute("PRAGMA table_info(" + table + ")")}
+                    if field not in columns:
+                        self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
+                self.db.execute("INSERT INTO schema_migrations VALUES(15)")
 
     def remember_session(self):
         """Remember trusted local access without storing a password or syncing it.
@@ -709,6 +725,19 @@ class Store:
             result.update({kind: self.list(kind, summary=True) for kind in D.SNAPSHOT_KINDS})
             for kind in HIDDEN_WHEN_ARCHIVED:
                 result[kind] = [r for r in result[kind] if not r["archived"]]
+            # Deleted records stay in the snapshot, so time booked to them keeps its ticket,
+            # project and codes, but read as archived: every view, count and lookup that
+            # leaves archived records out leaves them out too. The Trash lists them.
+            for kind in TRASH_KINDS:
+                for record in result[kind]:
+                    if record["deleted_at"]:
+                        record["archived"] = 1
+            gone = {t["id"] for t in result["ticket"] if t["deleted_at"]}
+            if gone:
+                result["block"] = [b for b in result["block"] if b["ticket_id"] not in gone]
+                result["relation"] = [
+                    r for r in result["relation"] if r["ticket_id"] not in gone and r["other_id"] not in gone
+                ]
             rows = self.db.execute("SELECT * FROM conflicts WHERE account_id=?", (a["id"],)).fetchall()
             result["conflicts"] = [
                 {**dict(r), "remote": json.loads(r["remote"]), "fields": json.loads(r["fields"])}
@@ -718,6 +747,241 @@ class Store:
                 "SELECT count(*) FROM outbox WHERE account_id=?", (a["id"],)
             ).fetchone()[0]
             return result
+
+    # Trash ------------------------------------------------------------------------------------
+
+    def _trash_record(self, kind, record_id):
+        if kind not in TRASH_KINDS:
+            raise ValueError("Only projects, tickets and events can be deleted.")
+        record = self.read(kind, record_id)
+        if not record:
+            raise ValueError("That " + kind + " no longer exists.")
+        return record
+
+    def _descendants(self, ticket_id, tickets):
+        found, todo = [], [ticket_id]
+        while todo:
+            parent = todo.pop()
+            for t in tickets:
+                if t["parent_id"] == parent and t["id"] not in found and t["id"] != ticket_id:
+                    found.append(t["id"])
+                    todo.append(t["id"])
+        return found
+
+    def delete_record(self, kind, record_id):
+        """Move a project, ticket or event to the Trash. A project takes its tickets and a
+        ticket its children; they share one deleted_at, which restore_record uses. A timer on a
+        deleted ticket stops first, so its time is kept. Returns what was deleted."""
+        with self.atomic():
+            record = self._trash_record(kind, record_id)
+            if record["deleted_at"]:
+                raise ValueError("That " + kind + " is already in the Trash.")
+            stamp = int(time.time() * 1000)
+            tickets = self.list("ticket")
+            ticket_ids = []
+            if kind == "project":
+                ticket_ids = [
+                    t["id"] for t in tickets if t["project_id"] == record_id and not t["deleted_at"]
+                ]
+            elif kind == "ticket":
+                live = [t for t in tickets if not t["deleted_at"]]
+                ticket_ids = [record_id, *self._descendants(record_id, live)]
+            timer = self.read("timer", "active")
+            if timer and timer["ticket_id"] in ticket_ids and (timer["start_at"] or timer["paused"]):
+                self.timer_action("stop")
+            if kind != "ticket":
+                self._save(kind, {"id": record_id, "deleted_at": stamp})
+            for ticket_id in ticket_ids:
+                self._save("ticket", {"id": ticket_id, "deleted_at": stamp})
+            return {"kind": kind, "id": record_id, "deleted_at": stamp, "tickets": ticket_ids}
+
+    def restore_record(self, kind, record_id):
+        """Bring a record back from the Trash with everything its delete took along."""
+        with self.atomic():
+            record = self._trash_record(kind, record_id)
+            stamp = record["deleted_at"]
+            if not stamp:
+                raise ValueError("That " + kind + " is not in the Trash.")
+            if kind == "ticket":
+                project = self.read("project", record["project_id"])
+                if project and project["deleted_at"]:
+                    raise ValueError("Its project is in the Trash; restore the project first.")
+            restored = []
+            if kind == "project":
+                restored = [
+                    t["id"]
+                    for t in self.list("ticket")
+                    if t["project_id"] == record_id and t["deleted_at"] == stamp
+                ]
+            elif kind == "ticket":
+                deleted = [t for t in self.list("ticket") if t["deleted_at"] == stamp]
+                restored = [record_id, *self._descendants(record_id, deleted)]
+            if kind != "ticket":
+                self._save(kind, {"id": record_id, "deleted_at": 0})
+            for ticket_id in restored:
+                self._save("ticket", {"id": ticket_id, "deleted_at": 0})
+            if kind == "ticket" and record["parent_id"]:
+                parent = self.read("ticket", record["parent_id"])
+                if not parent or parent["deleted_at"]:
+                    # Its parent stays deleted: the ticket comes back on its own.
+                    self._save("ticket", {"id": record_id, "parent_id": ""})
+            return {"kind": kind, "id": record_id, "tickets": restored}
+
+    def trash(self):
+        """What is in the Trash, newest first: [{kind, id, title, deleted_at, project, tickets}].
+        Tickets deleted along with a project or parent are listed under it, not on their own."""
+        with self.lock:
+            projects = {p["id"]: p for p in self.list("project")}
+            tickets = self.list("ticket")
+            items = []
+            for p in projects.values():
+                if p["deleted_at"]:
+                    count = sum(
+                        t["project_id"] == p["id"] and t["deleted_at"] == p["deleted_at"] for t in tickets
+                    )
+                    items.append(
+                        {
+                            "kind": "project",
+                            "id": p["id"],
+                            "title": p["name"],
+                            "deleted_at": p["deleted_at"],
+                            "project": p["name"],
+                            "tickets": count,
+                        }
+                    )
+            by_id = {t["id"]: t for t in tickets}
+            for t in tickets:
+                if not t["deleted_at"]:
+                    continue
+                project = projects.get(t["project_id"]) or {}
+                if project.get("deleted_at") == t["deleted_at"]:
+                    continue
+                parent = by_id.get(t["parent_id"])
+                if parent and parent["deleted_at"] == t["deleted_at"]:
+                    continue
+                count = len(
+                    self._descendants(t["id"], [x for x in tickets if x["deleted_at"] == t["deleted_at"]])
+                )
+                items.append(
+                    {
+                        "kind": "ticket",
+                        "id": t["id"],
+                        "title": t["title"],
+                        "deleted_at": t["deleted_at"],
+                        "project": project.get("name", ""),
+                        "project_key": project.get("project_key", "T"),
+                        "tickets": count,
+                    }
+                )
+            for e in self.list("event"):
+                if e["deleted_at"]:
+                    items.append(
+                        {
+                            "kind": "event",
+                            "id": e["id"],
+                            "title": e["title"],
+                            "deleted_at": e["deleted_at"],
+                            "project": "",
+                            "tickets": 0,
+                            "date": e["date"],
+                        }
+                    )
+            return sorted(items, key=lambda item: -item["deleted_at"])
+
+    def _forget(self, kind, record_id):
+        account = self.auth()
+        self.db.execute(
+            "DELETE FROM " + D.DEFINITIONS[kind]["table"] + " WHERE account_id=? AND id=?",
+            (account["id"], record_id),
+        )
+
+    def _forget_where(self, kind, field, value):
+        account = self.auth()
+        table = D.DEFINITIONS[kind]["table"]
+        ids = [
+            row[0]
+            for row in self.db.execute(
+                "SELECT id FROM " + table + " WHERE account_id=? AND " + field + "=?", (account["id"], value)
+            )
+        ]
+        for record_id in ids:
+            self._forget(kind, record_id)
+        return ids
+
+    def _purge_ticket(self, ticket_id, snapshot):
+        account = self.auth()
+        # Time stays on the timesheet: sessions keep the codes they book and the ticket's
+        # title as their note, and become General work.
+        for e in [e for e in self.list("entry") if e["ticket_id"] == ticket_id]:
+            pj, task = WC.resolve(snapshot, e)
+            ticket = next((t for t in snapshot["ticket"] if t["id"] == ticket_id), {})
+            self._save(
+                "entry",
+                {
+                    "id": e["id"],
+                    "ticket_id": "",
+                    "pj_code": pj,
+                    "task_code": task,
+                    "note": e["note"] or ticket.get("title", ""),
+                },
+            )
+        timer = self.read("timer", "active")
+        if timer and timer["ticket_id"] == ticket_id:
+            self._save("timer", {"id": "active", "ticket_id": ""})
+        for kind in ("placement", "block", "attachment", "post", "changeset"):
+            self._forget_where(kind, "ticket_id", ticket_id)
+        self._forget_where("relation", "ticket_id", ticket_id)
+        self._forget_where("relation", "other_id", ticket_id)
+        for f in [f for f in self.list("file") if f["owner_kind"] == "ticket" and f["owner_id"] == ticket_id]:
+            self._forget("file", f["id"])
+        used = {
+            D.part_id(f["sha256"], i, f["device_only"]) for f in self.list("file") for i in range(f["parts"])
+        }
+        for row in self.db.execute(
+            "SELECT id FROM file_parts WHERE account_id=?", (account["id"],)
+        ).fetchall():
+            if row[0] not in used:
+                self._forget("file_part", row[0])
+        self.db.execute(
+            "DELETE FROM ticket_dependencies WHERE account_id=? AND (ticket_id=? OR prerequisite_id=?)",
+            (account["id"], ticket_id, ticket_id),
+        )
+        self.db.execute(
+            "DELETE FROM ticket_labels WHERE account_id=? AND ticket_id=?", (account["id"], ticket_id)
+        )
+        for t in self.list("ticket"):
+            if t["parent_id"] == ticket_id:
+                self._save("ticket", {"id": t["id"], "parent_id": ""})
+        self._forget("ticket", ticket_id)
+
+    def purge_record(self, kind, record_id):
+        """Delete a record in the Trash for good, on this device only. Other devices keep it in
+        their Trash. Sessions booked to a purged ticket stay as General work with their codes."""
+        with self.atomic():
+            record = self._trash_record(kind, record_id)
+            if not record["deleted_at"]:
+                raise ValueError("Move it to the Trash first.")
+            snapshot = self.snapshot()
+            stamp = record["deleted_at"]
+            if kind == "event":
+                self._forget("event", record_id)
+                return {"kind": kind, "id": record_id, "tickets": []}
+            if kind == "project":
+                ids = [t["id"] for t in self.list("ticket") if t["project_id"] == record_id]
+                if any(not self.read("ticket", i)["deleted_at"] for i in ids):
+                    raise ValueError("Some of its tickets were restored; delete them first.")
+            else:
+                deleted = [t for t in self.list("ticket") if t["deleted_at"] == stamp]
+                ids = [record_id, *self._descendants(record_id, deleted)]
+            for ticket_id in reversed(ids):
+                self._purge_ticket(ticket_id, snapshot)
+            if kind == "project":
+                for other in ("section", "template", "note"):
+                    self._forget_where(other, "project_id", record_id)
+                for repo in self._forget_where("repo", "project_id", record_id):
+                    self._forget_where("changeset", "repo_id", repo)
+                self._forget("project", record_id)
+            return {"kind": kind, "id": record_id, "tickets": ids}
 
     # Files ------------------------------------------------------------------------------------
 
@@ -1203,6 +1467,12 @@ class Store:
             return load_demo(self)
         if method == "workspace.clear":
             return self.clear_workspace()
+        if method == "trash.delete":
+            return self.delete_record(p["kind"], p["id"])
+        if method == "trash.restore":
+            return self.restore_record(p["kind"], p["id"])
+        if method == "trash.purge":
+            return self.purge_record(p["kind"], p["id"])
         with self.atomic():
             direct = {
                 "project.save": "project",
@@ -1275,6 +1545,19 @@ class Store:
                         },
                     )
                 return self.read("ticket", ticket["id"])
+            if method == "ticket.create_many":
+                # A template's tickets (a job and its follow-ups) are made together or not at
+                # all; parents come before their children in the list.
+                tickets = p.get("tickets")
+                if not isinstance(tickets, list) or not tickets or len(tickets) > 51:
+                    raise ValueError("Give between 1 and 51 tickets.")
+                return [
+                    self.command(
+                        "ticket.capture",
+                        {"ticket": t, "section_id": p.get("section_id", "") if i == 0 else ""},
+                    )
+                    for i, t in enumerate(tickets)
+                ]
             if method == "post.capture":
                 # A comment and its screenshots are saved together or not at all.
                 post = self._save("post", p["post"])

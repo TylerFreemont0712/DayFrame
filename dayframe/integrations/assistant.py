@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from ..core import domain as D
 from ..core import planning, weekly
+from ..core import templates as TP
 from ..core import translation as TR
 from ..core import workcodes as WC
 from ..core import workhours as WH
@@ -109,6 +110,9 @@ TOOL_VERBS = {
     "work_codes": "Reading the work codes",
     "timesheet": "Reading the timesheet",
     "find_sessions": "Looking up sessions",
+    "sections": "Reading the map sections",
+    "trash": "Looking in the Trash",
+    "templates": "Reading the ticket templates",
 }
 
 
@@ -296,6 +300,42 @@ class Context:
             end[11:] if end[:10] == start[:10] else end,
             weekly.hours(e["end_at"] - e["start_at"]),
         )
+
+    def section(self, reference, project=""):
+        reference = str(reference or "").strip()
+        if not reference:
+            raise ToolError("Say which section (its name or id from sections).")
+        sections = self.records("section")
+        if project:
+            owner = self.project(project)
+            sections = [s for s in sections if s["project_id"] == owner["id"]]
+        for match in (
+            lambda s: s["id"] == reference,
+            lambda s: len(reference) >= 6 and s["id"].startswith(reference),
+            lambda s: s["name"].casefold() == reference.casefold(),
+        ):
+            hits = [s for s in sections if match(s)]
+            if len(hits) == 1:
+                return hits[0]
+            if len(hits) > 1:
+                raise ToolError("Several sections are called " + reference + "; give the project or the id.")
+        raise ToolError("No section matches " + reference + ". Use sections to list them.")
+
+    def deleted(self, kind, reference):
+        """A record in the Trash, by key, id, name or title."""
+        folded = str(reference or "").strip().casefold()
+        records = [r for r in self.records(kind, True) if r.get("deleted_at")]
+        for r in records:
+            names = [r["id"].casefold(), (r.get("title") or r.get("name") or "").casefold()]
+            if kind == "ticket":
+                names.append(self.key(r).casefold())
+            if kind == "project":
+                names.append(r["project_key"].casefold())
+            if folded in names or (
+                len(folded) >= 6 and r["id"].casefold().startswith(folded.rsplit("-", 1)[-1])
+            ):
+                return r
+        raise ToolError("Nothing in the Trash matches " + str(reference) + ". Use trash to list it.")
 
     def event(self, reference):
         reference = str(reference or "").strip()
@@ -1506,6 +1546,212 @@ def timer(ctx, args):
     )
 
 
+@tool(
+    "sections",
+    "List a project's Map sections: name, id, parent section and how many tickets each holds.",
+    {"project": {"type": "string", "description": "Project key or name"}},
+    ["project"],
+)
+def sections(ctx, args):
+    project = ctx.project(args.get("project"))
+    placements = ctx.records("placement", True)
+    result = []
+    for s in ctx.records("section"):
+        if s["project_id"] != project["id"]:
+            continue
+        item = {
+            "id": s["id"],
+            "name": s["name"],
+            "tickets": sum(p["section_id"] == s["id"] for p in placements),
+        }
+        parent = next((x for x in ctx.records("section") if x["id"] == s.get("parent_id")), None)
+        if parent:
+            item["inside"] = parent["name"]
+        result.append(item)
+    return {"project": project["name"], "count": len(result), "sections": result}
+
+
+@tool(
+    "trash",
+    "List what is in the Trash: deleted projects, tickets and events, newest first.",
+)
+def trash(ctx, args):
+    items = []
+    for kind in ("project", "ticket", "event"):
+        for r in ctx.records(kind, True):
+            if not r.get("deleted_at"):
+                continue
+            item = {"kind": kind, "deleted": ctx.stamp(r["deleted_at"])}
+            if kind == "ticket":
+                item.update(key=ctx.key(r), title=r["title"])
+            elif kind == "project":
+                item.update(key=r["project_key"], name=r["name"])
+            else:
+                item.update(id=r["id"], title=r["title"], date=r["date"])
+            items.append((r["deleted_at"], item))
+    items.sort(key=lambda pair: -pair[0])
+    return {"count": len(items), "items": [item for _, item in items[:MAX_LIST]]}
+
+
+@tool(
+    "templates",
+    "List the ticket templates (translation, administrative such as waiting for or answering an "
+    "email, general, and saved ones) with the blanks each needs and the child tickets it creates.",
+    {"group": {"type": "string", "enum": list(TP.GROUPS)}},
+)
+def templates(ctx, args):
+    group = args.get("group")
+    found = []
+    for t in TP.all_templates(ctx.data):
+        if group and t["group"] != group:
+            continue
+        item = {"key": t["key"], "name": t["name"], "group": t["group"], "about": t.get("help", "")}
+        blanks = TP.placeholders(t)
+        if blanks:
+            item["blanks"] = blanks
+        if t.get("children"):
+            item["creates"] = [c["title"] for c in t["children"]]
+        found.append(item)
+    return {"count": len(found), "templates": found}
+
+
+@tool(
+    "create_from_template",
+    "Propose new tickets from a template: its ticket and any child tickets, with the blanks filled "
+    "in. Use templates to find the key and blanks. parent puts them under an existing ticket, such "
+    "as follow-ups for a translation job.",
+    {
+        "template": {"type": "string", "description": "Template key or name"},
+        "project": {"type": "string", "description": "Project key or name (not needed with parent)"},
+        "values": {
+            "type": "object",
+            "description": 'The blanks, such as {"document": "...", "client": "..."}',
+        },
+        "due_date": DATE,
+        "parent": TICKET,
+    },
+    ["template"],
+    True,
+)
+def create_from_template(ctx, args):
+    template = TP.find(ctx.data, args.get("template"))
+    if not template:
+        raise ToolError("No template matches " + str(args.get("template")) + ". Use templates to list them.")
+    parent = ctx.ticket(args["parent"]) if args.get("parent") else None
+    project = (
+        next(p for p in ctx.records("project", True) if p["id"] == parent["project_id"])
+        if parent
+        else ctx.project(args.get("project"))
+    )
+    values = args.get("values") or {}
+    if not isinstance(values, dict):
+        raise ToolError("values must be an object of blank names and text.")
+    missing = [b for b in TP.placeholders(template) if not str(values.get(b, "")).strip()]
+    due = ctx.day(args["due_date"], "due_date").isoformat() if args.get("due_date") else ""
+    tickets = TP.instantiate(
+        template, values, project["id"], ctx.today.isoformat(), due, parent["id"] if parent else "", new_id
+    )
+    main = tickets[0]
+    for t in tickets[1:]:
+        ctx.created.setdefault("ticket", {})[t["id"]] = {**t, "archived": 0, "status": "inbox"}
+    record = {**main, "archived": 0, "status": "inbox", "labels": main.get("labels", [])}
+    summary = (
+        "Create “" + main["title"] + "” in " + project["name"] + " from the template " + template["name"]
+    )
+    if len(tickets) > 1:
+        summary += " with %d child tickets" % (len(tickets) - 1)
+    result = ctx.propose(
+        "create_from_template",
+        "ticket.create_many",
+        {"tickets": tickets},
+        summary,
+        "ticket",
+        main["id"],
+        record,
+    )
+    if missing:
+        result["note"] = "Blanks left empty: " + ", ".join(missing)
+    return result
+
+
+DELETE_KINDS = ("ticket", "project", "event", "section")
+
+
+@tool(
+    "delete",
+    "Propose deleting a ticket (with its child tickets), a project (with all its tickets), an "
+    "event or a Map section. Tickets, projects and events go to the Trash and can be restored; "
+    "a removed section's tickets go back to automatic placement. Prefer archive for finished work.",
+    {
+        "kind": {"type": "string", "enum": list(DELETE_KINDS)},
+        "id": {"type": "string", "description": "Ticket key, project key, event id or section name/id"},
+        "project": {"type": "string", "description": "For a section: its project key or name"},
+    },
+    ["kind", "id"],
+    True,
+)
+def delete(ctx, args):
+    kind = args.get("kind")
+    if kind not in DELETE_KINDS:
+        raise ToolError("kind must be one of " + ", ".join(DELETE_KINDS) + ".")
+    if kind == "section":
+        section = ctx.section(args.get("id"), args.get("project", ""))
+        return ctx.propose(
+            "delete",
+            "section.remove",
+            {"id": section["id"]},
+            "Remove the section " + section["name"] + " (its tickets go back to automatic placement)",
+            "section",
+            section["id"],
+        )
+    record = {"ticket": ctx.ticket, "event": ctx.event, "project": ctx.project}[kind](args.get("id"))
+    if kind == "ticket":
+        children = [t for t in ctx.records("ticket") if t.get("parent_id") == record["id"]]
+        name = ctx.key(record) + " “" + record["title"] + "”"
+        extra = " and its %d child tickets" % len(children) if children else ""
+    elif kind == "project":
+        count = sum(t["project_id"] == record["id"] for t in ctx.records("ticket"))
+        name = "project " + record["name"]
+        extra = " and its %d tickets" % count if count else ""
+    else:
+        name = "event “" + record["title"] + "” on " + record["date"]
+        extra = ""
+    return ctx.propose(
+        "delete",
+        "trash.delete",
+        {"kind": kind, "id": record["id"]},
+        "Delete " + name + extra + " (to the Trash)",
+        kind,
+        record["id"],
+    )
+
+
+@tool(
+    "restore",
+    "Propose restoring a project, ticket or event from the Trash, with everything deleted with it.",
+    {
+        "kind": {"type": "string", "enum": ["ticket", "project", "event"]},
+        "id": {"type": "string", "description": "Ticket key, project key or name, or event id or title"},
+    },
+    ["kind", "id"],
+    True,
+)
+def restore(ctx, args):
+    kind = args.get("kind")
+    if kind not in ("ticket", "project", "event"):
+        raise ToolError("kind must be ticket, project or event.")
+    record = ctx.deleted(kind, args.get("id"))
+    name = ctx.key(record) if kind == "ticket" else record.get("name") or record.get("title")
+    return ctx.propose(
+        "restore",
+        "trash.restore",
+        {"kind": kind, "id": record["id"]},
+        "Restore " + kind + " " + name + " from the Trash",
+        kind,
+        record["id"],
+    )
+
+
 ARCHIVE_KINDS = {"ticket": "ticket.save", "event": "event.save", "project": "project.save"}
 
 
@@ -1602,9 +1848,11 @@ def run_command(ctx, args):
     return ctx.propose("run_command", method, payload, summary, kind, record_id)
 
 
-# Running tools ------------------------------------------------------------------------------
+# Modes ------------------------------------------------------------------------------------
 
 
+# A conversation's mode picks what the model is told to focus on and which tools it is sent.
+# Fewer tools leave more of a small local model's context for the conversation itself.
 def schemas(names=None):
     return [
         {"type": "function", "function": {k: TOOLS[name][k] for k in ("name", "description", "parameters")}}
@@ -1644,6 +1892,12 @@ def activity_line(name, arguments, output):
         return "Read today's overview"
     if name == "find_sessions":
         return "Looked up sessions (%d found)" % output.get("count", 0)
+    if name == "sections":
+        return "Read the sections of " + output.get("project", "a project")
+    if name == "trash":
+        return "Looked in the Trash (%d items)" % output.get("count", 0)
+    if name == "templates":
+        return "Read the ticket templates (%d)" % output.get("count", 0)
     if name == "translation_jobs":
         return "Looked up translation jobs (%d found)" % output.get("count", 0)
     if name == "work_codes":
@@ -1663,6 +1917,8 @@ def system_message(ctx, notes=""):
         "tools, then say briefly what you proposed. Do not claim a change is saved.\n"
         "- Dates are YYYY-MM-DD and times are 24-hour HH:MM in the owner's time zone.\n"
         "- Refer to tickets by key, such as WRK-1A2B3C.\n"
+        "- Prefer archive for finished work. delete moves tickets, projects and events to the Trash, "
+        "where restore brings them back; nothing can be deleted permanently from here.\n"
         "- Work time goes on the company timesheet under a PJCD (company project) and a 業務CD (kind of "
         "work); work_codes and timesheet show them, book_sessions books sessions.\n"
         "- Reply in the language the owner writes in. Keep replies short."
@@ -1882,6 +2138,24 @@ def undo_plan(proposal, before, after):
     kind, record_id = proposal.get("kind"), proposal.get("record_id")
     if not kind or not record_id or not after or proposal["method"] == "timer.action":
         return None
+    if proposal["method"] == "ticket.create_many":
+        # The template's ticket takes its child tickets with it to the Trash.
+        return {
+            "method": "trash.delete",
+            "kind": kind,
+            "id": record_id,
+            "payload": {"kind": kind, "id": record_id},
+            "expect": {"deleted_at": 0},
+        }
+    if proposal["method"] in ("trash.delete", "trash.restore"):
+        back = "trash.restore" if proposal["method"] == "trash.delete" else "trash.delete"
+        return {
+            "method": back,
+            "kind": kind,
+            "id": record_id,
+            "payload": {"kind": kind, "id": record_id},
+            "expect": {"deleted_at": after.get("deleted_at", 0)},
+        }
     method = UNDO_METHODS.get(kind) or next(
         (m for m, k in METHOD_KINDS.items() if k == kind and m.endswith(".save")), None
     )

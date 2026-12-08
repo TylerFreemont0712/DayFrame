@@ -146,7 +146,12 @@ class TicketsPage:
         l.addWidget(
             row(label("TICKETS", "section"), None, button("", self.toggle_context, "angle-double-left"))
         )
-        for view, glyph in (("Overview", "chart-bar"), ("Current", "tasks"), ("Details", "file-alt")):
+        for view, glyph in (
+            ("Overview", "chart-bar"),
+            ("Current", "tasks"),
+            ("Details", "file-alt"),
+            ("Trash", "trash-alt"),
+        ):
             b = button(view, lambda checked=False, v=view: self.change_tickets_view(v), glyph)
             b.setCheckable(True)
             b.setChecked(self.tickets_view == view)
@@ -199,13 +204,16 @@ class TicketsPage:
 
     def show_tickets(self):
         self.tickets_state()
-        views = ["Overview", "Current", "Details"]
+        views = ["Overview", "Current", "Details", "Trash"]
         tabs = QTabBar()
         tabs.setExpanding(False)
         for view in views:
             tabs.addTab(view)
         tabs.setCurrentIndex(views.index(self.tickets_view))
         tabs.currentChanged.connect(lambda index: self.change_tickets_view(views[index]))
+        self.page_header.layout().addWidget(
+            button("From template…", lambda: self.new_from_template(self.tickets_project), "clone")
+        )
         self.page_header.layout().addWidget(
             button("New ticket", lambda: self.quick_add("ticket"), "plus", True)
         )
@@ -218,7 +226,9 @@ class TicketsPage:
             self.work_layout.addWidget(empty)
             self.work_layout.addStretch()
             return
-        if self.tickets_view == "Details":
+        if self.tickets_view == "Trash":
+            self.work_layout.addWidget(self.trash_view(), 1)
+        elif self.tickets_view == "Details":
             self.tickets_details()
         elif self.tickets_view == "Current":
             self.tickets_current()
@@ -479,7 +489,12 @@ class TicketsPage:
         table.setHorizontalHeaderLabels(TICKET_COLUMNS)
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        table.setSelectionMode(QAbstractItemView.SingleSelection)
+        table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        table.setContextMenuPolicy(Qt.CustomContextMenu)
+        table.customContextMenuRequested.connect(lambda pos: self.ticket_table_menu(table, pos))
+        QShortcut(
+            QKeySequence.Delete, table, lambda: self.delete_table_tickets(table), context=Qt.WidgetShortcut
+        )
         table.setAlternatingRowColors(True)
         table.verticalHeader().hide()
         table.verticalHeader().setDefaultSectionSize(25)
@@ -573,6 +588,78 @@ class TicketsPage:
         )
         self.ticket_table = table
         return box
+
+    def template_values(self, t):
+        """Blanks a template can take from an existing ticket."""
+        details = t.get("details") or {}
+        people = details.get("with") or details.get("requester") or []
+        return {
+            "document": t["title"],
+            "subject": details.get("subject") or t["title"],
+            "client": details.get("client", "") or (people[0] if people else ""),
+            "person": people[0] if people else details.get("client", ""),
+            "title": t["title"],
+        }
+
+    def table_tickets(self, table):
+        rows = sorted({index.row() for index in table.selectedIndexes()})
+        return [t for t in (self.find_ticket(table.item(r, 0).data(Qt.UserRole)) for r in rows) if t]
+
+    def ticket_table_menu(self, table, pos):
+        picked = self.table_tickets(table)
+        if not picked:
+            return
+        menu = QMenu(table)
+        if len(picked) == 1:
+            t = picked[0]
+            menu.addAction(
+                icon("external-link-alt"), "Open ticket page", lambda: self.open_ticket_details(t["id"])
+            )
+            menu.addAction(icon("columns"), "Show on the board", lambda: self.open_ticket(t["id"]))
+            menu.addSeparator()
+        menu.addAction(
+            icon("trash-alt"),
+            "Delete %d tickets…" % len(picked) if len(picked) > 1 else "Delete ticket…",
+            lambda: QTimer.singleShot(0, lambda: self.delete_table_tickets(table, picked)),
+        )
+        menu.exec(table.viewport().mapToGlobal(pos))
+
+    def delete_table_tickets(self, table, picked=None):
+        """Delete the selected tickets together, after one confirmation; Ctrl+Z restores all."""
+        picked = picked or self.table_tickets(table)
+        if not picked:
+            return
+        if len(picked) == 1:
+            self.delete_ticket(picked[0])
+            return
+        if not confirm(
+            self,
+            "Delete tickets",
+            "Move %d tickets and their child tickets to the Trash?" % len(picked),
+            warning="They disappear from every view and from your other devices after they sync. "
+            "Restore them from the Trash, or press Ctrl+Z right away.",
+            action="Delete",
+        ):
+            return
+        done = []
+        for t in picked:
+            if t["deleted_at"] or any(t["id"] in r["tickets"] for r in done):
+                continue
+            try:
+                done.append(self.store.command("trash.delete", {"kind": "ticket", "id": t["id"]}))
+            except ValueError as exc:
+                error(self, exc)
+                break
+
+        def undo():
+            for result in reversed(done):
+                self.store.command("trash.restore", {"kind": "ticket", "id": result["id"]})
+            self.refresh()
+            self.toast.setText("Restored %d tickets" % len(done))
+
+        self.undo_action = undo
+        self.toast.setText("Moved %d tickets to the Trash · Ctrl+Z to undo" % len(done))
+        self.refresh()
 
     def set_ticket_filter(self, key, value):
         setattr(self, key, value)
@@ -681,8 +768,23 @@ class TicketsPage:
             icon("copy"), "Copy ticket key", lambda: QGuiApplication.clipboard().setText(self.ticket_key(t))
         )
         menu.addAction(icon("plus"), "Create child ticket", lambda: self.new_child_ticket(t))
+        menu.addAction(
+            icon("sitemap"),
+            "Add follow-ups from a template…",
+            lambda: QTimer.singleShot(
+                0, lambda: self.new_from_template(parent_ticket=t, values=self.template_values(t))
+            ),
+        )
+        menu.addAction(
+            icon("bookmark"),
+            "Save as template…",
+            lambda: QTimer.singleShot(0, lambda: self.save_as_template(t)),
+        )
         menu.addSeparator()
         menu.addAction(icon("archive"), "Archive ticket…", lambda: self.archive_from_page(t))
+        menu.addAction(
+            icon("trash-alt"), "Delete ticket…", lambda: QTimer.singleShot(0, lambda: self.delete_ticket(t))
+        )
         more.setMenu(menu)
         cl.addWidget(row(label(self.ticket_key(t), "badge"), project, None, *actions, more))
         heading = label(t["title"], "ticketHeading")

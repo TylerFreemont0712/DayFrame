@@ -267,6 +267,11 @@ class TranslatePage:
                 *self.locforge_state(),
                 None,
                 open_lf,
+                button(
+                    "From template…",
+                    lambda: self.new_from_template(group="Translation"),
+                    "clone",
+                ),
                 button("New job…", lambda: self.new_jobs(), "plus", True),
             )
         )
@@ -444,11 +449,22 @@ class TranslatePage:
         plan = button("Plan time", lambda: self.plan_job_time(job["id"]), "calendar-plus")
         plan.setToolTip("Add a work block in free work time before the deadline")
         ticket = button("Open ticket", lambda: self.open_ticket_details(job["id"]), "file-alt")
+        follow = button("Follow-ups…", lambda: self.job_follow_ups(job), "sitemap")
+        follow.setToolTip("Add review, delivery or waiting-for-feedback tickets under this job")
         if job["status"] == "done":
             finish = button("Reopen", lambda: self.reopen_job(job["id"]), "undo")
         else:
             finish = button("Mark delivered", lambda: self.mark_delivered(job["id"]), "check")
-        return row(timer, plan, ticket, None, finish)
+        return row(timer, plan, ticket, follow, None, finish)
+
+    def job_follow_ups(self, job):
+        """Tickets under a translation job from a template, filled in from the job."""
+        details = job.get("details") or {}
+        values = {"document": job["title"], "client": details.get("client", ""), "subject": job["title"]}
+        values["person"] = values["client"]
+        return self.new_from_template(
+            parent_ticket=job, values=values, group="Translation", chosen="translation-delivery"
+        )
 
     def job_form(self, job):
         """The job's own fields, its deadline and estimate; Save job keeps LocForge's numbers."""
