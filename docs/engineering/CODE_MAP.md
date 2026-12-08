@@ -20,7 +20,7 @@ dayframe/
 │   ├── receipts.py      receipts for 楽楽精算: amounts, copy formatting, month groups, status names
 │   ├── workhours.py     work hours: day plans, clock-in periods, the timer's cut-off, worked time, splitting sessions
 │   ├── weekly.py        the weekly "What I did" sheet: build(), plain_text(), rows() for Excel, English/Japanese
-│   ├── workcodes.py     PJCD/業務CD work codes: starter codes, which codes a session books, the half-hour Timesheet, TSV and Excel
+│   ├── workcodes.py     PJCD/業務CD work codes: which codes a session books, the half-hour Timesheet, TSV and Excel
 │   ├── translation.py   translation jobs: direction, document type, kit and checklist, speed and estimates, free slots, job lists
 │   ├── xlsx.py          a small .xlsx writer (text, numbers, bold, [h]:mm durations, widths, frozen header)
 │   ├── ticket_stats.py  Tickets overview numbers, daily/weekly series, breakdowns and quick views
@@ -84,7 +84,7 @@ Import direction is one way: `ui → sync → data → core`, `ui → code → c
 | tickets.py | `TicketsPage` | `show_tickets`, `open_ticket_details`, quick views, overview tiles/charts/table, ticket page with comments, screenshots and in-place editing |
 | schedule.py | `CalendarPage` | `show_calendar`, opening and moving calendar items |
 | tracking.py | `TimePage` | `show_time` with Week (weekly sheet, summary, Export to Excel with the 工数 sheet, clock-time corrections), Timesheet (from workcodes.py), To describe (describe, assign, codes, split General work) and Sessions (Needs review, edit, codes, split, `remove_time` with Undo); manual time entry dialog with PJCD and 業務CD |
-| workcodes.py | `WorkCodesMixin` | the code library (`open_code_library`, `seed_work_codes`, `save_work_code`, `remove_work_codes`, project and General work defaults), `set_session_codes` and `apply_session_codes` with Undo, the Time page's Timesheet view (`time_timesheet_view`, row sessions, Copy, Export to Excel) |
+| workcodes.py | `WorkCodesMixin` | the code library (`open_code_library`, `save_work_code`, `remove_work_codes`, project and General work defaults), `set_session_codes` and `apply_session_codes` with Undo, the Time page's Timesheet view (`time_timesheet_view`, row sessions, Copy, Export to Excel) |
 | workclock.py | `WorkClockMixin` | bottom-bar clock button and Working late, `work_tick` (automatic stop, end-of-day warning, idle nudge), work notices, the Work hours dialog |
 | assistant.py | `AssistantPage` | `show_assistant`, connection status and Start LLMLauncher, conversations (stored on the device), sending and Stop, proposal cards (Apply, Skip, Apply all, Undo), `draft_summary_with_ai` for the Time page |
 | receipts.py | `ReceiptsPage` | `show_receipts` (rail entry only when turned on), adding receipts with the already-stored check, saving, status, remove with Undo, copy buttons and Copy all, Open 楽楽精算 |
@@ -123,7 +123,7 @@ Each widget in `ui/views/` takes the window as its first argument and stores it 
 | kanban.py `TicketList`, `BoardDelegate` | projects.py, inspector.py | `execute`, `find_ticket`, `blocked`, `project_name`, `tracked_ms`, `select_ticket`, `selected`, `undo_action`, `code_repo`, `changeset_count`, `open_code`, `schedule_ticket` |
 | project_map.py `ProjectMap`, `UnsortedList` | projects.py | `execute`, `refresh`, `select_ticket`, `edit_section`, `new_section`, `new_child_ticket`, `blocked`, `ticket_key`, `undo_action`, `toast`, `code_repo`, `changeset_count`, `open_code` |
 | calendar.py `MiniMonth`, `UpcomingPanel`, `WeekCalendar` (shades work hours) | schedule.py | `open_calendar_item`, `move_calendar_item`, `quick_add`, `calendar_selected` |
-| workcodes.py `TimesheetTable`, `CodeTable`, `CodePicker`, `CodeField`, `CodeEditDialog`, `CodeLibraryDialog` (drawn like the company sheet) | workcodes.py, tracking.py, ticket_editor.py | `data`, `open_code_library`, `save_work_code`, `remove_work_codes`, `set_project_codes`, `set_general_codes`, `seed_work_codes`, `toast` |
+| workcodes.py `TimesheetTable`, `CodeTable`, `CodePicker`, `CodeField`, `CodeEditDialog`, `CodeLibraryDialog` (drawn like the company sheet) | workcodes.py, tracking.py, ticket_editor.py | `data`, `open_code_library`, `save_work_code`, `remove_work_codes`, `set_project_codes`, `set_general_codes`, `toast` |
 | agenda.py `Agenda` | today.py, shell.py (`tick`) | `open_calendar_item` |
 | home.py `WeekStrip`, `CountdownTiles`, `StatChip`, event symbols | today.py, shell.py (`tick`) | `data`, `home_select_day`, `quick_add`, `open_calendar_item` |
 | charts.py `ColumnChart`, `BarList`, `stat_tile` | tickets.py | none |

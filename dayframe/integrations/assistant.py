@@ -282,7 +282,7 @@ class Context:
         raise ToolError("No work block matches " + reference + ". Use calendar to look up its id.")
 
     def code(self, reference, code_type, field):
-        """A work code id from its code (such as 669B) or id; "" for "default", "none" or empty,
+        """A work code id from its code (such as T100) or id; "" for "default", "none" or empty,
         which lets the record follow its defaults again."""
         reference = str(reference or "").strip()
         if reference.casefold() in ("", "default", "none", "clear"):
@@ -708,7 +708,7 @@ def translation_jobs(ctx, args):
     return {"count": len(jobs), "jobs": found}
 
 
-CODE = {"type": "string", "description": 'A code such as 669B or 3860202; "default" to follow the defaults'}
+CODE = {"type": "string", "description": 'A code such as T100 or P1000; "default" to follow the defaults'}
 
 
 def code_brief(code):
@@ -726,8 +726,8 @@ def code_brief(code):
 
 @tool(
     "work_codes",
-    "The company timesheet's codes: PJCD (company project) and 業務CD (kind of work), with 開発 (B, "
-    "development) or なし (9) classification, and which codes each project and General work book by default.",
+    "The company timesheet's codes: PJCD (company project) and 業務CD (kind of work), with 開発 "
+    "(development) or なし (other) classification, and which codes each project and General work book by default.",
     {
         "type": {"type": "string", "enum": ["PJCD", "業務CD"]},
         "search": {"type": "string", "description": "Part of a code, name, work type or note"},
@@ -769,7 +769,7 @@ def work_codes(ctx, args):
         "project_defaults": projects,
         "general_work_defaults": general,
         "rule": "A session books its own codes, else its ticket's 業務CD, else the ticket kind's work type "
-        "(Translation tickets: 669B with a 開発 PJCD, 6699 with なし), else its project's defaults.",
+        "(Translation tickets: the Translation code in the PJCD's 開発 or なし classification), else its project's defaults.",
     }
 
 
@@ -1340,7 +1340,7 @@ def book_sessions(ctx, args):
     "Propose adding a PJCD or 業務CD to the code library, or editing one (give existing). "
     "classification: 開発 for development codes (業務CD ending in B), なし for others (ending in 9).",
     {
-        "existing": {"type": "string", "description": "The code to edit, such as 669B"},
+        "existing": {"type": "string", "description": "The code to edit, such as T100"},
         "type": {"type": "string", "enum": ["PJCD", "業務CD"]},
         "code": TEXT,
         "name": {"type": "string", "description": "PJ名 or 業務内容"},

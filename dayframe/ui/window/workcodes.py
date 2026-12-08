@@ -27,34 +27,6 @@ MAX_LISTED = 8
 class WorkCodesMixin:
     # Library ------------------------------------------------------------------------------------
 
-    def seed_work_codes(self, force=False):
-        """Add the starter codes. Without force this happens once, when the library is empty,
-        and on a device set up for sync only after a sync, so codes the hub already has are
-        not added a second time."""
-        if not force:
-            if not self.data or self.data.get("workcode"):
-                return []
-            settings = self.data["settings"]
-            if (
-                settings.get("syncEnabled")
-                and settings.get("syncUrl")
-                and not getattr(self, "synced_once", False)
-            ):
-                return []
-        try:
-            added = self.store.command("workcode.seed")
-        except ValueError as exc:
-            error(self, exc)
-            return []
-        self.data = self.store.snapshot()
-        if force:
-            self.toast.setText(
-                "Added %d starter codes" % len(added)
-                if added
-                else "Every starter code is already in the library"
-            )
-        return added
-
     def open_code_library(self, code_type=WC.TASK):
         dialog = CodeLibraryDialog(self, code_type)
         dialog.exec()
@@ -274,11 +246,9 @@ class WorkCodesMixin:
             card, layout = panel("The code library is empty")
             layout.addWidget(
                 row(
-                    label(
-                        "Add the starter PJCD and 業務CD codes, then set a PJCD on your projects.", "muted"
-                    ),
+                    label("Add your PJCD and 業務CD codes, then set a PJCD on your projects.", "muted"),
                     None,
-                    button("Add starter codes", lambda: self.seed_and_refresh(), "magic", True),
+                    button("Work codes…", lambda: self.open_code_library(), "book", True),
                 )
             )
             body.addWidget(card)
@@ -314,10 +284,6 @@ class WorkCodesMixin:
             body.addWidget(card)
         body.addStretch()
         self.work_layout.addWidget(scroll(content), 1)
-
-    def seed_and_refresh(self):
-        self.seed_work_codes(force=True)
-        self.refresh_page()
 
     def row_entries(self, rows):
         ids = [i for r in rows for i in r["entries"]]

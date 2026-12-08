@@ -308,7 +308,7 @@ class CodeTable(QTableWidget):
 
     def fill(self, codes, default=None):
         """codes in order; default, when given, is a first row such as ("", "Follow the
-        defaults", "Default: 669B Translation …")."""
+        defaults", "Default: T100 Translation …")."""
         self.setRowCount(0)
         self.ids = []
         rows = ([default] if default else []) + [
@@ -523,12 +523,12 @@ class CodeEditDialog(FormDialog):
         self.layout.addLayout(form)
         self.code = QLineEdit(code.get("code", ""))
         self.code.setObjectName("codeValue")
-        self.code.setPlaceholderText("669B" if code_type == WC.TASK else "3860202")
+        self.code.setPlaceholderText("T100" if code_type == WC.TASK else "P1000")
         self.code.setMaxLength(20)
         form.addRow(heading[0], self.code)
         self.name = QLineEdit(code.get("name", ""))
         self.name.setObjectName("codeName")
-        self.name.setPlaceholderText("翻訳" if code_type == WC.TASK else "第一：CITRUS［マルチPF］")
+        self.name.setPlaceholderText("翻訳" if code_type == WC.TASK else "Project name")
         form.addRow(heading[1], self.name)
         self.variant = QComboBox()
         for value, text in WC.VARIANTS:
@@ -542,8 +542,8 @@ class CodeEditDialog(FormDialog):
         self.work.setCurrentText(code.get("work_type", ""))
         self.work.setAccessibleName("Work type")
         self.work.setToolTip(
-            "Codes for the same kind of work, such as Translation 669B (開発) and 6699 (なし), "
-            "share a work type, so DayFrame can pick the right one for the project."
+            "Codes for the same kind of work, such as a 開発 and a なし Translation code, share a "
+            "work type, so DayFrame can pick the right one for the project."
         )
         if code_type == WC.TASK:
             form.addRow("Work type", self.work)
@@ -608,7 +608,7 @@ class CodeLibraryDialog(QDialog):
         layout.addWidget(self.tabs, 1)
         close = QDialogButtonBox(QDialogButtonBox.Close)
         close.rejected.connect(self.reject)
-        layout.addWidget(row(button("Add missing starter codes", self.seed, "magic"), None, close))
+        layout.addWidget(close)
         self.reload()
         self.tabs.setCurrentIndex(0 if code_type == WC.PROJECT else 1)
 
@@ -705,8 +705,8 @@ class CodeLibraryDialog(QDialog):
         grid.setRowStretch(len(projects) + 2, 1)
         hint = label(
             "A ticket's own 業務CD (in its editor) comes first. Translation tickets book the "
-            "Translation code that matches the PJCD: 669B for 開発, 6699 for なし. Sessions can "
-            "always be set by hand on the Timesheet.",
+            "Translation code in the PJCD's classification (開発 or なし). Sessions can always "
+            "be set by hand on the Timesheet.",
             "muted",
         )
         hint.setWordWrap(True)
@@ -755,7 +755,3 @@ class CodeLibraryDialog(QDialog):
             self.reload()
             return True
         return False
-
-    def seed(self):
-        self.window.seed_work_codes(force=True)
-        self.reload()

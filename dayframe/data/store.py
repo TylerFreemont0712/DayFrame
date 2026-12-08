@@ -19,7 +19,6 @@ from pathlib import Path
 from ..core import domain as D
 from ..core import map_layout as ML
 from ..core import preferences
-from ..core import workcodes as WC
 from ..core import workhours as WH
 
 
@@ -1428,14 +1427,6 @@ class Store:
                 return self._save("workday", {**p, "date": p["id"]})
             if method == "workcode.save":
                 return self._save("workcode", p)
-            if method == "workcode.seed":
-                # The starter codes (D-098) under fixed ids: only those missing are added, so
-                # a removed or edited starter code is never brought back or overwritten.
-                added = []
-                for record in WC.seed_records():
-                    if not self.read("workcode", record["id"]):
-                        added.append(self._save("workcode", record))
-                return added
             if method == "workweek.save":
                 D.calendar_date(p.get("week_start", ""))
                 return self._save(

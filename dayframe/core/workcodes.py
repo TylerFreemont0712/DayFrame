@@ -1,12 +1,12 @@
-"""Work codes for the company timesheet (D-098): PJCD project codes and 業務CD task codes.
+"""Work codes for the timesheet (D-098): PJCD project codes and 業務CD task codes.
 
 The library holds both kinds as `workcode` records. Every session is booked to one PJCD and
 one 業務CD: its own codes when it has them, else its ticket's 業務CD, else the work type of
 the ticket's kind (a Translation ticket books Translation), else its project's default
 業務CD; the PJCD comes from the session, else its project. A work type has a development
-code (B, 開発) and an other code (9, なし); the variant follows the PJCD's classification.
+code (開発) and an other code (なし); the variant follows the PJCD's classification.
 
-`timesheet()` lays a Sunday-first week out like the company sheet: one row per PJCD + 業務CD
+`timesheet()` lays a Sunday-first week out as a timesheet: one row per PJCD + 業務CD
 pair, each day's time rounded to the nearest half hour, and the totals. Pure Python.
 """
 
@@ -18,120 +18,17 @@ from . import domain as D
 from . import weekly
 
 PROJECT, TASK = D.WORK_CODE_TYPES
-VARIANTS = (("dev", "開発 · development (B)"), ("other", "なし · other (9)"), ("", "Either"))
+VARIANTS = (("dev", "開発 · development"), ("other", "なし · other"), ("", "Either"))
 VARIANT_SHORT = {"dev": "開発", "other": "なし", "": ""}
 # Ticket kinds whose work type is known (kinds.TICKET_KINDS).
 KIND_WORK = {"translation": "Translation"}
 STEP_MS = 30 * 60_000
+# No codes ship with DayFrame: a workplace's codes are its own, so the owner adds them in the
+# library, and sync carries them to other devices.
 HEADINGS = {
     PROJECT: ("PJCD", "PJ名"),
     TASK: ("業務CD", "業務内容"),
 }
-
-# The codes the owner gave when the library was set up (D-098). Japanese names come from the
-# company's sheet where they were known; the others carry the English work type until the
-# owner corrects them. Seed records have fixed ids, so two devices that both seed agree.
-SEED_TASKS = (
-    # work type, development code, other code, name, note, pinned
-    (
-        "Translation",
-        "669B",
-        "6699",
-        "Translation",
-        "Translating Japanese/English documents, scripts, presentations",
-        1,
-    ),
-    ("Meetings", "653B", "6539", "Meetings", "Internal and external meetings", 1),
-    (
-        "Document preparation",
-        "659B",
-        "6599",
-        "Document preparation",
-        "Creating presentations, reports, schedules",
-        1,
-    ),
-    (
-        "Project coordination",
-        "663B",
-        "6639",
-        "Project coordination",
-        "Tracking progress, coordinating tasks, project management",
-        1,
-    ),
-    ("Business trips", "693B", "6939", "移動・出張", "Business travel and related activities", 1),
-    ("Supervision/review", "675B", "6759", "Supervision/review", "Formal supervision of licensed content", 0),
-    ("Marketing", "677B", "6779", "Marketing", "Promotional materials and marketing activities", 0),
-    ("Evaluation and analysis", "671B", "6719", "評価・分析", "Evaluation and analysis", 0),
-    ("Market research", "673B", "6739", "市場調査", "Market research", 0),
-)
-SEED_SINGLE = (
-    # code, variant, work type, name, note, pinned
-    ("6999", "", "Miscellaneous", "Miscellaneous", "Administrative tasks not covered elsewhere", 1),
-    ("6649", "other", "Management", "管理業務", "Management across multiple projects", 0),
-    ("6959", "other", "Training", "社外研修・社内研修", "Internal and external training", 0),
-    ("6119", "", "Leave", "有給", "Paid leave", 0),
-    ("6139", "", "Leave", "特休", "Special leave", 0),
-    ("6159", "", "Leave", "振休", "Compensatory leave", 0),
-    ("6189", "", "Leave", "時間休／半休", "Hourly or half-day leave", 0),
-)
-SEED_PROJECTS = (
-    # code, variant, name, note
-    (
-        "1908",
-        "other",
-        "開発以外（営業、広報、契約、面接、教育、レイアウト変更、…）",
-        "Not development. The full name is cut off in the screenshot; correct it from the company sheet.",
-    ),
-    ("3860202", "dev", "第一：CITRUS［マルチPF］", "CITRUS, treated as development work"),
-)
-
-
-def seed_id(code_type, code):
-    return "seed-" + code_type + "-" + code
-
-
-def seed_records():
-    records = []
-    for code, variant, name, note in SEED_PROJECTS:
-        records.append(
-            {
-                "id": seed_id(PROJECT, code),
-                "code_type": PROJECT,
-                "code": code,
-                "name": name,
-                "note": note,
-                "variant": variant,
-                "pinned": 1,
-            }
-        )
-    for work, dev, other, name, note, pinned in SEED_TASKS:
-        for code, variant in ((dev, "dev"), (other, "other")):
-            records.append(
-                {
-                    "id": seed_id(TASK, code),
-                    "code_type": TASK,
-                    "code": code,
-                    "name": name,
-                    "note": note,
-                    "variant": variant,
-                    "work_type": work,
-                    "pinned": pinned,
-                }
-            )
-    for code, variant, work, name, note, pinned in SEED_SINGLE:
-        records.append(
-            {
-                "id": seed_id(TASK, code),
-                "code_type": TASK,
-                "code": code,
-                "name": name,
-                "note": note,
-                "variant": variant,
-                "work_type": work,
-                "pinned": pinned,
-            }
-        )
-    return records
 
 
 # Lookups ------------------------------------------------------------------------------------
@@ -235,7 +132,7 @@ SOURCE_TEXT = {
 
 
 def default_text(snapshot, code_type, ticket_id, pj=""):
-    """ "Default: 669B  Translation (from the ticket's kind)", or "No default" """
+    """ "Default: T100  Translation (from the ticket's kind)", or "No default" """
     found = defaults(snapshot, ticket_id, pj)
     key = "pj" if code_type == PROJECT else "task"
     code = all_codes(snapshot).get(found[key])
@@ -257,7 +154,7 @@ def hours_text(value):
 
 
 def timesheet(snapshot, sunday, now_ms):
-    """The week as the company sheet wants it.
+    """The week as a timesheet.
 
     {"week_start", "days": [{"date", "weekday"}], "rows": [{"pj", "task", "hours": [7 numbers],
     "total", "ms", "entries": [session ids]}], "day_totals", "total", "ms", "missing"}. pj and
@@ -328,7 +225,7 @@ def row_cells(row):
 
 
 def tsv(sheet):
-    """The sheet as tab-separated text for pasting into the company sheet or Excel."""
+    """The sheet as tab-separated text for pasting into a timesheet or Excel."""
     head = ["No", "PJCD", "PJ名", "業務CD", "業務内容"]
     head += [d["date"][5:].replace("-", "/") + "(" + d["weekday"] + ")" for d in sheet["days"]]
     lines = ["\t".join(head + ["合計時間"])]
