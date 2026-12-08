@@ -214,3 +214,7 @@ D-099: The week calendar shows the work schedule: each work day's hours are shad
 ## In-house development — 2026-12-08
 
 D-100: DayFrame is developed in-house on the owner's computer. Work is committed in the local checkout only; nothing is pushed, and no pull requests, issues, releases or CI runs are created on GitHub. The owner uploads to GitHub personally when wanted. Workplace information (the timesheet's work codes, company projects and clients, company systems) lives in the local database, never in the source, tests or documents, so the code can be shared without it.
+
+## The Assistant's thinking and chat — 2026-12-08
+
+D-101: The owner approved [ASSISTANT_PLAN.md](../status/ASSISTANT_PLAN.md) in full, with its proposed answers to the open questions: (1) the full thinking of every answer is kept on the device, up to about 1 MB per answer, with a note where anything longer was cut; (2) thinking is open while the answer is written and folded afterwards, and Settings can make it always open or always folded; (3) thinking levels are Off, Quick, Normal and Deep, with Normal as the default, and only levels the server is confirmed to honour are offered; (4) Answer now may restart the request with thinking off, using what was thought so far; (5) the Inspector, which shows exactly what was sent and received, is opt-in and off by default; (6) earlier thinking is never sent back to the model; (7) thought titles come from the thought's own text, with no extra model calls.

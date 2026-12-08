@@ -18,6 +18,7 @@ from dayframe.core import preferences as PREFS
 from dayframe.data.store import MAX_CHATS, SCHEMA_VERSION, Store
 from dayframe.integrations import assistant as A
 from dayframe.integrations import llm
+from dayframe.integrations import trace as T
 
 BASE = Path("build/test-data")
 TOKYO = ZoneInfo("Asia/Tokyo")
@@ -27,9 +28,14 @@ class FakeModel:
     """An OpenAI-compatible server on 127.0.0.1 that answers from a script.
 
     A request with "stream": true gets the answer as chunked server-sent events, in pieces,
-    like llama-server; a step with "hold" sends its first piece and then waits for release,
-    and "plain" answers that step with JSON even when streaming was asked for. With
-    close_connections every answer says "Connection: close", as llama-server's do."""
+    like llama-server: prompt progress first when asked for, then the thinking and the words
+    in halves (or word by word with "words"), tool calls, a finish reason, and timings and
+    usage at the end. A step with "hold" sends its first piece and then waits for release;
+    "drop" hangs up after the first piece; "plain" answers that step with JSON even when
+    streaming was asked for; "finish" sets the finish reason. With close_connections every
+    answer says "Connection: close", as llama-server's do. With props set, GET /props and
+    /slots answer like llama-server; thinking_off and budget_field say which request fields
+    change the thinking, as on a server that supports them."""
 
     def __init__(self, models=(("test-model", "loaded"),)):
         self.models = list(models)
@@ -37,6 +43,11 @@ class FakeModel:
         self.requests = []
         self.release = threading.Event()
         self.close_connections = False
+        self.props = None
+        self.thinking_off = False
+        self.budget_field = ""
+        self.budget_message = "Time to stop thinking."
+        self.default_reasoning = ""
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -45,7 +56,7 @@ class FakeModel:
             def log_message(self, *args):
                 pass
 
-            def stream(self, step):
+            def stream(self, step, body):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Transfer-Encoding", "chunked")
@@ -56,11 +67,30 @@ class FakeModel:
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
                     self.wfile.flush()
 
-                def halves(text):
+                def event(payload):
+                    payload.setdefault("model", "test-model")
+                    send(("data: " + json.dumps(payload) + "\n\n").encode())
+
+                def split(text):
+                    if step.get("words"):
+                        return [w + " " for w in text.split()]
                     return [text[: len(text) // 2], text[len(text) // 2 :]]
 
-                pieces = [{"reasoning_content": t} for t in halves(step.get("reasoning", "")) if t]
-                pieces += [{"content": t} for t in halves(step.get("content", "")) if t]
+                if body.get("return_progress"):
+                    for done in (0, 50, 100):
+                        event(
+                            {
+                                "choices": [{"index": 0, "delta": {}}],
+                                "prompt_progress": {
+                                    "total": 100,
+                                    "cache": 0,
+                                    "processed": done,
+                                    "time_ms": 5,
+                                },
+                            }
+                        )
+                pieces = [{"reasoning_content": t} for t in split(step.get("reasoning", "")) if t]
+                pieces += [{"content": t} for t in split(step.get("content", "")) if t]
                 for i, (name, arguments) in enumerate(step.get("tool_calls", [])):
                     pieces.append(
                         {
@@ -69,16 +99,48 @@ class FakeModel:
                             ]
                         }
                     )
+                    text = arguments if isinstance(arguments, str) else json.dumps(arguments)
                     pieces += [
-                        {"tool_calls": [{"index": i, "function": {"arguments": t}}]}
-                        for t in halves(json.dumps(arguments))
+                        {"tool_calls": [{"index": i, "function": {"arguments": t}}]} for t in split(text)
                     ]
                 for n, delta in enumerate(pieces):
-                    send(
-                        ("data: " + json.dumps({"choices": [{"index": 0, "delta": delta}]}) + "\n\n").encode()
-                    )
+                    chunk = {"choices": [{"index": 0, "delta": delta}]}
+                    if body.get("timings_per_token"):
+                        chunk["timings"] = {"predicted_n": n + 1, "predicted_per_second": 20.0}
+                    event(chunk)
                     if n == 0 and step.get("hold"):
                         fake.release.wait(10)
+                    if n == 0 and step.get("drop"):
+                        self.close_connection = True
+                        self.wfile.flush()
+                        self.connection.shutdown(2)
+                        return
+                finish = step.get("finish") or ("tool_calls" if step.get("tool_calls") else "stop")
+                thinking = sum(1 for p in pieces if "reasoning_content" in p)
+                last = {
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+                    "timings": {
+                        "prompt_n": 90,
+                        "cache_n": 10,
+                        "prompt_ms": 50.0,
+                        "predicted_n": len(pieces),
+                        "predicted_ms": 1000.0,
+                        "predicted_per_second": float(len(pieces)),
+                    },
+                }
+                event(last)
+                if (body.get("stream_options") or {}).get("include_usage"):
+                    event(
+                        {
+                            "choices": [],
+                            "usage": {
+                                "prompt_tokens": 100,
+                                "completion_tokens": len(pieces),
+                                "prompt_tokens_details": {"cached_tokens": 10},
+                                "completion_tokens_details": {"reasoning_tokens": thinking},
+                            },
+                        }
+                    )
                 send(b"data: [DONE]\n\n")
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
@@ -98,21 +160,44 @@ class FakeModel:
                     self.close_connection = True
 
             def do_GET(self):
-                if self.path != "/v1/models":
-                    return self.reply(404, {"error": {"message": "not found"}})
-                data = [{"id": name, "status": {"value": state}} for name, state in fake.models]
-                self.reply(200, {"object": "list", "data": data})
+                path = self.path.split("?")[0]
+                if path == "/v1/models":
+                    data = [{"id": name, "status": {"value": state}} for name, state in fake.models]
+                    return self.reply(200, {"object": "list", "data": data})
+                if path == "/props" and fake.props is not None:
+                    return self.reply(200, fake.props)
+                if path == "/slots" and fake.props is not None:
+                    return self.reply(
+                        200, [{"id": 0, "n_ctx": fake.props["default_generation_settings"]["n_ctx"]}]
+                    )
+                return self.reply(404, {"error": {"message": "not found"}})
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 fake.requests.append(body)
-                step = fake.script.pop(0) if fake.script else {"content": "Done."}
+                step = dict(
+                    fake.script.pop(0)
+                    if fake.script
+                    else {"reasoning": fake.default_reasoning, "content": "Done."}
+                )
                 if step.get("wait"):
                     fake.release.wait(10)
                 if step.get("status"):
                     return self.reply(step["status"], {"error": {"message": step.get("message", "")}})
+                if (
+                    fake.thinking_off
+                    and (body.get("chat_template_kwargs") or {}).get("enable_thinking") is False
+                ):
+                    step["reasoning"] = ""
+                if (
+                    fake.budget_field
+                    and isinstance(body.get(fake.budget_field), int)
+                    and step.get("reasoning")
+                ):
+                    words = step["reasoning"].split()[: body[fake.budget_field]]
+                    step["reasoning"] = " ".join(words + [fake.budget_message])
                 if body.get("stream") and not step.get("plain"):
-                    return self.stream(step)
+                    return self.stream(step, body)
                 message = {"role": "assistant", "content": step.get("content", "")}
                 if step.get("tool_calls"):
                     message["tool_calls"] = [
@@ -125,7 +210,9 @@ class FakeModel:
                     ]
                 if step.get("reasoning"):
                     message["reasoning_content"] = step["reasoning"]
-                self.reply(200, {"choices": [{"message": message}]})
+                self.reply(
+                    200, {"choices": [{"message": message, "finish_reason": step.get("finish", "stop")}]}
+                )
 
         class Server(ThreadingHTTPServer):
             def handle_error(self, request, client_address):
@@ -135,6 +222,14 @@ class FakeModel:
         self.server.daemon_threads = True
         self.url = "http://127.0.0.1:%d/v1" % self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def llama(self, context=16384):
+        """Answer /props and /slots like llama-server."""
+        self.props = {
+            "default_generation_settings": {"n_ctx": context},
+            "build_info": "b9999-test",
+            "total_slots": 1,
+        }
 
     def close(self):
         self.release.set()
@@ -284,6 +379,98 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(llm.Aborted):
             client.chat([{"role": "user", "content": "slow"}], on_delta=lambda *_: None)
         self.assertLess(time.monotonic() - started, 5)
+
+    def test_streamed_answers_report_progress_timings_usage_and_the_finish(self):
+        self.fake.llama()
+        self.fake.script = [
+            {
+                "reasoning": "Find it first.",
+                "content": "Looking.",
+                "tool_calls": [("find_tickets", {"text": "x"})],
+            }
+        ]
+        client = llm.Client(self.fake.url, "test-model")
+        client.llama = True
+        seen = []
+        result = client.chat(
+            [{"role": "user", "content": "hi"}], on_event=lambda kind, data: seen.append((kind, data))
+        )
+        kinds = [k for k, _ in seen]
+        for kind in (
+            "open",
+            "progress",
+            "reasoning",
+            "content",
+            "tool_call",
+            "timings",
+            "usage",
+            "finish",
+            "model",
+        ):
+            self.assertIn(kind, kinds)
+        self.assertLess(kinds.index("progress"), kinds.index("reasoning"))
+        calls = [d for k, d in seen if k == "tool_call"]
+        self.assertEqual((calls[0]["name"], calls[-1]["arguments"]), ("find_tickets", '{"text": "x"}'))
+        self.assertEqual(result["finish_reason"], "tool_calls")
+        self.assertEqual(result["usage"]["prompt_tokens"], 100)
+        self.assertEqual(result["timings"]["cache_n"], 10)
+        self.assertEqual(result["model"], "test-model")
+        sent = self.fake.requests[-1]
+        self.assertEqual(sent["stream_options"], {"include_usage": True})
+        self.assertTrue(sent["timings_per_token"] and sent["return_progress"])
+        # Another kind of server is not sent llama-server's own fields.
+        client.llama = False
+        client.chat([{"role": "user", "content": "hi"}], on_event=lambda *_: None)
+        self.assertNotIn("return_progress", self.fake.requests[-1])
+
+    def test_capabilities_learn_what_the_server_supports(self):
+        self.fake.llama(16384)
+        self.fake.thinking_off = True
+        self.fake.budget_field = "reasoning_budget_tokens"
+        self.fake.default_reasoning = " ".join("step%d" % n for n in range(60))
+        self.fake.script = [{"reasoning": self.fake.default_reasoning, "content": "391", "words": True}]
+        caps = llm.Client(self.fake.url, "test-model").capabilities()
+        self.assertEqual((caps["server"], caps["build"], caps["context"]), ("llama.cpp", "b9999-test", 16384))
+        for key in ("slots", "probed", "streams", "timings", "usage", "progress", "thinks", "thinking_off"):
+            self.assertTrue(caps[key], key)
+        self.assertEqual(caps["budget_field"], "reasoning_budget_tokens")
+        self.assertEqual(A.levels(caps), ["off", "quick", "normal", "deep"])
+        off = self.fake.requests[1]
+        self.assertEqual(off["chat_template_kwargs"], {"enable_thinking": False})
+        # A server without /props or thinking controls: only Normal is offered.
+        plain = FakeModel()
+        try:
+            plain.default_reasoning = "Some thinking here."
+            caps = llm.Client(plain.url).capabilities()
+            self.assertEqual((caps["server"], caps["thinks"], caps["thinking_off"]), ("", True, False))
+            self.assertEqual(caps["budget_field"], "")
+            self.assertEqual(A.levels(caps), ["normal"])
+            self.assertFalse(llm.Client(plain.url).capabilities(probe=False)["probed"])
+        finally:
+            plain.close()
+
+    def test_a_lost_connection_keeps_what_arrived(self):
+        self.fake.script = [{"reasoning": "Half of a thought", "content": "never", "drop": True}]
+        run = A.Trace()
+        run.begin_round()
+        with self.assertRaises(llm.LocalModelError):
+            llm.Client(self.fake.url).chat([{"role": "user", "content": "hi"}], on_event=run.event)
+        self.assertTrue(run.received())
+        self.assertEqual(run.view()[1][0]["text"], "Half of ")
+
+    def test_launcher_presets_give_the_server_budget(self):
+        folder = BASE / uuid.uuid4().hex
+        folder.mkdir(parents=True)
+        (folder / "models.ini").write_text(
+            "; written by the launcher\nversion = 1\n\n[*]\nreasoning-budget = 4096\n"
+            "reasoning-budget-message = Stop now.\nn-predict = 8192\n\n[big]\nreasoning-budget = 2048\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(llm.launcher_presets(folder)["reasoning-budget"], "4096")
+        found = llm.launcher_presets(folder, "big")
+        self.assertEqual((found["reasoning-budget"], found["n-predict"]), ("2048", "8192"))
+        self.assertEqual(found["reasoning-budget-message"], "Stop now.")
+        self.assertEqual(llm.launcher_presets(BASE / "missing-launcher"), {})
 
     def test_launcher_command_needs_the_launcher_and_its_environment(self):
         folder = BASE / uuid.uuid4().hex
@@ -577,9 +764,12 @@ class ToolTests(unittest.TestCase):
         )
         self.assertTrue(result["activity"][0].startswith("Looked up tickets"))
         self.assertTrue(result["activity"][2].startswith("✗ get_ticket"))
-        self.assertEqual(
-            [s["kind"] for s in result["thinking"]["steps"]], ["tool", "tool", "tool"], result["thinking"]
-        )
+        steps = result["run"]["steps"]
+        self.assertEqual([s["kind"] for s in steps], ["tool", "tool", "tool", "answer"], steps)
+        self.assertEqual(steps[1]["arguments"], {"ticket": key, "status": "Review"})
+        self.assertEqual(steps[1]["proposals"], [result["proposals"][0]["id"]])
+        self.assertIn("No ticket matches", steps[2]["error"])
+        self.assertEqual((result["outcome"], result["run"]["outcome"]), ("answered", "answered"))
         system = client.seen[0][0]
         self.assertEqual(system["role"], "system")
         self.assertIn("2026-12-07 14:00", system["content"])
@@ -588,41 +778,108 @@ class ToolTests(unittest.TestCase):
         looping = Scripted([{"tool_calls": [("overview", {})]}] * A.MAX_ROUNDS + [{"content": "Summary."}])
         result = A.answer(looping, [{"role": "user", "content": "Loop"}], self.s.snapshot(), NOW)
         self.assertEqual(result["reply"], "Summary.")
+        self.assertIn(
+            "after 8 rounds", [s for s in result["run"]["steps"] if s["kind"] == "event"][0]["text"]
+        )
+        broken = Scripted([{"tool_calls": [("find_tickets", "{nope")] * A.MAX_UNREADABLE}])
+        broken.steps[0]["tool_calls"] = [("find_tickets", {"_unreadable": "{nope"})] * A.MAX_UNREADABLE
+        result = A.answer(broken, [{"role": "user", "content": "Find"}], self.s.snapshot(), NOW)
+        self.assertEqual(result["reply"], A.UNREADABLE_REPLY)
+        self.assertEqual(result["run"]["steps"][0]["raw"], "{nope")
         with self.assertRaises(A.Cancelled):
             A.answer(
                 looping, [{"role": "user", "content": "x"}], self.s.snapshot(), NOW, cancelled=lambda: True
             )
 
-    def test_the_trace_keeps_reasoning_tools_and_words_as_steps(self):
-        trace = A.Trace()
-        trace.delta("reasoning", "Which report? ")
-        trace.delta("reasoning", "Look it up.")
-        trace.delta("content", "Checking.")
-        trace.end_round({"content": "Checking.", "tool_calls": [{"name": "find_tickets"}], "reasoning": ""})
-        trace.tool("Looked up tickets (1 found)")
-        # A server without a reasoning parser writes the thinking inline.
-        trace.delta("content", "<think>It is due Wednesday")
-        version, steps, reply, _ = trace.view()
-        self.assertEqual(steps[-1], {"kind": "think", "text": "It is due Wednesday"})
-        self.assertEqual(reply, "")
-        trace.delta("content", "</think>Due on the 9th.")
-        self.assertEqual(trace.view()[2], "Due on the 9th.")
-        self.assertGreater(trace.view()[0], version)
-        trace.end_round({"content": "Due on the 9th.", "tool_calls": [], "reasoning": ""})
-        record = trace.record()
-        self.assertEqual(
-            record["steps"],
-            [
-                {"kind": "think", "text": "Which report? Look it up."},
-                {"kind": "note", "text": "Checking."},
-                {"kind": "tool", "text": "Looked up tickets (1 found)"},
-                {"kind": "think", "text": "It is due Wednesday"},
-            ],
+    def test_the_run_keeps_rounds_thoughts_tools_and_numbers(self):
+        run = A.Trace(budget=8, budget_message="Stop thinking.")
+        run.begin_round()
+        run.event("open", 200)
+        run.event("progress", {"total": 200, "processed": 100})
+        self.assertEqual(run.changes()["phase"], "reading")
+        for piece in ("**Find the report** first.", "\n\nThen check its due date."):
+            run.event("reasoning", piece)
+        run.event("content", "Checking.")
+        run.event("tool_call", {"index": 0, "name": "find_tickets", "arguments": ""})
+        self.assertEqual(run.changes()["phase"], "tool_call")
+        run.event(
+            "timings",
+            {"prompt_n": 150, "cache_n": 50, "prompt_ms": 80, "predicted_n": 6, "predicted_ms": 300},
         )
+        run.end_round(
+            {"content": "Checking.", "tool_calls": [{"name": "find_tickets"}], "finish_reason": "tool_calls"}
+        )
+        index = run.tool_start("find_tickets", {"text": "report"}, "Looking up tickets")
+        self.assertEqual((run.changes()["phase"], run.changes()["detail"]), ("tool", "Looking up tickets"))
+        run.tool_end(index, "Looked up tickets (1 found)", {"count": 1, "tickets": []}, ["p1"])
+        known = {"version": run.version, "texts": [len(x["text"]) for x in run.view()[1]]}
+        # A server without a reasoning parser writes the thinking inline, tags split anywhere.
+        run.begin_round()
+        for piece in ("<thi", "nk>It is due Wednesday", "</th", "ink>Due on the 9th."):
+            run.event("content", piece)
+        changes = run.changes(known)
+        (index, meta, text, replace), *_ = [c for c in changes["steps"] if c[1]["kind"] == "think"]
+        self.assertEqual((text, replace, changes["reply"]), ("It is due Wednesday", True, "Due on the 9th."))
+        run.end_round({"content": "Due on the 9th.", "tool_calls": [], "finish_reason": "stop"})
+        run.finish("answered")
+        record = run.record()
+        self.assertEqual([s["kind"] for s in record["steps"]], ["think", "note", "tool", "think", "answer"])
+        first, second = record["rounds"]
+        self.assertEqual(
+            (first["prompt_tokens"], first["cached_tokens"], first["estimated"]), (200, 50, False)
+        )
+        self.assertEqual(first["thinking_tokens"] + first["answer_tokens"], 6)
+        self.assertEqual(first["finish"], "tool_calls")
+        tool = record["steps"][2]
+        self.assertEqual(
+            (tool["arguments"], tool["proposals"], tool["text"]),
+            ({"text": "report"}, ["p1"], "Looked up tickets (1 found)"),
+        )
+        self.assertIn('"count": 1', tool["result"])
+        self.assertEqual(T.headline(record["steps"][0]["text"]), "Find the report")
+        self.assertEqual(record["steps"][3]["text"], "It is due Wednesday")
+        summary = T.summary(record)
+        self.assertEqual((summary["thoughts"], summary["tools"], summary["rounds"]), (2, 1, 2))
+        self.assertEqual(
+            [r["title"] for r in summary["rows"]][:3],
+            ["Find the report", "Checking.", "Looked up tickets (1 found)"],
+        )
+        # The budget message in the thinking marks the budget as reached.
+        hit = A.Trace(budget=4096, budget_message="Stop thinking.")
+        hit.begin_round()
+        hit.event("reasoning", "Long thought. Stop thinking.")
+        hit.end_round({"content": "Answer", "tool_calls": []})
+        self.assertTrue(hit.record()["steps"][0]["budget_hit"])
         # Reasoning that was not streamed still becomes a step.
         plain = A.Trace()
+        plain.begin_round()
         plain.end_round({"content": "Hi", "tool_calls": [], "reasoning": "<think>short</think>"})
-        self.assertEqual(plain.record()["steps"], [{"kind": "think", "text": "short"}])
+        self.assertEqual([(s["kind"], s["text"]) for s in plain.record()["steps"]][0], ("think", "short"))
+
+    def test_titles_inline_tags_and_size_limits(self):
+        self.assertEqual(
+            T.headline("Okay, the owner wants the report. Let me look."), "Okay, the owner wants the report."
+        )
+        self.assertEqual(T.headline("## Plan\nCheck the calendar."), "Plan")
+        self.assertEqual(T.headline("今日の予定を確認します。次に…"), "今日の予定を確認します。")
+        self.assertLessEqual(len(T.headline("word " * 100)), 80)
+        self.assertEqual(T.live_headline("First idea.\n\nSecond idea is being writ"), "First idea.")
+        self.assertEqual(T.split_inline("<thi"), ("", "", True))
+        self.assertEqual(T.split_inline("<think>abc</thi"), ("abc", "", True))
+        self.assertEqual(T.split_inline("<think>abc"), ("abc", "", True))
+        self.assertEqual(T.split_inline("Plain"), ("", "Plain", False))
+        big = {
+            "id": "r",
+            "steps": [
+                {"kind": "think", "text": "x" * 900_000},
+                {"kind": "tool", "text": "", "result": "y" * 600_000},
+            ],
+            "inspect": {"a": "z" * 10},
+        }
+        kept = T.fit(big)
+        self.assertLessEqual(T.size(kept), T.MAX_RUN_BYTES)
+        self.assertIn("cut here", kept["steps"][0]["text"])
+        self.assertIsNone(kept["inspect"])
 
     def test_history_is_trimmed_to_whole_owner_turns(self):
         history = []

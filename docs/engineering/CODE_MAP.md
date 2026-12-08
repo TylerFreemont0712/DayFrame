@@ -33,10 +33,11 @@ dayframe/
 │   ├── demo.py          seeded large demo workspace (Settings > Local data, scripts/seed-demo.py)
 │   └── schema_definitions.json   entity field definitions used by validation and sync
 ├── integrations/        other programs on this computer: no Qt, no SQLite
-│   ├── llm.py           loopback-only client for an OpenAI-compatible local model (LLMLauncher): plain or streamed answers, Stop, starting LLMLauncher
+│   ├── llm.py           loopback-only client for an OpenAI-compatible local model (LLMLauncher): plain or streamed answers with typed events (thinking, words, tool calls, prompt progress, timings, usage, finish), Stop and Answer now, the capability check, starting LLMLauncher and reading its presets
 │   ├── locforge.py      LocForge through its JSON command line: projects, documents, import, Translate, QA, export, queue, packets; file text samples
 │   ├── drafts.py        the local model drafting a LocForge document's lines into its proposals inbox, packet by packet
-│   └── assistant.py     the local AI's tools: reads from a snapshot (translation jobs included), proposals, undo plans, the answer loop and its Trace of steps, summary drafts
+│   ├── trace.py         one answer as a run record: rounds, thoughts, tool calls, timings and the live phase; changes() for the page, summary, headlines, size limit, Markdown
+│   └── assistant.py     the local AI's tools: reads from a snapshot (translation jobs included), proposals, undo plans, the answer loop with thinking levels and Answer now, summary drafts
 ├── code/                version control for the Code page: no Qt, no SQLite
 │   ├── git.py           GitRepo: status, shelve/restore, stage/discard, history, refs, stashes, branches, commit, fetch/pull/push
 │   ├── diff.py          unified diff parser: files, hunks, numbered lines, folder tree, in-line edit spans

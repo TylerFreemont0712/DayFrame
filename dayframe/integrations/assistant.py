@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import re
-import threading
 import time
 import uuid
 from datetime import date, datetime, timedelta
@@ -21,6 +20,8 @@ from ..core import planning, weekly
 from ..core import translation as TR
 from ..core import workcodes as WC
 from ..core import workhours as WH
+from . import llm
+from . import trace as T
 
 MAX_ROUNDS = 8
 DEFAULT_LIST = 30
@@ -90,8 +91,25 @@ UNDO_METHODS = {"entry": "time.add"}
 NEW_IDS = ("project", "ticket", "section", "event", "block", "post", "entry", "workcode")
 
 
-INLINE_THINKING = re.compile(r"\s*<think>(.*?)(?:</think>|$)(.*)", re.S)
-MAX_STEP_TEXT = 6000
+# Tool requests whose arguments could not be read, in one answer, before the answer stops.
+MAX_UNREADABLE = 3
+UNREADABLE_REPLY = (
+    "I could not use DayFrame's tools: my requests to them kept arriving in a form DayFrame could "
+    "not read. Please ask again, perhaps in simpler words."
+)
+ANSWER_NOW = "Answer now from what you have found and thought so far, without more thinking or tools."
+# What the live status line says while a tool runs.
+TOOL_VERBS = {
+    "overview": "Reading today's overview",
+    "find_tickets": "Looking up tickets",
+    "get_ticket": "Reading a ticket",
+    "calendar": "Reading the calendar",
+    "time_report": "Reading the weekly sheet",
+    "translation_jobs": "Looking up translation jobs",
+    "work_codes": "Reading the work codes",
+    "timesheet": "Reading the timesheet",
+    "find_sessions": "Looking up sessions",
+}
 
 
 class ToolError(ValueError):
@@ -102,78 +120,37 @@ class Cancelled(Exception):
     pass
 
 
-class Trace:
-    """The steps of one answer as they happen, for the thinking section on the Assistant page:
-    the model's reasoning, the tools it used and the reply being written. The worker adds to
-    it while answering; the page reads copies with view() on the GUI thread."""
+# The record of one answer (integrations/trace.py); the page and older code call it Trace.
+Trace = T.Run
 
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.steps = []
-        self.version = 0
-        self.started = time.monotonic()
-        self.raw = ""  # this round's content, which may begin with inline <think> text
-        self.reasoned = False  # reasoning arrived separately this round
 
-    def _think(self, text):
-        if not self.steps or self.steps[-1]["kind"] != "think" or self.steps[-1].get("done"):
-            self.steps.append({"kind": "think", "text": ""})
-        self.steps[-1]["text"] += text
+def thinking_controls(level, caps):
+    """(request fields, cut_at) for a thinking level on a server with these capabilities (see
+    llm.Client.capabilities): a per-request budget when the server has one; for Quick without
+    one, thinking is ended at QUICK_BUDGET tokens and the answer asked for without it."""
+    caps = caps or {}
+    field = caps.get("budget_field") or ""
+    if level == "off" and caps.get("thinking_off"):
+        return {"chat_template_kwargs": {"enable_thinking": False}}, 0
+    if level == "quick":
+        if field:
+            return {field: T.QUICK_BUDGET}, 0
+        if caps.get("thinking_off"):
+            return {}, T.QUICK_BUDGET
+    if level == "deep" and field:
+        return {field: T.DEEP_BUDGET}, 0
+    return {}, 0
 
-    def delta(self, kind, text):
-        with self.lock:
-            if kind == "reasoning":
-                self.reasoned = True
-                self._think(text)
-            else:
-                self.raw += text
-            self.version += 1
 
-    def end_round(self, result):
-        """A model turn ended. Reasoning that was not streamed, or was written inline, becomes a
-        step, and so do words said before using tools; the next reasoning starts a new step."""
-        with self.lock:
-            inline = INLINE_THINKING.match(self.raw)
-            if not self.reasoned:
-                text = result.get("reasoning") or (inline.group(1) if inline else "")
-                text = re.sub(r"</?think>", "", text or "").strip()
-                if text:
-                    self._think(text)
-            if self.steps and self.steps[-1]["kind"] == "think":
-                self.steps[-1]["done"] = True
-            if result.get("tool_calls") and (result.get("content") or "").strip():
-                self.steps.append({"kind": "note", "text": result["content"].strip()})
-            self.raw, self.reasoned = "", False
-            self.version += 1
-
-    def tool(self, line):
-        with self.lock:
-            self.steps.append({"kind": "tool", "text": line})
-            self.version += 1
-
-    def view(self):
-        """(version, steps, reply so far, seconds) for the page; the steps are copies."""
-        with self.lock:
-            steps = [dict(step) for step in self.steps]
-            reply = self.raw
-            inline = INLINE_THINKING.match(reply)
-            if inline:
-                if not self.reasoned and inline.group(1).strip():
-                    steps.append({"kind": "think", "text": inline.group(1)})
-                reply = inline.group(2)
-            return self.version, steps, reply.strip(), time.monotonic() - self.started
-
-    def record(self):
-        """The steps to keep with the reply: texts shortened, and how long the answer took."""
-        with self.lock:
-            steps = []
-            for step in self.steps:
-                text = step["text"].strip()
-                if len(text) > MAX_STEP_TEXT:
-                    text = text[: MAX_STEP_TEXT - 1].rstrip() + "…"
-                if text:
-                    steps.append({"kind": step["kind"], "text": text})
-            return {"steps": steps, "seconds": round(time.monotonic() - self.started)}
+def levels(caps):
+    """The thinking levels this server can honour; Normal always."""
+    caps = caps or {}
+    found = {"normal"}
+    if caps.get("thinking_off"):
+        found |= {"off", "quick"}
+    if caps.get("budget_field"):
+        found |= {"quick", "deep"}
+    return [key for key, _ in T.LEVELS if key in found]
 
 
 def new_id():
@@ -1726,74 +1703,170 @@ def fit_history(history, budget=HISTORY_CHARS):
     return [shortened[i] for i in kept]
 
 
-def answer(client, history, snapshot, now_ms=None, cancelled=lambda: False, tools=None, notes="", trace=None):
+def answer(
+    client,
+    history,
+    snapshot,
+    now_ms=None,
+    cancelled=lambda: False,
+    tools=None,
+    notes="",
+    trace=None,
+    level="normal",
+    caps=None,
+    inspect=False,
+):
     """Run the model until it answers the latest owner message.
 
     history ends with that message. Returns {"messages": the new assistant and tool messages,
-    "proposals", "activity", "reply", "thinking": Trace.record()}. The answer is streamed into
-    trace as it comes. Nothing is written.
+    "proposals", "activity", "reply", "outcome", "run": the run's record}. The answer is
+    recorded in trace (a trace.Run) as it comes, at the thinking level asked for (see
+    thinking_controls). Nothing is written. Stop raises llm.Aborted, and a lost connection
+    llm.LocalModelError; the trace keeps what arrived before either.
     """
     trace = trace or Trace()
+    trace.client = client
     ctx = Context(snapshot, now_ms)
     names = tools or list(TOOLS)
-    messages = [system_message(ctx, notes)] + fit_history(history)
+    tool_list = schemas(names)
+    system = system_message(ctx, notes)
+    sent = fit_history(history)
+    trace.measure(system, history, sent, tool_list, notes)
+    extra, cut_at = thinking_controls(level, caps)
+    trace.cut_at = trace.cut_at or cut_at
+    off = thinking_controls("off", caps)[0]
+    if inspect:
+        trace.inspect = {
+            "system": system["content"],
+            "history": json.loads(json.dumps(sent, ensure_ascii=False)),
+            "tools": len(json.dumps(tool_list, ensure_ascii=False)),
+            "tool_names": list(names),
+            "extra": extra,
+            "responses": [],
+        }
+        client.capture = []
+    messages = [system] + sent
     added, activity = [], []
-    for _ in range(MAX_ROUNDS):
+    unreadable = 0
+    try:
+        for _ in range(MAX_ROUNDS):
+            if cancelled():
+                raise Cancelled()
+            if trace.take_answer_now():
+                return _answer_now(client, trace, messages, added, ctx, activity, off)
+            result = _ask(client, trace, messages, tool_list, extra)
+            if result is None:
+                trace.take_answer_now()
+                return _answer_now(client, trace, messages, added, ctx, activity, off)
+            if not result["tool_calls"]:
+                return _finish(result, added, ctx, activity, trace)
+            message = {
+                "role": "assistant",
+                "content": result["content"],
+                "tool_calls": [
+                    {
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": json.dumps(call["arguments"], ensure_ascii=False),
+                        },
+                    }
+                    for call in result["tool_calls"]
+                ],
+            }
+            messages.append(message)
+            added.append(message)
+            for call in result["tool_calls"]:
+                index = trace.tool_start(call["name"], call["arguments"], TOOL_VERBS.get(call["name"], ""))
+                made = len(ctx.proposals)
+                name = call["name"] if call["name"] in names else ""
+                output = (
+                    run_tool(ctx, name or call["name"], call["arguments"])
+                    if name
+                    else {"error": "Unknown tool."}
+                )
+                text = json.dumps(output, ensure_ascii=False, default=str)
+                if len(text) > MAX_TOOL_TEXT:
+                    text = text[:MAX_TOOL_TEXT] + " …(cut; ask for less)"
+                reply = {"role": "tool", "tool_call_id": call["id"], "content": text}
+                messages.append(reply)
+                added.append(reply)
+                line = activity_line(call["name"], call["arguments"], output)
+                activity.append(line)
+                trace.tool_end(index, line, output, [p["id"] for p in ctx.proposals[made:]])
+                if "_unreadable" in call["arguments"]:
+                    unreadable += 1
+            if unreadable >= MAX_UNREADABLE:
+                trace.note(
+                    "Stopped: %d tool requests could not be read, so the answer ends here." % unreadable,
+                    "warning",
+                )
+                return _finish({"content": UNREADABLE_REPLY}, added, ctx, activity, trace)
         if cancelled():
             raise Cancelled()
-        result = client.chat(messages, tools=schemas(names), on_delta=trace.delta)
-        trace.end_round(result)
-        if not result["tool_calls"]:
-            return _finish(result["content"], added, ctx, activity, trace)
-        message = {
-            "role": "assistant",
-            "content": result["content"],
-            "tool_calls": [
-                {
-                    "id": call["id"],
-                    "type": "function",
-                    "function": {
-                        "name": call["name"],
-                        "arguments": json.dumps(call["arguments"], ensure_ascii=False),
-                    },
-                }
-                for call in result["tool_calls"]
-            ],
-        }
-        messages.append(message)
-        added.append(message)
-        for call in result["tool_calls"]:
-            name = call["name"] if call["name"] in names else ""
-            output = (
-                run_tool(ctx, name or call["name"], call["arguments"]) if name else {"error": "Unknown tool."}
-            )
-            text = json.dumps(output, ensure_ascii=False, default=str)
-            if len(text) > MAX_TOOL_TEXT:
-                text = text[:MAX_TOOL_TEXT] + " …(cut; ask for less)"
-            reply = {"role": "tool", "tool_call_id": call["id"], "content": text}
-            messages.append(reply)
-            added.append(reply)
-            line = activity_line(call["name"], call["arguments"], output)
-            activity.append(line)
-            trace.tool(line)
-    if cancelled():
-        raise Cancelled()
-    # Too many rounds: ask for an answer from what was found so far.
-    messages.append({"role": "user", "content": "Answer now from what you found, without more tools."})
-    result = client.chat(messages, on_delta=trace.delta)
+        # Too many rounds: ask for an answer from what was found so far.
+        trace.note("Stopped using tools after %d rounds and answered from what it found." % MAX_ROUNDS)
+        if trace.take_answer_now():
+            return _answer_now(client, trace, messages, added, ctx, activity, off)
+        messages.append({"role": "user", "content": "Answer now from what you found, without more tools."})
+        result = _ask(client, trace, messages, None, extra, final=True)
+        if result is None:
+            trace.take_answer_now()
+            return _answer_now(client, trace, messages[:-1], added, ctx, activity, off)
+        return _finish(result, added, ctx, activity, trace)
+    except (Cancelled, llm.Aborted):
+        trace.finish("stopped")
+        raise
+    except llm.LocalModelError as exc:
+        trace.finish("interrupted" if trace.received() else "failed", str(exc))
+        raise
+
+
+def _ask(client, trace, messages, tools, extra, final=False):
+    """One model round; None when it was cut short to answer now."""
+    trace.begin_round(final)
+    try:
+        result = client.chat(messages, tools=tools, on_event=trace.event, extra=extra)
+    except llm.Cut:
+        trace.end_round(cut=True)
+        return None
+    finally:
+        trace.keep_capture(client)
     trace.end_round(result)
-    return _finish(result["content"], added, ctx, activity, trace)
+    return result
 
 
-def _finish(content, added, ctx, activity, trace):
+def _answer_now(client, trace, messages, added, ctx, activity, off):
+    """Ask again for the answer, without thinking (when the server can switch it off) and
+    without tools, from what the answer had found and thought so far."""
+    thought = trace.thinking_so_far()
+    note = ANSWER_NOW
+    if thought:
+        note = "Your thinking so far, cut short:\n<thinking>\n" + thought + "\n</thinking>\n" + note
+    trace.note(
+        "Thinking was cut at the Quick level's budget; answering from it now."
+        if trace.answer_now == "budget"
+        else "You asked for the answer now" + (", so it answers without more thinking." if off else ".")
+    )
+    trace.phase_now("answering")
+    result = _ask(client, trace, messages + [{"role": "user", "content": note}], None, off, final=True)
+    return _finish(result or {"content": ""}, added, ctx, activity, trace)
+
+
+def _finish(result, added, ctx, activity, trace):
+    content = (result.get("content") or "").strip()
     reply = content or ("I proposed the changes below." if ctx.proposals else "I have no answer to that.")
+    outcome = "length" if result.get("finish_reason") == "length" else "answered"
+    trace.finish(outcome)
     added.append({"role": "assistant", "content": reply})
     return {
         "messages": added,
         "proposals": ctx.proposals,
         "activity": activity,
         "reply": reply,
-        "thinking": trace.record(),
+        "outcome": outcome,
+        "run": trace.record(),
     }
 
 

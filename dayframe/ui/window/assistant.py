@@ -493,7 +493,15 @@ class AssistantPage:
         now = int(time.time() * 1000)
         # The steps go with the reply, folded; an answer that was stopped or failed keeps the
         # steps it got to.
-        thinking = result.get("thinking") or job["trace"].record()
+        record = result.get("run") or job["trace"].record()
+        thinking = {
+            "steps": [
+                {"kind": s["kind"], "text": s["text"]}
+                for s in record["steps"]
+                if s["kind"] in ("think", "tool", "note")
+            ],
+            "seconds": round(record["seconds"]),
+        }
         if thinking["steps"]:
             chat["items"].append({"type": "thinking", "id": str(uuid.uuid4()), **thinking})
         if result.get("cancelled"):
