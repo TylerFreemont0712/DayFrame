@@ -36,6 +36,7 @@ from ...core import reminders as R
 from ...core import ticket_stats as S
 from ...core import workcodes as WC
 from ..code_dialogs import confirm
+from ..project_filter import ProjectFilterButton
 from ..status import add_status_icons, status_icon
 from ..theme import CURRENT as C, due_color, icon
 from ..ticket_editor import TicketEditor
@@ -159,12 +160,14 @@ class TicketsPage:
             l.addWidget(b)
         l.addWidget(label("VIEWS", "muted"))
         tickets = [t for t in self.data["ticket"] if not t["archived"]]
+        hidden = self.hidden_projects()
+        counted = self.shown_tickets(tickets) if not self.tickets_project else tickets
         by_id = {t["id"]: t for t in self.data["ticket"]}
         today = D.day_key(self.data["settings"]["timezone"])
         week_start = D.day_bounds(S.P.sunday(today).isoformat(), self.data["settings"]["timezone"])[0]
         views = counted_list(
             [
-                (key, title, len(S.quick_filter(key, tickets, by_id, today, week_start)))
+                (key, title, len(S.quick_filter(key, counted, by_id, today, week_start)))
                 for key, title in S.QUICK_VIEWS
             ],
             self.tickets_quick,
@@ -178,10 +181,17 @@ class TicketsPage:
             if p["archived"]:
                 continue
             count = sum(t["project_id"] == p["id"] and t["status"] != "done" for t in tickets)
-            entries.append((p["id"], p["name"], count, icon("folder", project_color(p["id"]).name())))
+            # A hidden project keeps its row, so its tickets are one click away (Projects shown).
+            mark = icon("eye-slash") if p["id"] in hidden else icon("folder", project_color(p["id"]).name())
+            entries.append((p["id"], p["name"], count, mark))
         projects = counted_list(entries, self.tickets_project, "Filter by project", grow=True)
+        for index in range(projects.count()):
+            item = projects.item(index)
+            if item.data(Qt.UserRole) in hidden:
+                item.setToolTip("Hidden from All projects · click to show its tickets")
         projects.itemClicked.connect(lambda item: self.choose_tickets_project(item.data(Qt.UserRole)))
         l.addWidget(projects, 1)
+        l.addWidget(ProjectFilterButton(self))
 
     def change_tickets_view(self, view):
         if self.tickets_view != view and self.leave_editor():
@@ -253,6 +263,8 @@ class TicketsPage:
         ]
         if self.tickets_project:
             tickets = [t for t in tickets if t["project_id"] == self.tickets_project]
+        else:
+            tickets = self.shown_tickets(tickets, keep=running)
         if self.tickets_search:
             needle = self.tickets_search.casefold()
             tickets = [t for t in tickets if needle in self.ticket_haystack(t)]
@@ -269,14 +281,16 @@ class TicketsPage:
             QTimer.singleShot(250, lambda: self.tickets_search == text and self.refresh_page())
 
         search.textChanged.connect(apply)
-        scope = self.project_name(self.tickets_project) if self.tickets_project else "All projects"
+        scope = self.tickets_scope()
+        hidden = self.hidden_projects() if not self.tickets_project else set()
         tracked_today = sum(
             min(e["end_at"], int(time.time() * 1000)) - e["start_at"]
             for e in self.data["entry"]
             if D.day_key(zone, e["start_at"]) == today
             and (
-                not self.tickets_project
-                or (by_id.get(e["ticket_id"]) or {}).get("project_id") == self.tickets_project
+                (by_id.get(e["ticket_id"]) or {}).get("project_id") == self.tickets_project
+                if self.tickets_project
+                else (by_id.get(e["ticket_id"]) or {}).get("project_id") not in hidden
             )
         )
         summary = (
@@ -285,7 +299,9 @@ class TicketsPage:
             + D.short_time(tracked_today)
             + " tracked today"
         )
-        pl.addWidget(row(label(scope, "section"), label(summary, "muted"), None, search))
+        pl.addWidget(
+            row(label(scope, "section"), label(summary, "muted"), None, ProjectFilterButton(self), search)
+        )
         for key, name, hint in S.CURRENT_GROUPS:
             items = groups[key]
             pl.addWidget(
@@ -315,6 +331,8 @@ class TicketsPage:
         result = S.quick_filter(self.tickets_quick, tickets, by_id, today, week_start)
         if self.tickets_project:
             result = [t for t in result if t["project_id"] == self.tickets_project]
+        else:
+            result = self.shown_tickets(result)
         if self.tickets_status != "any":
             result = [t for t in result if t["status"] == self.tickets_status]
         if self.tickets_priority != "any":
@@ -323,6 +341,13 @@ class TicketsPage:
             needle = self.tickets_search.casefold()
             result = [t for t in result if needle in self.ticket_haystack(t)]
         return result
+
+    def tickets_scope(self):
+        """The heading for the projects shown: one project, or All projects and how many are hidden."""
+        if self.tickets_project:
+            return self.project_name(self.tickets_project)
+        hidden = len(self.hidden_projects())
+        return "All projects" + (" · %d hidden" % hidden if hidden else "")
 
     def ticket_haystack(self, t):
         return " ".join(
@@ -340,25 +365,31 @@ class TicketsPage:
         today = D.day_key(zone)
         now = int(time.time() * 1000)
         snapshot = dict(self.data)
-        if self.tickets_project:
+        hidden = self.hidden_projects()
+        if self.tickets_project or hidden:
+
+            def inside(project_id):
+                return (
+                    project_id == self.tickets_project if self.tickets_project else project_id not in hidden
+                )
+
             snapshot = {
                 **self.data,
-                "ticket": [t for t in self.data["ticket"] if t["project_id"] == self.tickets_project],
+                "ticket": [t for t in self.data["ticket"] if inside(t["project_id"])],
                 "entry": [
                     e
                     for e in self.data["entry"]
-                    if (self.find_ticket(e["ticket_id"]) or {}).get("project_id") == self.tickets_project
+                    if inside((self.find_ticket(e["ticket_id"]) or {}).get("project_id"))
                 ],
             }
         stats = S.overview(snapshot, today, zone, now)
         page, pl = column(spacing=10)
-        scope = self.project_name(self.tickets_project) if self.tickets_project else "All projects"
         pl.addWidget(
             row(
-                label(scope, "section"),
+                label(self.tickets_scope(), "section"),
                 label("week of " + stats["week_start"], "muted"),
                 None,
-                label("Personal workspace · everything is assigned to you until Teams arrive", "muted"),
+                ProjectFilterButton(self),
             )
         )
         tiles = QGridLayout()

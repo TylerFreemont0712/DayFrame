@@ -93,6 +93,9 @@ DEFAULTS = {
     # Map view per project on this device: collapsed and hidden section ids.
     "mapCollapsed": {},
     "mapHidden": {},
+    # Projects whose tickets stay out of the "All projects" lists on this device (Tickets,
+    # Home). Picking the project itself still shows them.
+    "hiddenProjects": [],
 }
 # Saved alongside the defaults but without a default value.
 OPTIONAL = {
@@ -262,6 +265,8 @@ def validate(patch):
     for key in ("mapCollapsed", "mapHidden"):
         if key in patch and not _id_lists(patch[key]):
             raise ValueError("Invalid map view.")
+    if "hiddenProjects" in patch and not _ids(patch["hiddenProjects"]):
+        raise ValueError("Invalid hidden projects.")
     for key in ("repoPaths", "activeChangesets"):
         if key in patch and not _string_map(patch[key]):
             raise ValueError("Invalid " + key + ".")
@@ -338,6 +343,16 @@ def _clock(value):
     hours, minutes = value[:2], value[3:]
     digits = (hours + minutes).isascii() and (hours + minutes).isdigit()
     return digits and int(hours) < 24 and int(minutes) < 60
+
+
+def _ids(value):
+    """A list of different record ids."""
+    return (
+        isinstance(value, list)
+        and len(value) <= 500
+        and len(set(value)) == len(value)
+        and all(isinstance(x, str) and 0 < len(x) <= 120 for x in value)
+    )
 
 
 def _id_lists(value):

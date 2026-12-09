@@ -70,6 +70,7 @@ class MapWindow(QWidget):
         self.selected = None
         self.actions = []
         self.edited = []
+        self.opened = []
         self.data = {
             "ticket": [ticket("a"), ticket("b"), ticket("c")],
             "section": [
@@ -121,6 +122,9 @@ class MapWindow(QWidget):
 
     def edit_section(self, section):
         self.edited.append(section["id"])
+
+    def open_ticket_details(self, ticket_id):
+        self.opened.append(ticket_id)
 
 
 class MapUiTests(unittest.TestCase):
@@ -427,6 +431,19 @@ class MapUiTests(unittest.TestCase):
         self.window.undo_action()
         restored = self.window.actions[-1][1]["records"]
         self.assertTrue(any(r["kind"] == "placement" and r["data"]["x"] == 300 for r in restored))
+
+    def test_double_click_on_a_card_opens_its_ticket_page(self):
+        view = self.show_map()
+        node = view.nodes["a"]
+        # The middle of the card's title row, away from its badges.
+        at = view.mapFromScene(node.sceneBoundingRect().topLeft() + QPointF(24, 12))
+        QTest.mouseDClick(view.viewport(), Qt.LeftButton, pos=at)
+        QTest.mouseRelease(view.viewport(), Qt.LeftButton, pos=at)
+        settle()
+        self.assertEqual(self.window.opened, ["a"])
+        # A double-click is not a drag, a hold or a move.
+        self.assertEqual(self.window.actions, [])
+        self.assertEqual(self.window.data["placement"][0]["manual"], 0)
 
     def test_double_click_on_canvas_names_a_new_section_in_place(self):
         view = self.show_map()

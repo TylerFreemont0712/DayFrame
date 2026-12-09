@@ -34,6 +34,25 @@ class RecordLookups:
             self.__dict__["_next_work_day"] = cached
         return planning.due_mark(t, today, cached[2])
 
+    def hidden_projects(self):
+        """Projects whose tickets this device keeps out of "All projects" lists (existing ones)."""
+        hidden = set(self.data["settings"].get("hiddenProjects") or [])
+        return {p["id"] for p in self.data["project"] if p["id"] in hidden}
+
+    def shown_tickets(self, tickets, keep=""):
+        """tickets without those of hidden projects; keep (such as the timer's ticket) stays."""
+        hidden = self.hidden_projects()
+        if not hidden:
+            return list(tickets)
+        return [t for t in tickets if t["project_id"] not in hidden or t["id"] == keep]
+
+    def set_hidden_projects(self, project_ids):
+        """Keep these projects' tickets out of "All projects" lists on this device."""
+        known = {p["id"] for p in self.data["project"]}
+        hidden = sorted(set(project_ids) & known)
+        if hidden != sorted(self.data["settings"].get("hiddenProjects") or []):
+            self.execute("settings.save", {"hiddenProjects": hidden})
+
     def project_name(self, project_id):
         return next((p["name"] for p in self.data["project"] if p["id"] == project_id), "Project")
 

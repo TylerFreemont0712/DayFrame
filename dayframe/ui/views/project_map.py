@@ -585,11 +585,27 @@ class TicketNode(QGraphicsObject):
             return
         self.view.finish_hover("ticket", self.ticket["id"], event.scenePos(), self)
 
+    def mouseDoubleClickEvent(self, event):
+        """Double-click opens the ticket's page; the press it began is not a drag or a hold."""
+        if event.button() != Qt.LeftButton or self.on_badge(event.pos()):
+            super().mouseDoubleClickEvent(event)
+            return
+        event.accept()
+        self.view.clear_hover()
+        self.view.reset_drag()
+        window, ticket_id = self.view.window, self.ticket["id"]
+        if hasattr(window, "open_ticket_details"):
+            # Deferred: opening the page rebuilds the window, which deletes this card.
+            QTimer.singleShot(0, lambda: window.open_ticket_details(ticket_id))
+
     def contextMenuEvent(self, event):
         menu = QMenu()
         w = self.view.window
         t = self.ticket
-        menu.addAction("Open ticket", lambda: w.select_ticket(t["id"]))
+        menu.addAction(
+            "Open ticket page", lambda: QTimer.singleShot(0, lambda: w.open_ticket_details(t["id"]))
+        )
+        menu.addAction("Show in inspector", lambda: w.select_ticket(t["id"]))
         if self.code:
             menu.addAction("Open in Code", lambda: QTimer.singleShot(0, lambda: w.open_code(t["id"])))
         menu.addAction(

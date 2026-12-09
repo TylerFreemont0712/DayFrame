@@ -6,6 +6,7 @@ from datetime import date, timedelta
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QSizePolicy, QSplitter, QTabWidget
 from ...core import domain as D, planning as P
+from ..project_filter import ProjectFilterButton
 from ..status import status_label
 from ..theme import CURRENT as C, icon
 from ..views.agenda import Agenda
@@ -163,7 +164,7 @@ class TodayPage:
         line.layout().setStretch(1, 1)
         fl.addWidget(line)
         self.home_focus_update()
-        tickets = [t for t in self.data["ticket"] if not t["archived"]]
+        tickets = self.shown_tickets(t for t in self.data["ticket"] if not t["archived"])
         open_ = [t for t in tickets if t["status"] != "done"]
         start, end = D.day_bounds(today, self.data["settings"]["timezone"])
         figures = [
@@ -215,7 +216,15 @@ class TodayPage:
             self.navigate("Tickets")
 
     def home_tasks(self, layout, today):
-        for title, group in P.home_groups(self.data, today):
+        # Projects hidden from All projects stay off Home's lists too (Projects shown).
+        hidden = self.hidden_projects()
+        data = self.data
+        if hidden:
+            timer = next((x for x in data["timer"] if x["id"] == "active"), None) or {}
+            data = {**data, "ticket": self.shown_tickets(data["ticket"], keep=timer.get("ticket_id") or "")}
+            count = "%d project%s hidden" % (len(hidden), "" if len(hidden) == 1 else "s")
+            layout.addWidget(row(label(count, "muted"), None, ProjectFilterButton(self)))
+        for title, group in P.home_groups(data, today):
             if not group and title in (D.STATUS_NAMES["ready"], "Recent tickets"):
                 continue
             layout.addWidget(row(label(title, "section"), label(str(len(group)), "count"), None))
