@@ -2797,6 +2797,27 @@ def chat_title(text):
     return preview(line, 60) or "New chat"
 
 
+# Questions an empty conversation about one ticket offers (Ask the Assistant, D-109).
+TICKET_SUGGESTIONS = (
+    "Summarize this ticket, its comments and files",
+    "What is left to do, and what is in the way?",
+    "Draft a short status update I can send",
+    "Suggest a checklist for the rest of the work",
+)
+
+
+def ticket_note(snapshot, ticket_id):
+    """The system note for a conversation about one ticket, or "" when the ticket is gone."""
+    ctx = Context(snapshot)
+    t = next((x for x in ctx.records("ticket", True) if x["id"] == ticket_id), None)
+    if not t:
+        return ""
+    return (
+        "This conversation is about ticket %s “%s”: “this ticket” and “it” mean that ticket unless the "
+        "owner says otherwise. Read it with get_ticket before answering about it." % (ctx.key(t), t["title"])
+    )
+
+
 def proposal_notes(proposals, limit=12):
     """What became of earlier proposals, so the model does not propose them again."""
     names = {

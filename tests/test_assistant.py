@@ -1570,6 +1570,56 @@ class WindowTests(unittest.TestCase):
         # The model that answered is kept apart from the choice, for the note when it changes.
         self.assertEqual(self.s.chat(first)["model"], "test-model@long")
 
+    def test_ask_the_assistant_about_a_ticket_from_its_page_and_the_inspector(self):
+        from PySide6.QtWidgets import QPushButton
+
+        def visible(text=None, name=None):
+            return [
+                b
+                for b in self.w.findChildren(QPushButton)
+                if b.isVisible()
+                and (text is None or b.text() == text)
+                and (name is None or b.objectName() == name)
+            ]
+
+        self.w.open_ticket_details(self.report["id"])
+        self.settle()
+        (ask,) = visible("Ask")
+        ask.click()
+        self.wait(lambda: self.w.page == "Assistant")
+        chat = self.w.assistant_chat
+        self.assertEqual((chat["ticket_id"], chat["items"]), (self.report["id"], []))
+        (about,) = visible(name="assistantTicket")
+        key = self.w.ticket_key(self.report)
+        self.assertEqual(about.text(), "About " + key + " · Quarterly report")
+        for text in A.TICKET_SUGGESTIONS:
+            self.assertEqual(len(visible(text)), 1, text)
+        # Asking again about the same ticket keeps the empty conversation.
+        self.w.ask_about_ticket(self.report["id"])
+        self.assertIs(self.w.assistant_chat, chat)
+        self.settle()
+
+        self.fake.script = [{"content": "It is a quarterly finance report."}]
+        visible(A.TICKET_SUGGESTIONS[0])[0].click()
+        self.wait(lambda: self.w.assistant_job is None)
+        system = self.fake.requests[-1]["messages"][0]["content"]
+        self.assertIn("This conversation is about ticket WRK-" + self.report["id"][:6].upper(), system)
+        stored = self.s.chat(chat["id"])
+        self.assertEqual(stored["title"], A.chat_title(key + ": " + A.TICKET_SUGGESTIONS[0]))
+        self.assertEqual(stored["ticket_id"], self.report["id"])
+
+        # From the inspector's More menu, a new conversation about another ticket.
+        other = next(t for t in self.w.data["ticket"] if t["title"] == "Fix login page")
+        self.w.navigate("Projects")
+        self.w.select_ticket(other["id"])
+        self.settle()
+        actions = [a for b in visible("More") if b.menu() for a in b.menu().actions()]
+        (action,) = [a for a in actions if a.text() == "Ask the Assistant about it"]
+        action.trigger()
+        self.wait(lambda: self.w.page == "Assistant")
+        self.assertEqual(self.w.assistant_chat["ticket_id"], other["id"])
+        self.assertIsNot(self.w.assistant_chat, chat)
+
     def test_a_vision_model_sees_a_shrunken_screenshot_from_the_window(self):
         from dayframe.ui.window.assistant import PICTURE_SIDE, TicketFiles
         from PySide6.QtGui import QImage

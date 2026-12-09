@@ -769,7 +769,9 @@ class TicketsPage:
             ),
             button("Schedule", lambda: self.schedule_ticket(t), "calendar-plus"),
             button("Code", lambda: self.open_code(t["id"]), "code"),
+            button("Ask", lambda: QTimer.singleShot(0, lambda: self.ask_about_ticket(t["id"])), "robot"),
         ]
+        actions[-1].setToolTip("Ask the Assistant about this ticket: its comments, files and time")
         actions[0].setEnabled(not self.ticket_editing)
         if t["status"] == "done":
             actions.append(button("Reopen", lambda: self.set_ticket_status(t, "ready"), "undo"))

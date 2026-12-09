@@ -426,11 +426,21 @@ class AssistantPage:
                 focus = label(mode["name"] + " mode: " + mode["about"], "muted")
                 focus.setWordWrap(True)
                 body.addWidget(focus)
+            about = self.chat_ticket(chat)
+            if about:
+                ticket = button(
+                    "About " + self.ticket_key(about) + " · " + about["title"],
+                    lambda _=False, i=about["id"]: self.open_ticket_details(i),
+                    "ticket-alt",
+                )
+                ticket.setObjectName("assistantTicket")
+                ticket.setToolTip("The assistant answers about this ticket; click to open its page.")
+                body.addWidget(row(ticket, None))
             suggestions = QWidget()
             suggestions.setObjectName("assistantSuggestions")
             flow = FlowLayout(suggestions)
             flow.setSpacing(6)
-            for text in mode["suggestions"]:
+            for text in A.TICKET_SUGGESTIONS if about else mode["suggestions"]:
                 # A suggestion ending in a space is the start of a question: it goes in the box.
                 action = (
                     (lambda _=False, t=text: self.start_assistant_message(t))
@@ -1207,6 +1217,27 @@ class AssistantPage:
         self.assistant_editing = None
         self.refresh_page()
 
+    def ask_about_ticket(self, ticket_id):
+        """Open a new conversation about one ticket (D-109): the model is told which ticket
+        "this" is, and the empty conversation offers questions about it."""
+        if not self.data or not any(t["id"] == ticket_id for t in self.data["ticket"]):
+            return
+        chat = self.assistant_chat
+        if not (chat and not chat["items"] and chat.get("ticket_id") == ticket_id):
+            self.assistant_chat = new_chat("", (chat or {}).get("use_model", ""))
+            self.assistant_chat["ticket_id"] = ticket_id
+        self.assistant_find = None
+        self.assistant_editing = None
+        if self.page != "Assistant":
+            self.navigate("Assistant")
+        else:
+            self.refresh_page()
+
+    def chat_ticket(self, chat):
+        """The ticket a conversation is about, or None."""
+        ticket_id = (chat or {}).get("ticket_id")
+        return next((t for t in self.data["ticket"] if t["id"] == ticket_id), None) if ticket_id else None
+
     def shortcut_new_chat(self):
         """Ctrl+Shift+O: a new conversation, opening the Assistant page from anywhere."""
         if not self.data:
@@ -1579,7 +1610,8 @@ class AssistantPage:
         chat["messages"].append({"role": "user", "content": text})
         chat["items"].append({"type": "user", "text": text, "at": now})
         if chat["title"] == "New chat":
-            chat["title"] = A.chat_title(text)
+            about = self.chat_ticket(chat)
+            chat["title"] = A.chat_title((self.ticket_key(about) + ": " if about else "") + text)
         self.assistant_draft = ""
         self.save_chat(chat)
         self.ask_assistant(chat, client)
@@ -1694,7 +1726,13 @@ class AssistantPage:
         mode = A.mode_of(chat)
         tools = A.mode_tools(mode)
         notes = "\n\n".join(
-            n for n in (A.MODES[mode]["notes"], A.proposal_notes(A.shown_proposals(chat))) if n
+            n
+            for n in (
+                A.MODES[mode]["notes"],
+                A.ticket_note(snapshot, chat["ticket_id"]) if chat.get("ticket_id") else "",
+                A.proposal_notes(A.shown_proposals(chat)),
+            )
+            if n
         )
         inspect = settings["aiInspector"]
         vault = self.assistant_vault()

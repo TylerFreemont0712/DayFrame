@@ -159,6 +159,11 @@ class InspectorMixin:
             icon("external-link-alt"), "Open details page", lambda: self.open_ticket_details(t["id"])
         )
         more.addAction(
+            icon("robot"),
+            "Ask the Assistant about it",
+            lambda: QTimer.singleShot(0, lambda: self.ask_about_ticket(t["id"])),
+        )
+        more.addAction(
             icon("sitemap"),
             "Add follow-ups from a template…",
             lambda: QTimer.singleShot(

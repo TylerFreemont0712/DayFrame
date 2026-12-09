@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Ask the Assistant about a ticket: Ask on the ticket page (or in the inspector's More menu) opens a conversation about it, with questions such as a summary of its comments and files or a status update.
 - The Assistant reads the files on a ticket: get_ticket lists them with its comments' screenshots, and it reads the text of Word, Excel, PowerPoint, PDF, text, CSV, subtitle and XLIFF files a piece at a time or from a word it looks for. A model with vision (its mmproj file beside it in LLMLauncher's models folder) also looks at images and screenshots, which are sent with that answer only. PDF text needs the new pypdf dependency.
 - Pick the local AI's model per conversation in the Assistant header: every model LLMLauncher offers is listed, each mode (fast, long, max) as its own entry with LLMLauncher's note on it, and ● marks the one in memory. Choosing one loads it right away, and a new chat starts with the same choice.
 - Connect tickets to the timesheet's codes: a ticket can have its own PJCD as well as its 業務CD (Edit, or the local AI), and its page shows the codes its sessions book and where they come from. A code in Time > Work codes… can name labels, so every ticket labelled meeting books your meeting 業務CD unless the ticket or session says otherwise; meeting is now a preset label. The database moves to schema 16; update the hub before syncing.
