@@ -296,6 +296,16 @@ class InspectorMixin:
                 )
             links += [None, button("Remove", lambda: jump(lambda: self.remove_block(existing)), "trash-alt")]
             d.layout.addWidget(row(*links))
+            # Done work goes on the timesheet with the times above (D-112).
+            finish = button("Complete work", None, "check")
+            finish.setToolTip(
+                "Save these times, put them on the timesheet as a session of this ticket under its "
+                "codes and take the block off the calendar. A running timer gives up the overlapping "
+                "time. Ctrl+Z undoes it."
+            )
+            completing = []
+            finish.clicked.connect(lambda: (completing.append(True), d.accept()))
+            d.layout.addWidget(row(finish, label("Adds this time to the timesheet", "muted"), None))
         d.finish_form()
         if d.exec() == QDialog.Accepted:
             payload = {
@@ -310,6 +320,8 @@ class InspectorMixin:
             if self.execute("block.save", payload) and existing:
                 self.undo_action = lambda: self.execute("block.save", {"id": existing["id"], **before})
                 self.toast.setText("Work block saved · Ctrl+Z to undo")
+                if completing:
+                    self.complete_work("block", existing["id"])
 
     def remove_block(self, block):
         """Remove a planned work block, with Undo; it stays archived so other devices follow."""

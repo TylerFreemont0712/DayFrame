@@ -30,7 +30,14 @@ class CaptureMixin:
                     "id": existing["id"],
                     **D.changes(existing, {key: value for key, value in p.items() if key != "id"}),
                 }
-                result = self.store.command(k + ".save", p)
+                owner = d.event_owner if k == "event" else None
+                fields = d.ticket_fields() if owner else {}
+                changed = {key: value for key, value in fields.items() if owner.get(key) != value}
+                if changed:
+                    # The event and the ticket it is change together (D-112).
+                    result = self.store.command("event.edit", {"event": p, "ticket": changed})
+                else:
+                    result = self.store.command(k + ".save", p)
             elif k == "ticket":
                 capture = {"ticket": p, "section_id": section}
                 if d.schedule():
@@ -39,7 +46,8 @@ class CaptureMixin:
             else:
                 make, project = d.event_ticket()
                 result = self.store.command(
-                    "event.capture", {"event": p, "project_id": project, "ticket": make}
+                    "event.capture",
+                    {"event": p, "project_id": project, "ticket": make, "fields": d.ticket_fields()},
                 )
             self.data = self.store.snapshot()
             d.snapshot = self.data
@@ -55,6 +63,8 @@ class CaptureMixin:
             QTimer.singleShot(0, lambda: self.delete_event(existing["id"]))
         if d.open_ticket_requested and existing:
             QTimer.singleShot(0, lambda: self.open_ticket_details(existing["ticket_id"]))
+        if d.complete_requested and existing and d.saved_count:
+            QTimer.singleShot(0, lambda: self.complete_work("event", existing["id"]))
         if d.make_ticket_requested and existing:
             QTimer.singleShot(0, lambda: self.make_event_tickets([existing["id"]]))
         if d.archive_requested and existing:

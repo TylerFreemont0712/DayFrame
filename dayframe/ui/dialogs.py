@@ -50,6 +50,8 @@ class AddDialog(FormDialog):
         # Set when an existing event's dialog closes to open, or make, the ticket it is (D-110).
         self.open_ticket_requested = False
         self.make_ticket_requested = False
+        # Set when Complete event saved the dialog: put the event's time on the timesheet (D-112).
+        self.complete_requested = False
         self.submit_handler = None
         self.saved_count = 0
         self.preset_label = ""
@@ -210,20 +212,49 @@ class AddDialog(FormDialog):
         )
         self.form.addRow("Event type", self.event_type)
         # A work event is also a ticket (D-110), in the Calendar project unless another is chosen.
+        # The event's dialog edits that ticket's project, stage, priority and labels (D-112).
         live = [p for p in self.projects if not p["archived"] and not p.get("deleted_at")]
-        calendar = next((p for p in self.projects if p["id"] == D.CALENDAR_PROJECT), None)
-        choices = []
-        if not calendar:
-            choices.append(("", "Calendar (a new project)"))
-        choices += [(p["id"], p["name"]) for p in sorted(live, key=lambda p: p["id"] != D.CALENDAR_PROJECT)]
-        choices.append(("none", "No ticket, calendar only"))
-        self.event_project = combo(choices, values.get("event_project", choices[0][0]))
+        live.sort(key=lambda p: p["id"] != D.CALENDAR_PROJECT)
+        owner_id = self.existing.get("ticket_id")
+        self.event_owner = next(
+            (t for t in snapshot.get("ticket", []) if owner_id and t["id"] == owner_id), None
+        )
+        if self.event_owner and self.event_owner.get("archived"):
+            self.event_owner = None
+        if self.event_owner:
+            choices = [(p["id"], p["name"]) for p in live]
+            if self.event_owner["project_id"] not in [c[0] for c in choices]:
+                choices.insert(0, (self.event_owner["project_id"], "Current project"))
+            chosen = self.event_owner["project_id"]
+        else:
+            calendar = next((p for p in self.projects if p["id"] == D.CALENDAR_PROJECT), None)
+            choices = [] if calendar else [("", "Calendar (a new project)")]
+            choices += [(p["id"], p["name"]) for p in live]
+            choices.append(("none", "No ticket, calendar only"))
+            chosen = values.get("event_project", choices[0][0])
+        self.event_project = combo(choices, chosen)
         self.event_project.setAccessibleName("Ticket project")
         self.event_project.setToolTip(
             "Meetings, appointments, work sessions and other events are also tickets, so time, "
             "comments, files and codes work on them as on any ticket."
         )
-        self.form.addRow("Ticket in", self.event_project)
+        self.form.addRow("Project" if self.event_owner else "Ticket in", self.event_project)
+        # The ticket's stage, priority and labels sit with its project, below the event type.
+        owner = self.event_owner or {}
+        self.event_status = add_status_icons(
+            combo([(k, D.STATUS_NAMES[k]) for k in D.STATUSES], owner.get("status", "inbox"))
+        )
+        self.event_status.setAccessibleName("Ticket status")
+        self.event_priority = combo([(x, x.title()) for x in D.PRIORITIES], owner.get("priority", "medium"))
+        self.event_priority.setAccessibleName("Ticket priority")
+        self.event_workflow = row(self.event_status, label("Priority", "muted"), self.event_priority)
+        self.form.addRow("Status", self.event_workflow)
+        self.event_labels = LabelsEditor(", ".join(owner.get("labels", [])), label_choices(snapshot))
+        self.event_labels.setAccessibleName("Ticket labels")
+        self.event_labels.labelsChanged.connect(
+            lambda _: QTimer.singleShot(0, self.fit_to_contents) if self.isVisible() else None
+        )
+        self.form.addRow("Labels", self.event_labels)
         self.end_date = QDateEdit(QDate.fromString(values.get("end_date") or day, "yyyy-MM-dd"))
         self.end_date.setCalendarPopup(True)
         self.end_date.setDisplayFormat("yyyy-MM-dd")
@@ -291,6 +322,10 @@ class AddDialog(FormDialog):
             ticket = self.buttons.addButton("Make it a ticket", QDialogButtonBox.ActionRole)
             ticket.setToolTip("Make this work event a ticket in the Calendar project")
             ticket.clicked.connect(lambda: self.request("make_ticket_requested"))
+        self.complete = None
+        if existing and existing.get("event_type") in D.TICKET_EVENT_TYPES:
+            self.complete = self.buttons.addButton("Complete event", QDialogButtonBox.ActionRole)
+            self.complete.clicked.connect(self.request_complete)
         if existing:
             archive = self.buttons.addButton("Archive event", QDialogButtonBox.ActionRole)
             archive.clicked.connect(self.request_archive)
@@ -300,10 +335,12 @@ class AddDialog(FormDialog):
         self.more.toggled.connect(self.visibility)
         self.dated.toggled.connect(self.visibility)
         self.timed.toggled.connect(self.visibility)
+        self.yearly.toggled.connect(self.visibility)
         self.major.toggled.connect(self.countdown_changed)
         self.date.dateChanged.connect(self.start_date_changed)
         self.event_type.currentIndexChanged.connect(self.type_changed)
         self.event_type.currentIndexChanged.connect(self.visibility)
+        self.event_project.currentIndexChanged.connect(self.visibility)
         self.project.currentIndexChanged.connect(self.project_changed)
         self.parent_ticket.currentIndexChanged.connect(self.update_summary)
         self.section.currentIndexChanged.connect(self.update_summary)
@@ -341,6 +378,38 @@ class AddDialog(FormDialog):
     def request(self, flag):
         setattr(self, flag, True)
         self.reject()
+
+    def request_complete(self):
+        self.complete_requested = True
+        self.submit()
+        if self.isVisible():
+            # The form did not save, so nothing is completed.
+            self.complete_requested = False
+
+    def ticket_event(self):
+        """Whether the event shown is, or will be when saved, a ticket."""
+        if self.kind.currentData() != "event":
+            return False
+        if self.existing:
+            return bool(self.event_owner)
+        make, _ = self.event_ticket()
+        return make
+
+    def ticket_fields(self):
+        """The ticket fields the dialog sets on an event's ticket: stage, priority and labels,
+        and the project of an existing one."""
+        if not self.ticket_event():
+            return {}
+        fields = {
+            "status": self.event_status.currentData(),
+            "priority": self.event_priority.currentData(),
+            "labels": list(
+                dict.fromkeys(s.strip() for s in self.event_labels.text().split(",") if s.strip())
+            ),
+        }
+        if self.event_owner:
+            fields["project_id"] = self.event_project.currentData()
+        return fields
 
     def event_ticket(self):
         """(make a ticket, project id) for a new event: no ticket for other event types or when
@@ -457,6 +526,8 @@ class AddDialog(FormDialog):
             b.setChecked(k == self.kind.currentData())
         for w in (self.project, self.preset, self.workflow_row, self.labels, self.pin_today, self.more):
             self.form.setRowVisible(w, not event)
+        for w in (self.event_workflow, self.event_labels):
+            self.form.setRowVisible(w, self.ticket_event())
         self.form.setRowVisible(self.ticket_details, not event and self.more.isChecked())
         self.more.setArrowType(Qt.DownArrow if self.more.isChecked() else Qt.RightArrow)
         self.dated.setVisible(not event)
@@ -477,8 +548,22 @@ class AddDialog(FormDialog):
         self.form.setRowVisible(self.time_row, event and self.timed.isChecked())
         self.form.setRowVisible(
             self.event_project,
-            event and not self.existing and self.event_type.currentData() in D.TICKET_EVENT_TYPES,
+            event
+            and (
+                bool(self.event_owner)
+                or (not self.existing and self.event_type.currentData() in D.TICKET_EVENT_TYPES)
+            ),
         )
+        if self.complete:
+            ready = self.timed.isChecked() and not self.yearly.isChecked()
+            self.complete.setEnabled(ready)
+            self.complete.setToolTip(
+                "Save any changes, put the event's time on the timesheet under its ticket's codes "
+                "and mark the ticket Complete. A running timer gives up the overlapping time. "
+                "Ctrl+Z undoes it."
+                if ready
+                else "Give the event a start and end time, without a yearly repeat, to put it on the timesheet."
+            )
         self.form.setRowVisible(self.remind, event or self.dated.isChecked())
         self.remind.set_all_day(not (event and self.timed.isChecked()))
         self.countdown_changed()

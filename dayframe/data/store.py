@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 from contextlib import closing, contextmanager
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as clock_time, timedelta
 from importlib.resources import files
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -183,6 +183,8 @@ SCHEMA17_COLUMNS = (("tickets", "refs", "TEXT NOT NULL DEFAULT '[]' CHECK(json_v
 # update before a client sends it.
 SCHEMA18_COLUMNS = (("events", "ticket_id", "TEXT NOT NULL DEFAULT ''"),)
 TRASH_KINDS = ("project", "ticket", "event")
+# Ticket fields the event dialog edits on an event's ticket (D-112).
+TICKET_EVENT_FIELDS = ("project_id", "status", "priority", "labels")
 # Kinds whose removed (archived) records the snapshot leaves out: nothing shows or counts them.
 # Removed work codes stay in it, so sessions booked to them keep their label.
 HIDDEN_WHEN_ARCHIVED = ("entry", "block")
@@ -804,24 +806,195 @@ class Store:
             raise ValueError("The Calendar project is archived or in the Trash; choose another project.")
         return project["id"]
 
-    def _event_ticket_for(self, event, project_id=""):
-        """Make the ticket a work event is, in project_id or the Calendar project. A meeting
-        carries the Meeting label, spelled as the owner's tickets already spell it."""
-        labels = []
-        if event.get("event_type") == "meeting":
-            key = D.MEETING_LABEL.casefold()
+    def _event_ticket_for(self, event, project_id="", fields=None):
+        """Make the ticket a work event is, in project_id or the Calendar project, with any
+        status, priority and labels given. A meeting carries the Meeting label, spelled as the
+        owner's tickets already spell it."""
+        fields = dict(fields or {})
+        labels = list(fields.pop("labels", None) or [])
+        key = D.MEETING_LABEL.casefold()
+        if event.get("event_type") == "meeting" and not any(n.casefold() == key for n in labels):
             known = (n for t in self.list("ticket") for n in t["labels"] if n.casefold() == key)
-            labels = [next(known, D.MEETING_LABEL)]
+            labels.append(next(known, D.MEETING_LABEL))
+        fields.pop("project_id", None)
         return self.command(
             "ticket.save",
             {
+                "status": "inbox",
+                **fields,
                 "project_id": project_id or self._calendar_project(),
                 "title": event.get("title", ""),
                 "ticket_type": D.EVENT_TICKET,
-                "status": "inbox",
                 "labels": labels,
             },
         )
+
+    def _move_ticket(self, ticket, project_id):
+        """Move a ticket to another project. Parentage, blockers and Map placement stay inside
+        one project, so the ticket leaves them behind; a ticket with child tickets stays put."""
+        project = self.read("project", project_id)
+        if not project or project["deleted_at"] or project["archived"]:
+            raise ValueError("Choose an existing project.")
+        tickets = self.list("ticket")
+        if any(t["parent_id"] == ticket["id"] and not t["deleted_at"] for t in tickets):
+            raise ValueError("Move its child tickets first, or detach them.")
+        for other in tickets:
+            if ticket["id"] in other["dependencies"]:
+                self._save(
+                    "ticket",
+                    {
+                        "id": other["id"],
+                        "dependencies": [d for d in other["dependencies"] if d != ticket["id"]],
+                    },
+                )
+        placement = next((p for p in self.list("placement") if p["ticket_id"] == ticket["id"]), None)
+        if placement:
+            self._save("placement", {"id": placement["id"], "section_id": "", "manual": 0, "x": 0, "y": 0})
+        self.command(
+            "ticket.save", {"id": ticket["id"], "project_id": project_id, "parent_id": "", "dependencies": []}
+        )
+
+    def _wall_ms(self, moment, zone):
+        return int(moment.replace(tzinfo=zone).timestamp() * 1000)
+
+    def _yield_timer(self, start_ms, end_ms, now_ms):
+        """Take [start_ms, end_ms) out of the running timer: the part it ran before start_ms
+        becomes a session, and it counts on from end_ms. Returns the session made, or None."""
+        timer = self.read("timer", "active")
+        if not timer or not timer["start_at"] or timer["start_at"] >= end_ms:
+            return None
+        split = None
+        if timer["start_at"] < start_ms:
+            split = self._save(
+                "entry",
+                {
+                    "ticket_id": timer["ticket_id"],
+                    "start_at": timer["start_at"],
+                    "end_at": start_ms,
+                    "device_id": timer["device_id"],
+                },
+            )
+        ran = max(0, start_ms - timer["start_at"])
+        self._save(
+            "timer",
+            {"id": "active", "session_ms": timer["session_ms"] + ran, "start_at": min(end_ms, now_ms)},
+        )
+        return split
+
+    def complete_work(self, kind, record_id, project_id="", now_ms=None):
+        """Put a timed work event or a work block on the timesheet as a session of its ticket
+        (D-112): from its start to its end, or to now when it is still going. The session books
+        the ticket's codes like any other. A running timer gives up the overlapping time. A
+        completed event's ticket is Complete (a work event that is not a ticket yet becomes one,
+        in project_id or the Calendar project); a completed block leaves the calendar. Returns
+        what changed, for work.uncomplete."""
+        now_ms, now, zone = self._local_now(now_ms)
+        with self.atomic():
+            record = self.read(kind, record_id) if kind in ("event", "block") else None
+            if not record or record["archived"] or record.get("deleted_at"):
+                raise ValueError("That item was removed.")
+            day = date.fromisoformat(record["date"])
+            if kind == "event":
+                if record["event_type"] not in D.TICKET_EVENT_TYPES:
+                    raise ValueError(
+                        "Only meetings, appointments, work sessions and other events go on the timesheet."
+                    )
+                if record["recurrence"]:
+                    raise ValueError("A yearly event cannot go on the timesheet.")
+                if not record["start_time"] or not record["end_time"]:
+                    raise ValueError("Give the event a start and end time first.")
+                last = P.event_end(record)
+            else:
+                last = datetime.combine(day, clock_time.fromisoformat(record["end_time"]))
+            first = datetime.combine(day, clock_time.fromisoformat(record["start_time"]))
+            start_ms = self._wall_ms(first, zone)
+            end_ms = min(self._wall_ms(last, zone), now_ms)
+            if start_ms >= now_ms:
+                raise ValueError("It has not started yet.")
+            made = ""
+            ticket = self.read("ticket", record["ticket_id"]) if record["ticket_id"] else None
+            if not ticket or ticket["deleted_at"]:
+                if kind != "event":
+                    raise ValueError("Its ticket was removed.")
+                ticket = self._event_ticket_for(record, project_id)
+                self._save("event", {"id": record_id, "ticket_id": ticket["id"]})
+                made = ticket["id"]
+            if any(
+                e["ticket_id"] == ticket["id"] and e["start_at"] == start_ms and not e["archived"]
+                for e in self.list("entry")
+            ):
+                raise ValueError("That time is already on the timesheet.")
+            timer = self.read("timer", "active")
+            split = self._yield_timer(start_ms, end_ms, now_ms)
+            yielded = self.read("timer", "active")
+            entry = self._save(
+                "entry",
+                {
+                    "ticket_id": ticket["id"],
+                    "start_at": start_ms,
+                    "end_at": end_ms,
+                    "device_id": self.account["device_id"],
+                },
+            )
+            result = {
+                "kind": kind,
+                "id": record_id,
+                "ticket_id": ticket["id"],
+                "entry": entry["id"],
+                "split": split["id"] if split else "",
+                "timer": timer,
+                "yielded": yielded,
+                "made": made,
+                "status": ticket["status"],
+                "completed_at": ticket["completed_at"],
+                "details": record.get("details"),
+            }
+            if kind == "event":
+                details = {**record["details"], D.EVENT_ENDED: last.isoformat(timespec="minutes")}
+                self._save("event", {"id": record_id, "details": details})
+                if ticket["status"] != "done":
+                    self._save("ticket", {"id": ticket["id"], "status": "done", "completed_at": end_ms})
+            else:
+                self._save("block", {"id": record_id, "archived": 1})
+            return result
+
+    def uncomplete_work(self, done):
+        """Undo complete_work: remove its sessions, give the timer its time back while it is
+        still the same run, and put the event's ticket or the block back as it was."""
+        with self.atomic():
+            for entry_id in filter(None, (done["entry"], done["split"])):
+                if self.read("entry", entry_id):
+                    self._save("entry", {"id": entry_id, "archived": 1})
+            # The timer gets its time back only while it is still the run complete_work left:
+            # once it was paused, restarted or moved to another ticket, its sessions stand.
+            timer, yielded, now = done.get("timer"), done.get("yielded"), self.read("timer", "active")
+            if (
+                timer
+                and yielded
+                and now
+                and timer["start_at"]
+                and all(now[k] == yielded[k] for k in ("ticket_id", "start_at", "session_ms"))
+            ):
+                self._save(
+                    "timer",
+                    {"id": "active", "start_at": timer["start_at"], "session_ms": timer["session_ms"]},
+                )
+            if done["kind"] == "block":
+                self._save("block", {"id": done["id"], "archived": 0})
+                return done
+            event = self.read("event", done["id"])
+            if event and done.get("details") is not None:
+                self._save("event", {"id": done["id"], "details": done["details"]})
+            if done["made"]:
+                if event and event["ticket_id"] == done["made"]:
+                    self._save("event", {"id": done["id"], "ticket_id": ""})
+                self.delete_record("ticket", done["made"])
+            elif self.read("ticket", done["ticket_id"]):
+                self._save(
+                    "ticket",
+                    {"id": done["ticket_id"], "status": done["status"], "completed_at": done["completed_at"]},
+                )
+            return done
 
     def _local_now(self, now_ms=None):
         """(milliseconds, naive wall-clock time in the workspace zone, zone) for now_ms or now."""
@@ -1708,8 +1881,27 @@ class Store:
                 # types, or ticket=False, make a plain calendar entry.
                 event = dict(p["event"])
                 if event.get("event_type") in D.TICKET_EVENT_TYPES and p.get("ticket", True):
-                    event["ticket_id"] = self._event_ticket_for(event, p.get("project_id", ""))["id"]
+                    fields = {k: v for k, v in (p.get("fields") or {}).items() if k in TICKET_EVENT_FIELDS}
+                    event["ticket_id"] = self._event_ticket_for(event, p.get("project_id", ""), fields)["id"]
                 return self._save("event", event)
+            if method == "event.edit":
+                # An event and the ticket it is, edited together from the event's dialog (D-112).
+                before = self.read("event", p["event"]["id"])
+                event = self._save("event", p["event"])
+                self._event_ticket_follows(before, event)
+                ticket = self.read("ticket", event["ticket_id"]) if event["ticket_id"] else None
+                fields = {k: v for k, v in (p.get("ticket") or {}).items() if k in TICKET_EVENT_FIELDS}
+                if ticket and not ticket["deleted_at"] and fields:
+                    if fields.get("project_id") and fields["project_id"] != ticket["project_id"]:
+                        self._move_ticket(ticket, fields["project_id"])
+                    fields.pop("project_id", None)
+                    if fields:
+                        self.command("ticket.save", {"id": ticket["id"], **fields})
+                return self.read("event", event["id"])
+            if method == "work.complete":
+                return self.complete_work(p["kind"], p["id"], p.get("project_id", ""), p.get("now"))
+            if method == "work.uncomplete":
+                return self.uncomplete_work(p)
             if method == "event.make_tickets":
                 return self.make_event_tickets(p.get("ids"), p.get("project_id", ""))
             if method == "event.unmake_tickets":

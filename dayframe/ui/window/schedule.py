@@ -3,12 +3,18 @@
 from __future__ import annotations
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QSplitter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from ...core import domain as D, planning as P
 from ..code_dialogs import confirm
 from ..views.calendar import MiniMonth, UpcomingPanel, WeekCalendar
 from ..widgets import button, label, panel, row
 from .trash import plural
+
+
+def local_clock(ms, zone):
+    """HH:mm of a moment in the workspace zone."""
+    return datetime.fromtimestamp(ms / 1000, ZoneInfo(zone)).strftime("%H:%M")
 
 
 class CalendarPage:
@@ -178,6 +184,34 @@ class CalendarPage:
         calendar.setToolTip("Show the event in the calendar")
         bl.addWidget(row(button("Edit event", lambda: QTimer.singleShot(0, edit), "pen"), calendar, None))
         side.addWidget(box)
+
+    def complete_work(self, kind, record_id):
+        """Put a work event or a work block on the timesheet as a session of its ticket (D-112),
+        with Undo. A running timer gives up the overlapping time."""
+        done = self.execute("work.complete", {"kind": kind, "id": record_id}, refresh=False)
+        if not done:
+            return None
+        self.undo_action = lambda: self.execute("work.uncomplete", done)
+        entry = self.store.read("entry", done["entry"])
+        ticket = self.store.read("ticket", done["ticket_id"])
+        zone = self.data["settings"]["timezone"]
+        span = "%s–%s (%s)" % (
+            local_clock(entry["start_at"], zone),
+            local_clock(entry["end_at"], zone),
+            D.short_time(entry["end_at"] - entry["start_at"]),
+        )
+        timer = done.get("timer")
+        gave = bool(timer and timer["start_at"] and timer["start_at"] < entry["end_at"])
+        self.toast.setText(
+            "Added "
+            + span
+            + " to the timesheet for "
+            + self.ticket_key(ticket)
+            + (" · the timer gave up the overlap" if gave else "")
+            + " · Ctrl+Z to undo"
+        )
+        QTimer.singleShot(0, self.refresh_page)
+        return done
 
     def complete_ended_events(self, now_ms=None):
         """Complete event tickets whose event has ended; reminder checks call this."""

@@ -316,8 +316,7 @@ class ProjectsPage:
             lanes.setSpacing(5)
             for status in D.STATUSES:
                 col, cl = column(spacing=3)
-                # Event tickets join the lanes only while someone works on them (D-110).
-                group = [t for t in tickets if t["status"] == status and not D.parked_event(t)]
+                group = [t for t in tickets if t["status"] == status]
                 header = row(
                     status_label(status),
                     label(D.STATUS_NAMES[status], "section"),

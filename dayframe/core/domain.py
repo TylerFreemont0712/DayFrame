@@ -136,8 +136,9 @@ def github_name(value):
 
 
 def parked_event(ticket):
-    """An event ticket that is Not Started or Complete. It stays off Kanban lanes, the Map,
-    Home's task lists and the Current view until someone works on it (D-110)."""
+    """An event ticket that is Not Started or Complete. It stays off Home's task lists and the
+    Current view until someone works on it (D-110); the Projects tab shows it like any ticket
+    (D-112)."""
     return ticket.get("ticket_type") == EVENT_TICKET and ticket.get("status") in ("inbox", "done")
 
 

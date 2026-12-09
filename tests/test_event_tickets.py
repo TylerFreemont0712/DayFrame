@@ -216,6 +216,134 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.s.read("event", event["id"])["ticket_id"], "")
 
 
+class CompleteWorkTests(unittest.TestCase):
+    """Complete event and Complete work put planned time on the timesheet (D-112)."""
+
+    def setUp(self):
+        self.s = Store(BASE / uuid.uuid4().hex)
+        self.s.register("owner", "pw")
+        self.s.settings({"timezone": ZONE})
+
+    def tearDown(self):
+        self.s.close()
+
+    def sessions(self):
+        return sorted((e["ticket_id"], e["start_at"], e["end_at"]) for e in self.s.snapshot()["entry"])
+
+    def test_a_meeting_goes_on_the_timesheet_under_its_label_code(self):
+        from dayframe.core import workcodes as WC
+
+        pj = self.s.command(
+            "workcode.save", {"code_type": "project", "code": "P100", "name": "Made-up project"}
+        )
+        task = self.s.command(
+            "workcode.save",
+            {"code_type": "task", "code": "M200", "name": "Made-up meetings", "labels": ["Meeting"]},
+        )
+        self.s.command("project.save", {"id": D.CALENDAR_PROJECT, "name": "Calendar", "pj_code": pj["id"]})
+        event = self.s.command("event.capture", {"event": meeting()})
+        done = self.s.command(
+            "work.complete", {"kind": "event", "id": event["id"], "now": ms("2030-03-04T15:00")}
+        )
+        self.assertEqual(
+            self.sessions(), [(event["ticket_id"], ms("2030-03-04T10:00"), ms("2030-03-04T11:00"))]
+        )
+        ticket = self.s.read("ticket", event["ticket_id"])
+        self.assertEqual((ticket["status"], ticket["completed_at"]), ("done", ms("2030-03-04T11:00")))
+        entry = self.s.read("entry", done["entry"])
+        self.assertEqual(WC.resolve(self.s.snapshot(), entry), (pj["id"], task["id"]))
+        with self.assertRaisesRegex(ValueError, "already on the timesheet"):
+            self.s.command(
+                "work.complete", {"kind": "event", "id": event["id"], "now": ms("2030-03-04T15:00")}
+            )
+        self.assertEqual(self.s.command("event.complete_ended", {"now": ms("2030-03-05T00:00")}), [])
+        self.s.command("work.uncomplete", done)
+        self.assertEqual(self.sessions(), [])
+        self.assertEqual(self.s.read("ticket", event["ticket_id"])["status"], "inbox")
+
+    def test_a_running_timer_gives_up_the_overlap(self):
+        project = self.s.command("project.save", {"name": "Work"})
+        ticket = self.s.command("ticket.save", {"project_id": project["id"], "title": "Report"})
+        block = self.s.command(
+            "block.save",
+            {"ticket_id": ticket["id"], "date": "2030-03-04", "start_time": "13:30", "end_time": "14:00"},
+        )
+        self.s.timer_action("start", "", now=ms("2030-03-04T13:00"))
+        done = self.s.command(
+            "work.complete", {"kind": "block", "id": block["id"], "now": ms("2030-03-04T14:30")}
+        )
+        self.assertEqual(
+            self.sessions(),
+            [
+                ("", ms("2030-03-04T13:00"), ms("2030-03-04T13:30")),
+                (ticket["id"], ms("2030-03-04T13:30"), ms("2030-03-04T14:00")),
+            ],
+        )
+        timer = self.s.read("timer", "active")
+        self.assertEqual((timer["start_at"], timer["session_ms"]), (ms("2030-03-04T14:00"), 30 * 60_000))
+        self.assertTrue(self.s.read("block", block["id"])["archived"], "completed work leaves the calendar")
+        self.s.command("work.uncomplete", done)
+        self.assertEqual(self.sessions(), [])
+        timer = self.s.read("timer", "active")
+        self.assertEqual((timer["start_at"], timer["session_ms"]), (ms("2030-03-04T13:00"), 0))
+        self.assertFalse(self.s.read("block", block["id"])["archived"])
+        # A timer started inside the block only starts counting after it.
+        self.s.timer_action("stop", now=ms("2030-03-04T14:30"))
+        self.s.timer_action("start", "", now=ms("2030-03-04T13:45"))
+        done = self.s.command(
+            "work.complete", {"kind": "block", "id": block["id"], "now": ms("2030-03-04T14:30")}
+        )
+        self.assertEqual(self.s.read("timer", "active")["start_at"], ms("2030-03-04T14:00"))
+        # Once the timer was paused and restarted, Undo leaves its sessions as they are.
+        self.s.timer_action("pause", now=ms("2030-03-04T14:40"))
+        self.s.timer_action("start", "", now=ms("2030-03-04T14:50"))
+        before = self.s.read("timer", "active")
+        self.s.command("work.uncomplete", done)
+        after = self.s.read("timer", "active")
+        self.assertEqual((after["start_at"], after["session_ms"]), (before["start_at"], before["session_ms"]))
+
+    def test_unfinished_future_and_plain_events(self):
+        event = self.s.command("event.capture", {"event": meeting()})
+        done = self.s.command(
+            "work.complete", {"kind": "event", "id": event["id"], "now": ms("2030-03-04T10:20")}
+        )
+        self.assertEqual(self.s.read("entry", done["entry"])["end_at"], ms("2030-03-04T10:20"), "cut at now")
+        later = self.s.command("event.capture", {"event": meeting("Later", "2030-03-05")})
+        with self.assertRaisesRegex(ValueError, "not started"):
+            self.s.command(
+                "work.complete", {"kind": "event", "id": later["id"], "now": ms("2030-03-04T12:00")}
+            )
+        all_day = self.s.command(
+            "event.capture", {"event": {**meeting("Offsite"), "start_time": "", "end_time": ""}}
+        )
+        with self.assertRaisesRegex(ValueError, "start and end time"):
+            self.s.command(
+                "work.complete", {"kind": "event", "id": all_day["id"], "now": ms("2030-03-05T12:00")}
+            )
+        # A work event that is not a ticket yet becomes one; Undo moves that ticket to the Trash.
+        plain = self.s.command("event.capture", {"event": meeting("Call"), "ticket": False})
+        done = self.s.command(
+            "work.complete", {"kind": "event", "id": plain["id"], "now": ms("2030-03-04T12:00")}
+        )
+        self.assertTrue(done["made"])
+        self.assertEqual(self.s.read("event", plain["id"])["ticket_id"], done["made"])
+        self.s.command("work.uncomplete", done)
+        self.assertEqual(self.s.read("event", plain["id"])["ticket_id"], "")
+        self.assertTrue(self.s.read("ticket", done["made"])["deleted_at"])
+
+    def test_moving_an_event_ticket_to_another_project(self):
+        event = self.s.command("event.capture", {"event": meeting()})
+        client = self.s.command("project.save", {"name": "Client"})
+        self.s.command(
+            "event.edit",
+            {"event": {"id": event["id"]}, "ticket": {"project_id": client["id"], "status": "ready"}},
+        )
+        ticket = self.s.read("ticket", event["ticket_id"])
+        self.assertEqual((ticket["project_id"], ticket["status"]), (client["id"], "ready"))
+        placement = next(p for p in self.s.list("placement") if p["ticket_id"] == ticket["id"])
+        self.assertEqual((placement["section_id"], placement["manual"]), ("", 0))
+
+
 class SyncTests(unittest.TestCase):
     def setUp(self):
         self.root = BASE / uuid.uuid4().hex
@@ -276,28 +404,108 @@ class WindowTests(unittest.TestCase):
             for i in range(lst.count())
         }
 
-    def test_event_tickets_join_kanban_and_current_only_while_worked_on(self):
-        self.w.page = "Projects"
-        self.w.choose_project(D.CALENDAR_PROJECT)
-        self.w.project_view = "Kanban"
-        self.w.refresh_page()
-        settle()
-        self.assertNotIn(self.ticket_id, self.kanban_ids())
-        self.w.execute("ticket.save", {"id": self.ticket_id, "status": "ready"})
-        settle()
-        self.assertIn(self.ticket_id, self.kanban_ids())
-        self.w.project_view = "Map"
-        self.w.refresh_page()
-        settle()
+    def test_event_tickets_are_on_the_projects_tab_in_every_stage(self):
+        # Meetings sit on Kanban and the Map like any ticket (D-112).
         from dayframe.ui.views.project_map import ProjectMap
 
-        (view,) = [m for m in self.w.findChildren(ProjectMap) if m.isVisible()]
-        self.assertIn(self.ticket_id, {t["id"] for t in view.tickets})
-        self.w.execute("ticket.save", {"id": self.ticket_id, "status": "done"})
-        self.w.refresh_page()
+        self.w.page = "Projects"
+        self.w.choose_project(D.CALENDAR_PROJECT)
+        for status in ("inbox", "ready", "done"):
+            self.w.execute("ticket.save", {"id": self.ticket_id, "status": status})
+            self.w.project_view = "Kanban"
+            self.w.refresh_page()
+            settle()
+            self.assertIn(self.ticket_id, self.kanban_ids(), status)
+            self.w.project_view = "Map"
+            self.w.refresh_page()
+            settle()
+            (view,) = [m for m in self.w.findChildren(ProjectMap) if m.isVisible()]
+            self.assertIn(self.ticket_id, {t["id"] for t in view.tickets}, status)
+
+    def test_the_event_dialog_edits_the_tickets_project_stage_and_labels(self):
+        from unittest.mock import patch
+
+        from dayframe.ui.dialogs import AddDialog
+
+        client = self.s.command("project.save", {"name": "Client", "project_key": "CLI"})
+        self.w.data = self.s.snapshot()
+        record = self.s.read("event", self.event["id"])
+        dialog = AddDialog(self.w, self.w.data, "event", existing=record)
+        dialog.show()
         settle()
-        (view,) = [m for m in self.w.findChildren(ProjectMap) if m.isVisible()]
-        self.assertNotIn(self.ticket_id, {t["id"] for t in view.tickets})
+        self.assertTrue(dialog.event_project.isVisible())
+        self.assertTrue(dialog.event_labels.isVisible())
+        self.assertEqual(dialog.event_labels.text(), "Meeting")
+        self.assertTrue(dialog.complete.isVisible() and dialog.complete.isEnabled())
+        dialog.close()
+
+        def fill(d):
+            d.event_project.setCurrentIndex(d.event_project.findData(client["id"]))
+            d.event_status.setCurrentIndex(d.event_status.findData("ready"))
+            d.event_priority.setCurrentIndex(d.event_priority.findData("high"))
+            d.event_labels.setText("Meeting, Client")
+            d.submit()
+
+        with patch.object(AddDialog, "exec", lambda d: fill(d)):
+            self.w.quick_add("event", record)
+        ticket = self.s.read("ticket", self.ticket_id)
+        self.assertEqual(
+            (ticket["project_id"], ticket["status"], ticket["priority"], sorted(ticket["labels"])),
+            (client["id"], "ready", "high", ["Client", "Meeting"]),
+        )
+        # A new meeting takes the dialog's stage and labels too, keeping the Meeting label.
+        new = AddDialog(
+            self.w, self.w.data, "event", defaults={"date": "2099-03-05", "event_type": "meeting"}
+        )
+        new.event_labels.setText("Client")
+        self.assertEqual(new.ticket_fields(), {"status": "inbox", "priority": "medium", "labels": ["Client"]})
+        new.close()
+        made = self.s.command("event.capture", {"event": meeting("Next"), "fields": {"labels": ["Client"]}})
+        self.assertEqual(sorted(self.s.read("ticket", made["ticket_id"])["labels"]), ["Client", "Meeting"])
+
+    def test_complete_buttons_put_time_on_the_timesheet_with_undo(self):
+        from unittest.mock import patch
+
+        from dayframe.ui.dialogs import AddDialog
+        from dayframe.ui.widgets import FormDialog
+
+        past = self.s.command("event.capture", {"event": meeting("Standup", "2020-01-06")})
+        self.w.data = self.s.snapshot()
+        with patch.object(AddDialog, "exec", lambda d: d.request_complete()):
+            self.w.quick_add("event", self.s.read("event", past["id"]))
+        settle()
+        (entry,) = self.s.snapshot()["entry"]
+        self.assertEqual((entry["ticket_id"], entry["start_at"]), (past["ticket_id"], ms("2020-01-06T10:00")))
+        self.assertEqual(self.s.read("ticket", past["ticket_id"])["status"], "done")
+        self.assertIn("to the timesheet", self.w.toast.text())
+        self.w.undo()
+        self.assertEqual(self.s.snapshot()["entry"], [])
+
+        block = self.s.command(
+            "block.save",
+            {
+                "ticket_id": past["ticket_id"],
+                "date": "2020-01-07",
+                "start_time": "09:00",
+                "end_time": "09:45",
+            },
+        )
+
+        def click_complete(d):
+            (finish,) = [b for b in d.findChildren(QPushButton) if b.text() == "Complete work"]
+            finish.click()
+            return d.result()
+
+        with patch.object(FormDialog, "exec", click_complete):
+            self.w.schedule_ticket(self.w.find_ticket(past["ticket_id"]), self.s.read("block", block["id"]))
+        settle()
+        (entry,) = self.s.snapshot()["entry"]
+        self.assertEqual(
+            (entry["start_at"], entry["end_at"]), (ms("2020-01-07T09:00"), ms("2020-01-07T09:45"))
+        )
+        self.assertTrue(self.s.read("block", block["id"])["archived"])
+        self.w.undo()
+        self.assertFalse(self.s.read("block", block["id"])["archived"])
 
     def test_ticket_page_shows_the_event_and_the_dialog_opens_the_ticket(self):
         self.w.open_ticket_details(self.ticket_id)

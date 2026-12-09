@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Complete event and Complete work: an event's dialog and a work block's dialog can put the planned time on the timesheet under the ticket's codes, taking the overlap out of a running timer, with Undo. Meetings and other event tickets now sit on Kanban and the Map like any ticket, and the event's dialog edits their project, stage, priority and labels.
+
 ## 0.8.0 — 2026-12-09
 
 - Work events are tickets: a new meeting, appointment, work session or other event is also a ticket (in a Calendar project unless you choose another) with time, comments, files, checklist and codes, and a meeting carries the Meeting label. Event tickets stay off Kanban, the Map, Home lists and Current until worked on and complete themselves when the event ends. Make tickets on the Calendar page converts existing work events, with Undo. Schema 18; update the hub before syncing.
