@@ -1371,7 +1371,7 @@ def book_sessions(ctx, args):
 @tool(
     "save_work_code",
     "Propose adding a PJCD or 業務CD to the code library, or editing one (give existing). "
-    "classification: 開発 for development codes (業務CD ending in B), なし for others (ending in 9).",
+    "classification: 開発 for development codes, なし for others.",
     {
         "existing": {"type": "string", "description": "The code to edit, such as T100"},
         "type": {"type": "string", "enum": ["PJCD", "業務CD"]},

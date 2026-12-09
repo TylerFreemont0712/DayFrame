@@ -571,7 +571,7 @@ class CodeEditDialog(FormDialog):
         self.pinned.setChecked(bool(code.get("pinned")))
         form.addRow("", self.pinned)
         hint = label(
-            "開発 codes end in B and are for development work; なし codes end in 9. "
+            "開発 codes are for development work; なし codes for other work. "
             "A PJCD's 区分 decides which one a work type books."
             if code_type == WC.TASK
             else "The 区分 says whether work on this PJCD is development (開発) or not (なし).",
