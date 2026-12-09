@@ -13,11 +13,13 @@ import threading
 import time
 import uuid
 from contextlib import closing, contextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from importlib.resources import files
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from ..core import domain as D
 from ..core import map_layout as ML
+from ..core import planning as P
 from ..core import preferences
 from ..core import workhours as WH
 from ..core import workcodes as WC
@@ -177,11 +179,14 @@ SCHEMA16_COLUMNS = (
 # Schema 17: a ticket keeps references to files or folders on disk, vault notes and web links
 # (D-107). They sync, so the hub needs the update before a client sends them.
 SCHEMA17_COLUMNS = (("tickets", "refs", "TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(refs))"),)
+# Schema 18: a work event names the ticket it is (D-110). It syncs, so the hub needs the
+# update before a client sends it.
+SCHEMA18_COLUMNS = (("events", "ticket_id", "TEXT NOT NULL DEFAULT ''"),)
 TRASH_KINDS = ("project", "ticket", "event")
 # Kinds whose removed (archived) records the snapshot leaves out: nothing shows or counts them.
 # Removed work codes stay in it, so sessions booked to them keep their label.
 HIDDEN_WHEN_ARCHIVED = ("entry", "block")
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 MAX_CHATS = 50
 MAX_CHAT_BYTES = 2_000_000
 MAX_RUN_BYTES = 1_000_000
@@ -394,6 +399,13 @@ class Store:
                     if field not in columns:
                         self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
                 self.db.execute("INSERT INTO schema_migrations VALUES(17)")
+        if version < 18:
+            with self.atomic():
+                for table, field, definition in SCHEMA18_COLUMNS:
+                    columns = {row[1] for row in self.db.execute("PRAGMA table_info(" + table + ")")}
+                    if field not in columns:
+                        self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
+                self.db.execute("INSERT INTO schema_migrations VALUES(18)")
 
     def remember_session(self):
         """Remember trusted local access without storing a password or syncing it.
@@ -773,6 +785,130 @@ class Store:
 
     # Trash ------------------------------------------------------------------------------------
 
+    # Event tickets (D-110) ------------------------------------------------------------------
+
+    def _calendar_project(self):
+        """The project event tickets go to by default, made the first time it is needed."""
+        project = self.read("project", D.CALENDAR_PROJECT)
+        if not project:
+            project = self._save(
+                "project",
+                {
+                    "id": D.CALENDAR_PROJECT,
+                    "name": "Calendar",
+                    "project_key": "CAL",
+                    "description": "Meetings, appointments and other work events.",
+                },
+            )
+        elif project["deleted_at"] or project["archived"]:
+            raise ValueError("The Calendar project is archived or in the Trash; choose another project.")
+        return project["id"]
+
+    def _event_ticket_for(self, event, project_id=""):
+        """Make the ticket a work event is, in project_id or the Calendar project. A meeting
+        carries the Meeting label, spelled as the owner's tickets already spell it."""
+        labels = []
+        if event.get("event_type") == "meeting":
+            key = D.MEETING_LABEL.casefold()
+            known = (n for t in self.list("ticket") for n in t["labels"] if n.casefold() == key)
+            labels = [next(known, D.MEETING_LABEL)]
+        return self.command(
+            "ticket.save",
+            {
+                "project_id": project_id or self._calendar_project(),
+                "title": event.get("title", ""),
+                "ticket_type": D.EVENT_TICKET,
+                "status": "inbox",
+                "labels": labels,
+            },
+        )
+
+    def _local_now(self, now_ms=None):
+        """(milliseconds, naive wall-clock time in the workspace zone, zone) for now_ms or now."""
+        zone = ZoneInfo(self.settings()["timezone"])
+        now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        return now_ms, datetime.fromtimestamp(now_ms / 1000, zone).replace(tzinfo=None), zone
+
+    def _event_ticket_follows(self, before, event):
+        """After an event changes: its ticket keeps its title, and a ticket that completed
+        itself when the event ended opens again when the event moves to a later end."""
+        ticket = self.read("ticket", event["ticket_id"]) if event["ticket_id"] else None
+        if not ticket or ticket["deleted_at"]:
+            return
+        patch = {}
+        if ticket["title"] != event["title"]:
+            patch["title"] = event["title"]
+        end = P.event_end(event)
+        mark = event["details"].get(D.EVENT_ENDED)
+        if (
+            before
+            and ticket["status"] == "done"
+            and mark
+            and end
+            and mark != end.isoformat(timespec="minutes")
+        ):
+            if end > self._local_now()[1]:
+                patch["status"] = "inbox"
+        if patch:
+            self._save("ticket", {"id": ticket["id"], **patch})
+
+    def complete_ended_events(self, now_ms=None):
+        """Complete the event tickets whose one-off event has ended (D-110). It happens once per
+        end, recorded on the event, so a ticket opened again stays open until its event moves.
+        Returns the completed tickets' ids."""
+        now_ms, now, zone = self._local_now(now_ms)
+        completed = []
+        with self.atomic():
+            for event in self.list("event"):
+                if not event["ticket_id"] or event["archived"] or event["deleted_at"]:
+                    continue
+                end = P.event_end(event)
+                mark = end.isoformat(timespec="minutes") if end else ""
+                if not end or end > now or event["details"].get(D.EVENT_ENDED) == mark:
+                    continue
+                ticket = self.read("ticket", event["ticket_id"])
+                if not ticket or ticket["deleted_at"] or ticket["archived"]:
+                    continue
+                self._save("event", {"id": event["id"], "details": {**event["details"], D.EVENT_ENDED: mark}})
+                if ticket["status"] != "done":
+                    ended_ms = int(end.replace(tzinfo=zone).timestamp() * 1000)
+                    self._save(
+                        "ticket",
+                        {"id": ticket["id"], "status": "done", "completed_at": min(now_ms, ended_ms)},
+                    )
+                    completed.append(ticket["id"])
+        return completed
+
+    def make_event_tickets(self, ids=None, project_id=""):
+        """Turn work events that are not tickets yet into tickets (all of them, or those in
+        ids). Events that have already ended become Complete tickets, finished when they ended.
+        Returns [{"event", "ticket"}] for Undo."""
+        made = []
+        with self.atomic():
+            now_ms, now, zone = self._local_now()
+            for event in self.list("event"):
+                if (
+                    event["archived"]
+                    or event["deleted_at"]
+                    or event["event_type"] not in D.TICKET_EVENT_TYPES
+                ):
+                    continue
+                if ids is not None and event["id"] not in ids:
+                    continue
+                owner = self.read("ticket", event["ticket_id"]) if event["ticket_id"] else None
+                if owner and not owner["deleted_at"]:
+                    continue
+                ticket = self._event_ticket_for(event, project_id)
+                patch = {"id": event["id"], "ticket_id": ticket["id"]}
+                end = P.event_end(event)
+                if end and end <= now:
+                    ended_ms = int(end.replace(tzinfo=zone).timestamp() * 1000)
+                    self._save("ticket", {"id": ticket["id"], "status": "done", "completed_at": ended_ms})
+                    patch["details"] = {**event["details"], D.EVENT_ENDED: end.isoformat(timespec="minutes")}
+                self._save("event", patch)
+                made.append({"event": event["id"], "ticket": ticket["id"]})
+        return made
+
     def _trash_record(self, kind, record_id):
         if kind not in TRASH_KINDS:
             raise ValueError("Only projects, tickets and events can be deleted.")
@@ -809,6 +945,12 @@ class Store:
             elif kind == "ticket":
                 live = [t for t in tickets if not t["deleted_at"]]
                 ticket_ids = [record_id, *self._descendants(record_id, live)]
+            elif kind == "event" and record["ticket_id"]:
+                # An event ticket and its event go to the Trash together (D-110).
+                owner = self.read("ticket", record["ticket_id"])
+                if owner and not owner["deleted_at"]:
+                    live = [t for t in tickets if not t["deleted_at"]]
+                    ticket_ids = [owner["id"], *self._descendants(owner["id"], live)]
             timer = self.read("timer", "active")
             if timer and timer["ticket_id"] in ticket_ids and (timer["start_at"] or timer["paused"]):
                 self.timer_action("stop")
@@ -816,7 +958,20 @@ class Store:
                 self._save(kind, {"id": record_id, "deleted_at": stamp})
             for ticket_id in ticket_ids:
                 self._save("ticket", {"id": ticket_id, "deleted_at": stamp})
-            return {"kind": kind, "id": record_id, "deleted_at": stamp, "tickets": ticket_ids}
+            events = [
+                e["id"]
+                for e in self.list("event")
+                if e["ticket_id"] in set(ticket_ids) and not e["deleted_at"]
+            ]
+            for event_id in events:
+                self._save("event", {"id": event_id, "deleted_at": stamp})
+            return {
+                "kind": kind,
+                "id": record_id,
+                "deleted_at": stamp,
+                "tickets": ticket_ids,
+                "events": events,
+            }
 
     def restore_record(self, kind, record_id):
         """Bring a record back from the Trash with everything its delete took along."""
@@ -839,10 +994,21 @@ class Store:
             elif kind == "ticket":
                 deleted = [t for t in self.list("ticket") if t["deleted_at"] == stamp]
                 restored = [record_id, *self._descendants(record_id, deleted)]
+            elif kind == "event" and record["ticket_id"]:
+                owner = self.read("ticket", record["ticket_id"])
+                if owner and owner["deleted_at"] == stamp:
+                    project = self.read("project", owner["project_id"])
+                    if project and project["deleted_at"]:
+                        raise ValueError("Its ticket's project is in the Trash; restore the project first.")
+                    deleted = [t for t in self.list("ticket") if t["deleted_at"] == stamp]
+                    restored = [owner["id"], *self._descendants(owner["id"], deleted)]
             if kind != "ticket":
                 self._save(kind, {"id": record_id, "deleted_at": 0})
             for ticket_id in restored:
                 self._save("ticket", {"id": ticket_id, "deleted_at": 0})
+            for event in self.list("event"):
+                if event["ticket_id"] in set(restored) and event["deleted_at"] == stamp:
+                    self._save("event", {"id": event["id"], "deleted_at": 0})
             if kind == "ticket" and record["parent_id"]:
                 parent = self.read("ticket", record["parent_id"])
                 if not parent or parent["deleted_at"]:
@@ -897,6 +1063,10 @@ class Store:
                     }
                 )
             for e in self.list("event"):
+                owner = by_id.get(e["ticket_id"])
+                if owner and owner["deleted_at"] == e["deleted_at"]:
+                    # An event ticket's event is listed as its ticket (D-110).
+                    continue
                 if e["deleted_at"]:
                     items.append(
                         {
@@ -986,10 +1156,17 @@ class Store:
                 raise ValueError("Move it to the Trash first.")
             snapshot = self.snapshot()
             stamp = record["deleted_at"]
-            if kind == "event":
+            owner = (
+                self.read("ticket", record["ticket_id"]) if kind == "event" and record["ticket_id"] else None
+            )
+            if kind == "event" and (not owner or owner["deleted_at"] != stamp):
                 self._forget("event", record_id)
                 return {"kind": kind, "id": record_id, "tickets": []}
-            if kind == "project":
+            if kind == "event":
+                # Its ticket went to the Trash with it, so it goes for good with it too.
+                deleted = [t for t in self.list("ticket") if t["deleted_at"] == stamp]
+                ids = [owner["id"], *self._descendants(owner["id"], deleted)]
+            elif kind == "project":
                 ids = [t["id"] for t in self.list("ticket") if t["project_id"] == record_id]
                 if any(not self.read("ticket", i)["deleted_at"] for i in ids):
                     raise ValueError("Some of its tickets were restored; delete them first.")
@@ -998,6 +1175,11 @@ class Store:
                 ids = [record_id, *self._descendants(record_id, deleted)]
             for ticket_id in reversed(ids):
                 self._purge_ticket(ticket_id, snapshot)
+            for event in self.list("event"):
+                if event["deleted_at"] == stamp and (
+                    event["ticket_id"] in set(ids) or event["id"] == record_id
+                ):
+                    self._forget("event", event["id"])
             if kind == "project":
                 for other in ("section", "template", "note"):
                     self._forget_where(other, "project_id", record_id)
@@ -1504,7 +1686,6 @@ class Store:
         with self.atomic():
             direct = {
                 "project.save": "project",
-                "event.save": "event",
                 "note.save": "note",
                 "block.save": "block",
                 "repo.save": "repo",
@@ -1517,6 +1698,33 @@ class Store:
             }
             if method in direct:
                 return self._save(direct[method], p)
+            if method == "event.save":
+                before = self.read("event", p["id"]) if p.get("id") else None
+                event = self._save("event", p)
+                self._event_ticket_follows(before, event)
+                return event
+            if method == "event.capture":
+                # A work event and the ticket it is are made together (D-110); other event
+                # types, or ticket=False, make a plain calendar entry.
+                event = dict(p["event"])
+                if event.get("event_type") in D.TICKET_EVENT_TYPES and p.get("ticket", True):
+                    event["ticket_id"] = self._event_ticket_for(event, p.get("project_id", ""))["id"]
+                return self._save("event", event)
+            if method == "event.make_tickets":
+                return self.make_event_tickets(p.get("ids"), p.get("project_id", ""))
+            if method == "event.unmake_tickets":
+                # Undo for make_event_tickets: the events become plain entries again and the
+                # tickets made for them go to the Trash.
+                for made in p["made"]:
+                    event = self.read("event", made["event"])
+                    if event and event["ticket_id"] == made["ticket"]:
+                        self._save("event", {"id": event["id"], "ticket_id": ""})
+                    ticket = self.read("ticket", made["ticket"])
+                    if ticket and not ticket["deleted_at"]:
+                        self.delete_record("ticket", made["ticket"])
+                return len(p["made"])
+            if method == "event.complete_ended":
+                return self.complete_ended_events(p.get("now"))
             if method == "file.add":
                 return self._add_file(p)
             if method == "file.add_many":
@@ -1782,6 +1990,11 @@ class Store:
             if method == "ticket.save":
                 ticket = self._save("ticket", p)
                 self.auto_placement(ticket)
+                if ticket["ticket_type"] == D.EVENT_TICKET and "title" in p:
+                    # An event ticket and its event share one title (D-110).
+                    for event in self.list("event"):
+                        if event["ticket_id"] == ticket["id"] and event["title"] != ticket["title"]:
+                            self._save("event", {"id": event["id"], "title": ticket["title"]})
                 return ticket
             if method == "section.save":
                 original = self.read("section", p.get("id", ""))

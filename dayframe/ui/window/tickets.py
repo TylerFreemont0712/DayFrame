@@ -243,14 +243,19 @@ class TicketsPage:
         zone = self.data["settings"]["timezone"]
         today = D.day_key(zone)
         by_id = {t["id"]: t for t in self.data["ticket"]}
-        tickets = [t for t in self.data["ticket"] if not t["archived"]]
+        timer = next((x for x in self.data["timer"] if x["id"] == "active"), None)
+        running = timer["ticket_id"] if timer and timer["start_at"] else ""
+        # Event tickets show only while someone works on them (D-110).
+        tickets = [
+            t
+            for t in self.data["ticket"]
+            if not t["archived"] and (not D.parked_event(t) or t["id"] == running)
+        ]
         if self.tickets_project:
             tickets = [t for t in tickets if t["project_id"] == self.tickets_project]
         if self.tickets_search:
             needle = self.tickets_search.casefold()
             tickets = [t for t in tickets if needle in self.ticket_haystack(t)]
-        timer = next((x for x in self.data["timer"] if x["id"] == "active"), None)
-        running = timer["ticket_id"] if timer and timer["start_at"] else ""
         groups = S.current_groups(tickets, by_id, today, running)
         page, pl = column(spacing=8)
         search = QLineEdit(self.tickets_search)
@@ -1053,6 +1058,7 @@ class TicketsPage:
         return rows
 
     def ticket_sidebar(self, side, t):
+        self.ticket_event_panel(side, t)
         box, bl = panel("Details")
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)

@@ -103,7 +103,8 @@
       "archived",
       "details",
       "reminders",
-      "deleted_at"
+      "deleted_at",
+      "ticket_id"
     ],
     "defaults": {
       "title": "",
@@ -121,7 +122,8 @@
       "archived": 0,
       "details": {},
       "reminders": [],
-      "deleted_at": 0
+      "deleted_at": 0,
+      "ticket_id": ""
     },
     "json": [
       "details",

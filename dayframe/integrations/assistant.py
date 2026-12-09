@@ -667,6 +667,15 @@ def get_ticket(ctx, args):
         result["files"] = files
     if t.get("refs"):
         result["references"] = [reference_brief(ctx, ref) for ref in t["refs"]]
+    event = planning.event_ticket(ctx.data, t["id"]) if t.get("ticket_type") == D.EVENT_TICKET else None
+    if event:
+        # An event ticket is a calendar event too (D-110): when and where it happens.
+        result["event"] = {
+            k: event[k]
+            for k in ("date", "end_date", "start_time", "end_time", "location", "recurrence", "description")
+            if event.get(k)
+        }
+        result["event"]["type"] = planning.TYPE_NAMES.get(event["event_type"], "Event")
     posts = sorted(
         (p for p in ctx.records("post") if p["ticket_id"] == t["id"]), key=lambda p: p["created_at"]
     )

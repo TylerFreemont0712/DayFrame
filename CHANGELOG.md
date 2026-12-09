@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Work events are tickets: a new meeting, appointment, work session or other event is also a ticket (in a Calendar project unless you choose another) with time, comments, files, checklist and codes, and a meeting carries the Meeting label. Event tickets stay off Kanban, the Map, Home lists and Current until worked on and complete themselves when the event ends. Make tickets on the Calendar page converts existing work events, with Undo. Schema 18; update the hub before syncing.
 - Organize notes by tag: the Notes side pane lists the vault's tags with counts and lists a tag's notes, Save to notes writes a ticket's labels as tags, and Meeting note starts a meeting template (also from a ticket's More menu). The local AI can list notes by tag.
 - Link tickets across projects and to documents: related links may join tickets in different projects (blockers and parents stay inside one), and the ticket page's References panel links files and folders on disk where they are, notes from the vault and web links. The Assistant sees both and reads linked files and folders. Schema 17; update the hub before syncing.
 - Ask the Assistant about a ticket: Ask on the ticket page (or in the inspector's More menu) opens a conversation about it, with questions such as a summary of its comments and files or a status update.

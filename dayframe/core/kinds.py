@@ -129,6 +129,8 @@ def _describe_state(states, who_field):
 
 TICKET_KINDS = {
     "task": Kind("task", "Task"),
+    # A work event (D-110): its date, times and place stay on the calendar event it is.
+    "event": Kind("event", "Event", "#6d9fea"),
     "translation": Kind(
         "translation", "Translation", "#7c9ef0", _translation_fields(), _describe_translation
     ),

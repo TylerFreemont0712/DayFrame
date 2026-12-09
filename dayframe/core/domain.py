@@ -20,6 +20,17 @@ STATUSES = ("inbox", "ready", "doing", "review", "done")
 # Keep stored IDs stable so existing tickets and sync history retain their stage.
 STATUS_NAMES = dict(zip(STATUSES, ("Not Started", "In Progress", "Processed", "Review", "Complete")))
 PRIORITIES = ("low", "medium", "high", "urgent")
+# Work events are tickets of this kind (D-110); birthdays, trips, holidays, personal plans and
+# routines stay plain calendar entries.
+EVENT_TICKET = "event"
+TICKET_EVENT_TYPES = ("meeting", "appointment", "work", "event")
+# The project event tickets go to unless another is chosen. A fixed id lets two devices that
+# both create it end up with one project.
+CALENDAR_PROJECT = "calendar"
+# A Meeting ticket carries this label, so a label code for meetings books its time (D-106).
+MEETING_LABEL = "Meeting"
+# Recorded in an event's details when its ticket completed itself at the event's end.
+EVENT_ENDED = "ticket_completed_for"
 PROVIDERS = ("git", "svn")
 # A stored diff travels as a JSON string inside one sync operation, next to its previous
 # version as the merge base. Keeping the encoded size at 200 KB keeps both under the hub's
@@ -122,6 +133,12 @@ def github_name(value):
     if len(parts) != 2 or not all(parts) or any(set(part) - allowed for part in parts):
         raise ValueError("Use owner/name for the GitHub repository.")
     return value
+
+
+def parked_event(ticket):
+    """An event ticket that is Not Started or Complete. It stays off Kanban lanes, the Map,
+    Home's task lists and the Current view until someone works on it (D-110)."""
+    return ticket.get("ticket_type") == EVENT_TICKET and ticket.get("status") in ("inbox", "done")
 
 
 def text(value, maximum=500, required=False):

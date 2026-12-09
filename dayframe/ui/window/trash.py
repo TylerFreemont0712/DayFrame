@@ -13,6 +13,8 @@ from datetime import datetime
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableWidget, QTableWidgetItem
 
+from ...core import domain as D
+from ...core import planning as P
 from ..code_dialogs import confirm
 from ..widgets import button, column, label, panel, row
 
@@ -46,6 +48,8 @@ class TrashMixin:
             name = self.ticket_key(t) + " “" + t["title"] + "”"
             children = len(self.descendants_of(record_id))
             extra = (" Its " + plural(children, "child ticket") + " go with it.") if children else ""
+            if t.get("ticket_type") == D.EVENT_TICKET and P.event_ticket(self.data, record_id):
+                extra += " Its calendar event goes with it."
         elif kind == "project":
             p = next((p for p in self.data["project"] if p["id"] == record_id), None)
             if not p:
@@ -58,7 +62,8 @@ class TrashMixin:
             if not e:
                 return None
             name = "event “" + e["title"] + "” on " + e["date"]
-            extra = ""
+            owner = self.find_ticket(e.get("ticket_id", ""))
+            extra = " Its ticket " + self.ticket_key(owner) + " goes with it." if owner else ""
         if ask and not confirm(
             self,
             "Delete " + KIND_NAMES[kind].lower(),

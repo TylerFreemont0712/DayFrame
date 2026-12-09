@@ -37,7 +37,10 @@ class CaptureMixin:
                     capture["block"] = d.schedule()
                 result = self.store.command("ticket.capture", capture)
             else:
-                result = self.store.command("event.save", p)
+                make, project = d.event_ticket()
+                result = self.store.command(
+                    "event.capture", {"event": p, "project_id": project, "ticket": make}
+                )
             self.data = self.store.snapshot()
             d.snapshot = self.data
             d.project_changed()
@@ -50,6 +53,10 @@ class CaptureMixin:
         d.exec()
         if d.delete_requested and existing:
             QTimer.singleShot(0, lambda: self.delete_event(existing["id"]))
+        if d.open_ticket_requested and existing:
+            QTimer.singleShot(0, lambda: self.open_ticket_details(existing["ticket_id"]))
+        if d.make_ticket_requested and existing:
+            QTimer.singleShot(0, lambda: self.make_event_tickets([existing["id"]]))
         if d.archive_requested and existing:
             if self.execute("event.save", {"id": existing["id"], "archived": 1}):
                 self.undo_action = lambda: self.execute("event.save", {"id": existing["id"], "archived": 0})

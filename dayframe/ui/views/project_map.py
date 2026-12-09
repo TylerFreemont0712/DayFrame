@@ -679,8 +679,11 @@ class ProjectMap(QGraphicsView):
         self.link_set = []
         self.link_line = None
         self.scene().selectionChanged.connect(self.selection_hint)
+        # Event tickets are on the Map only while someone works on them (D-110).
         self.tickets = [
-            t for t in window.data["ticket"] if t["project_id"] == project_id and not t["archived"]
+            t
+            for t in window.data["ticket"]
+            if t["project_id"] == project_id and not t["archived"] and not D.parked_event(t)
         ]
         self.sections = ML.live_sections(window.data["section"], project_id)
         ids = {t["id"] for t in self.tickets}

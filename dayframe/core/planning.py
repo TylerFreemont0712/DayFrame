@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from calendar import monthrange
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from . import domain as D
 from . import workhours as WH
 
@@ -55,6 +55,26 @@ def event_occurrences(event, start, end):
         last = occurrence + span
         if last >= start and occurrence <= end:
             yield occurrence, last
+
+
+def event_end(event):
+    """When a one-off event ends, as a naive wall-clock time in the workspace zone: its end
+    time on its last day, or the end of that day when it is all day. None for a yearly event,
+    which has no last end."""
+    if event.get("recurrence") or not event.get("date"):
+        return None
+    last = date.fromisoformat(event.get("end_date") or event["date"])
+    if event.get("start_time") and event.get("end_time"):
+        return datetime.combine(last, time.fromisoformat(event["end_time"]))
+    return datetime.combine(last + timedelta(days=1), time.min)
+
+
+def event_ticket(snapshot, ticket_id):
+    """The live event an event ticket is (D-110), or None."""
+    return next(
+        (e for e in snapshot.get("event", []) if e.get("ticket_id") == ticket_id and not e.get("deleted_at")),
+        None,
+    )
 
 
 def is_day_off(snapshot, day):
@@ -234,9 +254,13 @@ def overlap_lanes(items):
 
 
 def home_groups(snapshot, day):
-    tickets = [t for t in snapshot.get("ticket", []) if not t["archived"] and t["status"] != "done"]
     timer = next((x for x in snapshot.get("timer", []) if x["id"] == "active"), None)
     active = timer.get("ticket_id") if timer and (timer["start_at"] or timer["paused"]) else None
+    tickets = [
+        t
+        for t in snapshot.get("ticket", [])
+        if not t["archived"] and t["status"] != "done" and (not D.parked_event(t) or t["id"] == active)
+    ]
     groups = []
     seen = set()
 
