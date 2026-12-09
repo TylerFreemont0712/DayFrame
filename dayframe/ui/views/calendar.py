@@ -696,7 +696,7 @@ class WeekCalendar(QWidget):
         self.scroll.setWidget(self.canvas)
         l.addWidget(self.scroll, 1)
         self.scroll.verticalScrollBar().rangeChanged.connect(lambda: self.sync_header())
-        QTimer.singleShot(0, self.initial_scroll)
+        QTimer.singleShot(0, self, self.initial_scroll)
 
     def sync_header(self):
         self.header.setFixedWidth(self.scroll.viewport().width())
@@ -707,4 +707,4 @@ class WeekCalendar(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        QTimer.singleShot(0, self.sync_header)
+        QTimer.singleShot(0, self, self.sync_header)
