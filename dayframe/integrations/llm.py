@@ -298,8 +298,12 @@ class Client:
             "model": meta["model"],
         }
 
-    def models(self):
-        """[(id, loaded)] the server offers; llama-server's router also lists models not loaded yet."""
+    def model_list(self):
+        """[{"id", "state", "vision"}] for every model the server offers. llama-server's router
+        (LLMLauncher) lists models that are not loaded too, each LLMLauncher mode as its own
+        `model@mode`; state is "loaded", "loading", "unloaded", "sleeping" and so on, or "" when
+        the server does not say (a single-model server, whose model is loaded). vision is True
+        or False when the server says whether the model reads images, else None."""
         payload = self._request("/models")
         items = (payload.get("data") or payload.get("models") or []) if isinstance(payload, dict) else []
         found = []
@@ -309,24 +313,66 @@ class Client:
             name = item.get("id") or item.get("model") or item.get("name")
             state = item.get("status")
             state = state.get("value") if isinstance(state, dict) else state
-            if isinstance(name, str) and name and name not in [n for n, _ in found]:
-                found.append((name, state in (None, "loaded")))
+            inputs = (item.get("architecture") or {}).get("input_modalities")
+            if isinstance(name, str) and name and name not in [m["id"] for m in found]:
+                found.append(
+                    {
+                        "id": name,
+                        "state": state if isinstance(state, str) else "",
+                        "vision": ("image" in inputs) if isinstance(inputs, list) else None,
+                    }
+                )
         return found
 
+    def models(self):
+        """[(id, loaded)] the server offers; llama-server's router also lists models not loaded yet."""
+        return [(m["id"], m["state"] in ("", "loaded")) for m in self.model_list()]
+
+    def load_model(self, model):
+        """Ask llama-server's router to load a model (or mode) now, so the next answer does not
+        wait for it; the router unloads the one in memory when only one fits. The load runs on
+        in the server after this returns."""
+        payload = self._request("/models/load", {"model": model}, root=True)
+        if isinstance(payload, dict) and payload.get("success") is False:
+            raise LocalModelError("The local server could not load " + model + ".")
+        return True
+
+    def unload_model(self, model):
+        """Ask llama-server's router to take a model out of memory."""
+        self._request("/models/unload", {"model": model}, root=True)
+        return True
+
     def status(self):
-        """{"running", "models", "model", "loaded", "error"} for the Assistant page and Settings.
-        The model is the configured one when the server has it, otherwise one already in memory;
-        loaded says whether it is in memory now (the first answer otherwise waits for it)."""
+        """{"running", "models", "model", "loaded", "states", "vision", "error"} for the Assistant
+        page and Settings. The model is the chosen one when the server has it, otherwise one
+        already in memory; loaded says whether it is in memory now (the first answer otherwise
+        waits for it); states gives every model's state and vision whether each reads images."""
         try:
-            found = self.models()
+            found = self.model_list()
         except Aborted:
             raise
         except LocalModelError as exc:
-            return {"running": False, "models": [], "model": "", "loaded": False, "error": str(exc)}
-        names = [name for name, _ in found]
-        loaded = [name for name, ready in found if ready]
+            return {
+                "running": False,
+                "models": [],
+                "model": "",
+                "loaded": False,
+                "states": {},
+                "vision": {},
+                "error": str(exc),
+            }
+        names = [m["id"] for m in found]
+        loaded = [m["id"] for m in found if m["state"] in ("", "loaded")]
         model = self.model if self.model in names else (loaded or names or [""])[0]
-        return {"running": True, "models": names, "model": model, "loaded": model in loaded, "error": ""}
+        return {
+            "running": True,
+            "models": names,
+            "model": model,
+            "loaded": model in loaded,
+            "states": {m["id"]: m["state"] for m in found},
+            "vision": {m["id"]: m["vision"] for m in found},
+            "error": "",
+        }
 
     def chat(
         self,
@@ -551,6 +597,29 @@ def launcher_presets(folder, model=""):
             current[key.strip()] = value.strip()
     found = dict(sections.get("*", {}))
     found.update(sections.get(model, {}) if model else {})
+    return found
+
+
+def launcher_models(folder):
+    """{name: note} for the models and modes LLMLauncher's config.json describes, such as
+    {"Qwen4-35B": "Default: 128K context…", "Qwen4-35B@fast": "32K context…"}; {} when there is
+    none. Only the notes are read, to explain each choice in the Assistant's model list."""
+    folder = launcher_folder(folder)
+    if folder is None:
+        return {}
+    try:
+        config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    models = config.get("models") if isinstance(config, dict) else None
+    found = {}
+    for name, entry in models.items() if isinstance(models, dict) else ():
+        if not isinstance(entry, dict):
+            continue
+        found[name] = str(entry.get("note") or "")
+        for mode in entry.get("modes") or ():
+            if isinstance(mode, dict) and mode.get("name"):
+                found[name + "@" + str(mode["name"])] = str(mode.get("note") or "")
     return found
 
 

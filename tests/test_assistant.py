@@ -49,6 +49,9 @@ class FakeModel:
         self.budget_field = ""
         self.budget_message = "Time to stop thinking."
         self.default_reasoning = ""
+        # Router requests (/models/load and /models/unload) and the models that read images.
+        self.router = []
+        self.vision = set()
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -165,7 +168,16 @@ class FakeModel:
             def do_GET(self):
                 path = self.path.split("?")[0]
                 if path == "/v1/models":
-                    data = [{"id": name, "status": {"value": state}} for name, state in fake.models]
+                    data = [
+                        {
+                            "id": name,
+                            "status": {"value": state},
+                            "architecture": {
+                                "input_modalities": ["text", "image"] if name in fake.vision else ["text"]
+                            },
+                        }
+                        for name, state in fake.models
+                    ]
                     return self.reply(200, {"object": "list", "data": data})
                 if path == "/props" and fake.props is not None:
                     return self.reply(200, fake.props)
@@ -177,6 +189,20 @@ class FakeModel:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path in ("/models/load", "/models/unload"):
+                    # llama-server's router: one model in memory at a time.
+                    fake.router.append((self.path, body.get("model")))
+                    loading = self.path == "/models/load"
+                    fake.models = [
+                        (
+                            name,
+                            ("loaded" if name == body.get("model") else "unloaded")
+                            if loading
+                            else ("unloaded" if name == body.get("model") else state),
+                        )
+                        for name, state in fake.models
+                    ]
+                    return self.reply(200, {"success": True})
                 fake.requests.append(body)
                 step = dict(
                     fake.script.pop(0)
@@ -298,6 +324,42 @@ class ClientTests(unittest.TestCase):
         self.assertTrue(status["running"])
         self.assertEqual(status["models"], ["big-model", "test-model"])
         self.assertEqual(status["model"], "test-model")
+        self.assertEqual(status["states"], {"big-model": "unloaded", "test-model": "loaded"})
+
+    def test_the_router_loads_and_unloads_models_and_says_which_read_images(self):
+        self.fake.vision = {"big-model"}
+        client = llm.Client(self.fake.url, "big-model")
+        self.assertEqual(client.status()["vision"], {"big-model": True, "test-model": False})
+        self.assertFalse(client.status()["loaded"])
+        self.assertTrue(client.load_model("big-model"))
+        self.assertEqual(self.fake.router, [("/models/load", "big-model")])
+        status = client.status()
+        self.assertEqual((status["model"], status["loaded"]), ("big-model", True))
+        client.unload_model("big-model")
+        self.assertFalse(client.status()["loaded"])
+
+    def test_launcher_notes_name_every_model_and_mode(self):
+        folder = BASE / uuid.uuid4().hex
+        folder.mkdir(parents=True)
+        (folder / "config.json").write_text(
+            json.dumps(
+                {
+                    "api_key": "not read",
+                    "models": {
+                        "Fast-7B": {
+                            "note": "Default: 32K.",
+                            "modes": [{"name": "long", "note": "128K context."}],
+                        },
+                        "Broken": "not a model",
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            llm.launcher_models(str(folder)), {"Fast-7B": "Default: 32K.", "Fast-7B@long": "128K context."}
+        )
+        self.assertEqual(llm.launcher_models(str(folder / "missing")), {})
         self.assertEqual(llm.Client(self.fake.url, "big-model").status()["model"], "big-model")
         stopped = llm.Client(unused_url()).status()
         self.assertFalse(stopped["running"])
@@ -1288,6 +1350,34 @@ class WindowTests(unittest.TestCase):
                 return
             time.sleep(0.02)
         self.fail("timed out")
+
+    def test_each_conversation_picks_its_model_or_mode_and_loads_it(self):
+        from PySide6.QtWidgets import QComboBox, QLabel
+
+        self.fake.models = [("test-model", "loaded"), ("test-model@long", "unloaded"), ("other", "unloaded")]
+        self.w.navigate("Assistant")
+        self.wait(lambda: self.w.assistant_status is not None)
+        picker = self.w.findChild(QComboBox, "assistantModel")
+        self.assertEqual(picker.itemText(0), "Model: default · test-model")
+        self.assertEqual(
+            [picker.itemData(i) for i in range(1, picker.count())], ["test-model", "test-model@long", "other"]
+        )
+        self.assertTrue(picker.itemText(1).startswith("● "))
+        picker.setCurrentIndex(picker.findData("test-model@long"))
+        self.wait(lambda: self.fake.router == [("/models/load", "test-model@long")])
+        self.wait(lambda: self.w.findChild(QLabel, "assistantState").text() == "Ready · test-model@long")
+        self.assertEqual(self.w.assistant_chat["model"], "test-model@long")
+        self.w.assistant_draft = "Hello"
+        self.w.send_assistant()
+        self.wait(lambda: self.w.assistant_job is None)
+        self.assertEqual(self.fake.requests[-1]["model"], "test-model@long")
+        # A new chat keeps the choice; the model goes with the conversation it was chosen in.
+        first = self.w.assistant_chat["id"]
+        self.w.new_assistant_chat()
+        self.assertEqual(self.w.assistant_chat.get("model"), "test-model@long")
+        self.w.choose_ai_model("")
+        self.assertNotIn("model", self.w.assistant_chat)
+        self.assertEqual(self.s.chat(first)["model"], "test-model@long")
 
     def test_assistant_page_shows_the_connection_and_answers_with_proposals(self):
         from PySide6.QtWidgets import QLabel, QPushButton

@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QMenu,
+    QComboBox,
     QPushButton,
     QPlainTextEdit,
     QToolButton,
@@ -142,10 +143,12 @@ def whole(value):
         return 0
 
 
-def new_chat(mode=""):
+def new_chat(mode="", model=""):
     chat = {"id": str(uuid.uuid4()), "title": "New chat", "messages": [], "items": [], "proposals": []}
     if mode and mode != "general":
         chat["mode"] = mode
+    if model:
+        chat["model"] = model
     return chat
 
 
@@ -232,9 +235,11 @@ class AssistantPage:
 
     # State ----------------------------------------------------------------------------------
 
-    def ai_client(self):
+    def ai_client(self, chat=None):
+        """A client for the conversation's model (a model or LLMLauncher mode chosen in the
+        Assistant header), else the one set in Settings, else whatever the server has loaded."""
         settings = self.data["settings"]
-        return llm.Client(settings["aiUrl"], settings["aiModel"])
+        return llm.Client(settings["aiUrl"], (chat or {}).get("model") or settings["aiModel"])
 
     def current_chat(self):
         if self.assistant_chat is None:
@@ -272,7 +277,8 @@ class AssistantPage:
     # What the server supports -------------------------------------------------------------
 
     def ai_model(self):
-        return self.data["settings"]["aiModel"] or (self.assistant_status or {}).get("model", "")
+        chosen = (self.assistant_chat or {}).get("model") or self.data["settings"]["aiModel"]
+        return chosen or (self.assistant_status or {}).get("model", "")
 
     def ai_caps(self, model=None):
         """The kept capability check for the configured server and this model ({} when none)."""
@@ -491,7 +497,12 @@ class AssistantPage:
         if status is None:
             text, color = "Checking the local AI…", CURRENT["muted"]
         elif status["running"]:
+            state = (status.get("states") or {}).get(status["model"], "")
             text, color = "Ready · " + (status["model"] or "local model"), CURRENT["accent"]
+            if state == "loading":
+                text, color = "Loading " + status["model"] + "…", CURRENT["muted"]
+            elif not status.get("loaded", True):
+                text += " (loads with the first answer)"
         else:
             text, color = "Local AI is not running", CURRENT["warning"]
         dot = QLabel()
@@ -513,7 +524,10 @@ class AssistantPage:
         parts.append(button("", lambda: self.check_assistant(force=True), "sync-alt"))
         parts[-1].setToolTip("Check the connection again")
         parts[-1].setAccessibleName("Check the connection")
-        parts += [None, self.level_picker(chat)]
+        parts += [None]
+        if status and status["running"] and len(status["models"]) > 1:
+            parts.append(self.model_picker(chat))
+        parts.append(self.level_picker(chat))
         if self.context_collapsed:
             # The side pane lists the conversations; folded away, the header offers them instead.
             mode = A.MODES[A.mode_of(chat)]
@@ -562,6 +576,95 @@ class AssistantPage:
             made.setEnabled(enabled)
         tool.setMenu(menu)
         return tool
+
+    def launcher_notes(self):
+        """LLMLauncher's notes on its models and modes, read at most once a minute."""
+        cached = self.__dict__.get("_launcher_notes")
+        if not cached or time.monotonic() - cached[0] > 60:
+            cached = (time.monotonic(), llm.launcher_models(self.data["settings"]["aiLauncher"]))
+            self.__dict__["_launcher_notes"] = cached
+        return cached[1]
+
+    def model_picker(self, chat):
+        """Which of the server's models (and LLMLauncher's modes, listed as model@mode) answers
+        in this conversation; the default is the model set in Settings or the one loaded."""
+        status = self.assistant_status or {}
+        states = status.get("states") or {}
+        notes = self.launcher_notes()
+        default = self.data["settings"]["aiModel"]
+        loaded = next((name for name in status["models"] if states.get(name, "") in ("", "loaded")), "")
+        box = QComboBox()
+        box.setObjectName("assistantModel")
+        box.setAccessibleName("The model that answers in this conversation")
+        box.addItem("Model: default · " + (default or loaded or "the loaded one"), "")
+        box.setItemData(
+            0, "The model set in Settings > Integrations > Local AI, else the one in memory.", Qt.ToolTipRole
+        )
+        for name in status["models"]:
+            mark = {"loaded": "● ", "": "● ", "loading": "◐ "}.get(states.get(name, ""), "")
+            box.addItem(mark + name, name)
+            tip = notes.get(name, "")
+            if states.get(name):
+                tip = (tip + "\n\n" if tip else "") + "Now: " + states[name]
+            if (status.get("vision") or {}).get(name):
+                tip += "\nReads images."
+            box.setItemData(box.count() - 1, tip.strip(), Qt.ToolTipRole)
+        chosen = chat.get("model", "")
+        if chosen and box.findData(chosen) < 0:
+            box.addItem(chosen + " (not on the server)", chosen)
+        box.setCurrentIndex(max(0, box.findData(chosen)))
+        box.setToolTip(
+            "The model or LLMLauncher mode that answers here. ● is in memory; choosing another loads "
+            "it now. Modes run the same model with more context or more speed."
+        )
+        fit_combo_width(box)
+        box.currentIndexChanged.connect(lambda _: self.choose_ai_model(box.currentData()))
+        return box
+
+    def choose_ai_model(self, model):
+        """Answer this conversation with another model or mode, and ask the server to load it."""
+        chat = self.current_chat()
+        if (chat.get("model") or "") == (model or ""):
+            return
+        if self.assistant_job and self.assistant_job.get("chat_id") == chat["id"]:
+            self.toast.setText("Wait for the current answer, or press Stop")
+            QTimer.singleShot(0, self.refresh_page)
+            return
+        if model:
+            chat["model"] = model
+        else:
+            chat.pop("model", None)
+        if chat["items"]:
+            self.store.save_chat(chat, touch=False)
+        target = model or self.data["settings"]["aiModel"]
+        if not target:
+            self.check_assistant(force=True)
+            return
+        try:
+            client = self.ai_client(chat)
+        except ValueError as exc:
+            error(self, exc)
+            return
+        account = self.store.account["id"]
+        self.toast.setText("Loading " + target + "… it answers once it is in memory")
+
+        def work():
+            try:
+                return {"loaded": client.load_model(target)}
+            except llm.LocalModelError as exc:
+                return {"error": str(exc)}
+
+        def done(result):
+            if not self.store.account or self.store.account["id"] != account:
+                return
+            if result.get("error"):
+                self.toast.setText(result["error"])
+            self.check_assistant(force=True)
+            # Loading takes a few seconds; look again so the header says when it is ready.
+            QTimer.singleShot(6000, self, lambda: self.page == "Assistant" and self.check_assistant(force=True))
+
+        self.run_async(work, done, guard=False)
+        QTimer.singleShot(0, self.refresh_page)
 
     def level_picker(self, chat):
         """The conversation's thinking level, from the levels this server can honour."""
@@ -1000,7 +1103,7 @@ class AssistantPage:
         if self.assistant_checking or (not force and time.monotonic() - self.assistant_checked < CHECK_EVERY):
             return
         try:
-            client = self.ai_client()
+            client = self.ai_client(self.assistant_chat)
         except ValueError as exc:
             self.assistant_status = {"running": False, "models": [], "model": "", "error": str(exc)}
             self.assistant_checked = time.monotonic()
@@ -1049,7 +1152,9 @@ class AssistantPage:
                     0, lambda: getattr(self, "assistant_input", None) and self.assistant_input.setFocus()
                 )
             return
-        self.assistant_chat = new_chat(A.mode_of(self.assistant_chat))
+        self.assistant_chat = new_chat(
+            A.mode_of(self.assistant_chat), (self.assistant_chat or {}).get("model", "")
+        )
         self.assistant_find = None
         self.assistant_editing = None
         self.refresh_page()
@@ -1410,7 +1515,7 @@ class AssistantPage:
             self.toast.setText("Wait for the current answer, or press Stop")
             return
         try:
-            client = self.ai_client()
+            client = self.ai_client(self.current_chat())
         except ValueError as exc:
             error(self, exc)
             return
@@ -1496,7 +1601,7 @@ class AssistantPage:
             self.toast.setText("Wait for the current answer, or press Stop")
             return
         try:
-            client = self.ai_client()
+            client = self.ai_client(self.current_chat())
         except ValueError as exc:
             error(self, exc)
             return
@@ -1767,7 +1872,7 @@ class AssistantPage:
                 self.send_assistant(text)
             return
         try:
-            client = self.ai_client()
+            client = self.ai_client(self.current_chat())
         except ValueError as exc:
             error(self, exc)
             return
