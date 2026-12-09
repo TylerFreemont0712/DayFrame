@@ -1366,7 +1366,7 @@ class WindowTests(unittest.TestCase):
         picker.setCurrentIndex(picker.findData("test-model@long"))
         self.wait(lambda: self.fake.router == [("/models/load", "test-model@long")])
         self.wait(lambda: self.w.findChild(QLabel, "assistantState").text() == "Ready · test-model@long")
-        self.assertEqual(self.w.assistant_chat["model"], "test-model@long")
+        self.assertEqual(self.w.assistant_chat["use_model"], "test-model@long")
         self.w.assistant_draft = "Hello"
         self.w.send_assistant()
         self.wait(lambda: self.w.assistant_job is None)
@@ -1374,9 +1374,11 @@ class WindowTests(unittest.TestCase):
         # A new chat keeps the choice; the model goes with the conversation it was chosen in.
         first = self.w.assistant_chat["id"]
         self.w.new_assistant_chat()
-        self.assertEqual(self.w.assistant_chat.get("model"), "test-model@long")
+        self.assertEqual(self.w.assistant_chat.get("use_model"), "test-model@long")
         self.w.choose_ai_model("")
-        self.assertNotIn("model", self.w.assistant_chat)
+        self.assertNotIn("use_model", self.w.assistant_chat)
+        self.assertEqual(self.s.chat(first)["use_model"], "test-model@long")
+        # The model that answered is kept apart from the choice, for the note when it changes.
         self.assertEqual(self.s.chat(first)["model"], "test-model@long")
 
     def test_assistant_page_shows_the_connection_and_answers_with_proposals(self):

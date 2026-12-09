@@ -144,11 +144,13 @@ def whole(value):
 
 
 def new_chat(mode="", model=""):
+    """A new conversation. model is the model or mode chosen in the header ("use_model");
+    "model" is kept for the one that answered last, so a change of model gets a note."""
     chat = {"id": str(uuid.uuid4()), "title": "New chat", "messages": [], "items": [], "proposals": []}
     if mode and mode != "general":
         chat["mode"] = mode
     if model:
-        chat["model"] = model
+        chat["use_model"] = model
     return chat
 
 
@@ -239,7 +241,7 @@ class AssistantPage:
         """A client for the conversation's model (a model or LLMLauncher mode chosen in the
         Assistant header), else the one set in Settings, else whatever the server has loaded."""
         settings = self.data["settings"]
-        return llm.Client(settings["aiUrl"], (chat or {}).get("model") or settings["aiModel"])
+        return llm.Client(settings["aiUrl"], (chat or {}).get("use_model") or settings["aiModel"])
 
     def current_chat(self):
         if self.assistant_chat is None:
@@ -277,7 +279,7 @@ class AssistantPage:
     # What the server supports -------------------------------------------------------------
 
     def ai_model(self):
-        chosen = (self.assistant_chat or {}).get("model") or self.data["settings"]["aiModel"]
+        chosen = (self.assistant_chat or {}).get("use_model") or self.data["settings"]["aiModel"]
         return chosen or (self.assistant_status or {}).get("model", "")
 
     def ai_caps(self, model=None):
@@ -609,7 +611,7 @@ class AssistantPage:
             if (status.get("vision") or {}).get(name):
                 tip += "\nReads images."
             box.setItemData(box.count() - 1, tip.strip(), Qt.ToolTipRole)
-        chosen = chat.get("model", "")
+        chosen = chat.get("use_model", "")
         if chosen and box.findData(chosen) < 0:
             box.addItem(chosen + " (not on the server)", chosen)
         box.setCurrentIndex(max(0, box.findData(chosen)))
@@ -624,16 +626,16 @@ class AssistantPage:
     def choose_ai_model(self, model):
         """Answer this conversation with another model or mode, and ask the server to load it."""
         chat = self.current_chat()
-        if (chat.get("model") or "") == (model or ""):
+        if (chat.get("use_model") or "") == (model or ""):
             return
         if self.assistant_job and self.assistant_job.get("chat_id") == chat["id"]:
             self.toast.setText("Wait for the current answer, or press Stop")
             QTimer.singleShot(0, self.refresh_page)
             return
         if model:
-            chat["model"] = model
+            chat["use_model"] = model
         else:
-            chat.pop("model", None)
+            chat.pop("use_model", None)
         if chat["items"]:
             self.store.save_chat(chat, touch=False)
         target = model or self.data["settings"]["aiModel"]
@@ -1153,7 +1155,7 @@ class AssistantPage:
                 )
             return
         self.assistant_chat = new_chat(
-            A.mode_of(self.assistant_chat), (self.assistant_chat or {}).get("model", "")
+            A.mode_of(self.assistant_chat), (self.assistant_chat or {}).get("use_model", "")
         )
         self.assistant_find = None
         self.assistant_editing = None
