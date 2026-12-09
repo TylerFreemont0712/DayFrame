@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.0 — 2026-12-09
+
 - Add instead of Quick Add: the Add dialog has one Type list for ticket kinds and event types (the form changes with it), a Details tab with everything a ticket or event needs, its PJCD and 業務CD included, and an Advanced tab for the preset, Home pin, grouping, parent, Map section, checklist and planned work time. Already done puts a past event's time straight on the timesheet. Quick add is now only the box in the bottom bar.
 - Put meetings on the timesheet from the calendar: ended work events show whether their time is booked, right-click › Complete event books one, and Book past events on the Calendar page offers every ended meeting and work event without time on the timesheet. A review dialog shows the PJCD and 業務CD each will book; codes their rules leave unset start on a best guess from earlier sessions (the same meeting series counts most), and a code chosen there becomes the ticket's own. Ctrl+Z undoes the lot.
 - Give labels their codes in Time › Work codes…: name a label (meeting, 教育, review) and the PJCD and 業務CD its tickets book.
