@@ -1549,6 +1549,18 @@ class Store:
                             "y": 0,
                         },
                     )
+                if p.get("block"):
+                    # Planned work time, separate from the deadline (D-108).
+                    block = p["block"]
+                    self.command(
+                        "block.save",
+                        {
+                            "ticket_id": ticket["id"],
+                            "date": block.get("date", ""),
+                            "start_time": block.get("start_time", ""),
+                            "end_time": block.get("end_time", ""),
+                        },
+                    )
                 return self.read("ticket", ticket["id"])
             if method == "ticket.create_many":
                 # A template's tickets (a job and its follow-ups) are made together or not at

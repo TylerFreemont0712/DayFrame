@@ -206,6 +206,61 @@ class CapturePolishTests(unittest.TestCase):
         self.assertEqual(placement["manual"], 1)
         self.assertTrue(any(t["id"] == ticket["id"] for t in w.data["ticket"]))
 
+    def test_quick_add_schedule_plans_a_work_block_apart_from_the_deadline(self):
+        w = self.window()
+
+        def fill():
+            d = APP.activeModalWidget()
+            d.title.setText("Planned work")
+            d.dated.setChecked(True)
+            d.date.setDate(d.date.date().addDays(5))
+            d.more.setChecked(True)
+            d.detail_tabs.setCurrentIndex(d.detail_tabs.count() - 1)
+            self.assertEqual(d.detail_tabs.tabText(d.detail_tabs.currentIndex()), "Schedule")
+            d.scheduled.setChecked(True)
+            d.block_date.setDate(d.block_date.date().addDays(1))
+            d.block_start.setTime(d.block_start.time().fromString("13:30", "HH:mm"))
+            d.block_end.setTime(d.block_end.time().fromString("15:00", "HH:mm"))
+            d.accept()
+
+        QTimer.singleShot(0, fill)
+        self.assertTrue(w.quick_add("ticket", project_id=self.p["id"]))
+        ticket = next(t for t in self.s.list("ticket") if t["title"] == "Planned work")
+        block = next(b for b in self.s.list("block") if b["ticket_id"] == ticket["id"])
+        self.assertEqual((block["start_time"], block["end_time"]), ("13:30", "15:00"))
+        self.assertNotEqual(block["date"], ticket["due_date"])
+        self.assertTrue(ticket["due_date"])
+
+    def test_quick_add_schedule_refuses_an_end_before_the_start_and_saves_nothing(self):
+        d = self.dialog()
+        d.set_submit_handler(lambda *a: self.fail("must not save"))
+        d.title.setText("Backwards")
+        d.more.setChecked(True)
+        d.scheduled.setChecked(True)
+        d.block_start.setTime(d.block_start.time().fromString("15:00", "HH:mm"))
+        d.block_end.setTime(d.block_end.time().fromString("14:00", "HH:mm"))
+        d.submit()
+        self.assertIn("must end after it starts", d.feedback.text())
+        self.assertTrue(d.isVisible())
+        before = len(self.s.list("block"))
+        self.s.command(
+            "ticket.capture",
+            {
+                "ticket": {"project_id": self.p["id"], "title": "Atomic"},
+                "block": {"date": "2026-12-10", "start_time": "10:00", "end_time": "11:00"},
+            },
+        )
+        self.assertEqual(len(self.s.list("block")), before + 1)
+        with self.assertRaises(ValueError):
+            self.s.command(
+                "ticket.capture",
+                {
+                    "ticket": {"project_id": self.p["id"], "title": "Rolled back"},
+                    "block": {"date": "2026-12-10", "start_time": "11:00", "end_time": "10:00"},
+                },
+            )
+        self.assertFalse(any(t["title"] == "Rolled back" for t in self.s.list("ticket")))
+
     def test_capture_and_classification_are_atomic_on_failure(self):
         other = self.s.command("project.save", {"name": "Other"})
         foreign = self.s.command("section.save", {"project_id": other["id"], "name": "Private"})

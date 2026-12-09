@@ -266,7 +266,7 @@ The Timesheet tab shows a Sunday-first week like the company sheet: No, PJCD ove
 
 ## 10. Quick Add and search
 
-Quick Add is title-first and supports ticket and event types. Optional project/date/priority/estimate chips expand only as needed. Preserve drafts when switching views. A ticket requires a valid project or an explicitly defined personal inbox destination; settle the inbox policy during implementation.
+Quick Add is title-first and supports ticket and event types. Optional project/date/priority/estimate chips expand only as needed. A new ticket's details have a Schedule tab: a date and start and end times plan a work block, saved in the same transaction as the ticket and separate from its deadline (D-108). Preserve drafts when switching views. A ticket requires a valid project or an explicitly defined personal inbox destination; settle the inbox policy during implementation.
 
 Notes UI/capture is deferred to reduce clutter; preserve saved data and backup/sync compatibility.
 

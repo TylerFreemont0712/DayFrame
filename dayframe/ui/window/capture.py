@@ -32,7 +32,10 @@ class CaptureMixin:
                 }
                 result = self.store.command(k + ".save", p)
             elif k == "ticket":
-                result = self.store.command("ticket.capture", {"ticket": p, "section_id": section})
+                capture = {"ticket": p, "section_id": section}
+                if d.schedule():
+                    capture["block"] = d.schedule()
+                result = self.store.command("ticket.capture", capture)
             else:
                 result = self.store.command("event.save", p)
             self.data = self.store.snapshot()

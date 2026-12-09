@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Plan work time while creating a ticket: Quick Add's More ticket details has a Schedule tab whose date and times add a work block to the calendar. The deadline stays as it is.
 - Mark deadlines on the boards: tickets due today or overdue get a red outline and due line, and those due on the next work day an orange one (Friday's next work day is Monday, and days off and Holiday events are skipped). The Tickets table colors their due dates the same way.
 - Double-click a ticket's title on Home to open its ticket page; one click still shows it in the inspector.
 - Add a Notes page for your Obsidian vault (Settings > Integrations > Notes): a folder tree, search that works in English and Japanese, notes shown with their [[links]] and ticket keys clickable, editing with Undo, Open in Obsidian and Make a ticket. Tickets get Save to notes and Find in notes, and a finished ticket can save its own note. The local AI can search and read your notes a few short pieces at a time and propose new notes, and `python -m dayframe.notes_mcp --vault <folder>` lets MCP clients such as Claude Code search the same notes. Folders named like passwords, secrets or credentials, dot folders and folders you leave out are never indexed or sent to a model, and the search index stays in your profile, not in the vault.

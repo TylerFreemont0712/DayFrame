@@ -176,6 +176,31 @@ class AddDialog(FormDialog):
         self.checklist.setFixedHeight(105)
         cl.addWidget(self.checklist)
         self.detail_tabs.addTab(checklist, "Checklist")
+        # Scheduled time is a work block, kept apart from the deadline (D-012, D-108).
+        planned = values.get("block") or {}
+        schedule, sl = column(margins=5)
+        self.scheduled = QCheckBox("Plan time to work on it")
+        self.scheduled.setChecked(bool(planned))
+        self.scheduled.setAccessibleName("Plan time to work on it")
+        self.block_date = QDateEdit(QDate.fromString(planned.get("date") or day, "yyyy-MM-dd"))
+        self.block_date.setCalendarPopup(True)
+        self.block_date.setDisplayFormat("yyyy-MM-dd")
+        self.block_date.setAccessibleName("Work date")
+        self.block_start = QTimeEdit(QTime.fromString(planned.get("start_time") or "09:00", "HH:mm"))
+        self.block_end = QTimeEdit(QTime.fromString(planned.get("end_time") or "10:00", "HH:mm"))
+        for w, name in ((self.block_start, "Work start time"), (self.block_end, "Work end time")):
+            w.setDisplayFormat("HH:mm")
+            w.setAccessibleName(name)
+        sl.addWidget(self.scheduled)
+        self.block_row = row(self.block_date, self.block_start, label("to", "muted"), self.block_end, None)
+        sl.addWidget(self.block_row)
+        hint = label("Adds a work block to the calendar. The deadline stays as it is.", "muted")
+        hint.setWordWrap(True)
+        sl.addWidget(hint)
+        sl.addStretch(1)
+        self.scheduled.toggled.connect(self.block_row.setEnabled)
+        self.block_row.setEnabled(self.scheduled.isChecked())
+        self.detail_tabs.addTab(schedule, "Schedule")
         self.form.addRow("", self.ticket_details)
         self.event_type = combo(
             [(k, n) for k, n, color in P.EVENT_TYPES], values.get("event_type", "appointment")
@@ -264,6 +289,9 @@ class AddDialog(FormDialog):
         if values.get("more") or values.get("parent_id") or values.get("section_id"):
             self.more.setChecked(True)
             self.detail_tabs.setCurrentIndex(1)
+        elif planned:
+            self.more.setChecked(True)
+            self.detail_tabs.setCurrentIndex(self.detail_tabs.count() - 1)
         QShortcut(QKeySequence("Ctrl+Return"), self, activated=self.accept)
         for w in self.findChildren(QWidget):
             if isinstance(w, (QLineEdit, QComboBox, QSpinBox, QPlainTextEdit)):
@@ -414,6 +442,19 @@ class AddDialog(FormDialog):
         if self.isVisible():
             QTimer.singleShot(0, self.fit_to_contents)
 
+    def schedule(self):
+        """The work block to plan with a new ticket ({"date", "start_time", "end_time"}), or None."""
+        if self.kind.currentData() != "ticket" or self.existing or not self.scheduled.isChecked():
+            return None
+        start, end = self.block_start.time(), self.block_end.time()
+        if end <= start:
+            raise ValueError("The planned work time must end after it starts.")
+        return {
+            "date": self.block_date.date().toString("yyyy-MM-dd"),
+            "start_time": start.toString("HH:mm"),
+            "end_time": end.toString("HH:mm"),
+        }
+
     def payload(self):
         kind = self.kind.currentData()
         p = {"title": self.title.text().strip()}
@@ -422,6 +463,7 @@ class AddDialog(FormDialog):
         if kind == "ticket":
             if not self.project.currentData():
                 raise ValueError("Create a project before adding a ticket.")
+            self.schedule()
             p.update(
                 project_id=self.project.currentData(),
                 status=self.status.currentData(),
