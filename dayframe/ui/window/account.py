@@ -185,6 +185,7 @@ class AccountMixin:
         self.close_notes_vault()
         self.notes_open = ""
         self.notes_query = ""
+        self.notes_tag = ""
         self.sync.token = None
         self.selected = None
         self.search_text = ""

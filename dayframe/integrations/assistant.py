@@ -2216,16 +2216,27 @@ def read_note(ctx, args):
 
 @tool(
     "list_notes",
-    "List notes and folders in the owner's vault, by path or the most recently changed first.",
-    {"folder": TEXT, "recent": {"type": "boolean"}},
+    "List notes and folders in the owner's vault, by path or the most recently changed first, "
+    "optionally only those with a tag (such as meeting); without a folder or tag it also lists the "
+    "folders and the most used tags.",
+    {
+        "folder": TEXT,
+        "recent": {"type": "boolean"},
+        "tag": {"type": "string", "description": "A tag, without #"},
+    },
 )
 def list_notes(ctx, args):
     vault = _vault(ctx)
     folder = args.get("folder") or ""
-    found = _notes_call(lambda: vault.notes(folder, 40, bool(args.get("recent"))))
-    out = {"count": len(found), "notes": [{k: n[k] for k in ("path", "title", "modified")} for n in found]}
-    if not folder:
+    tag = str(args.get("tag") or "")
+    found = _notes_call(lambda: vault.notes(folder, 40, bool(args.get("recent")), tag))
+    out = {
+        "count": len(found),
+        "notes": [{k: n[k] for k in ("path", "title", "modified", "tags")} for n in found],
+    }
+    if not folder and not tag:
         out["folders"] = _notes_call(vault.folders)[:40]
+        out["tags"] = [{"tag": t, "notes": n} for t, n in _notes_call(vault.tags)[:30]]
     return out
 
 

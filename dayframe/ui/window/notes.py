@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QFrame,
     QInputDialog,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPlainTextEdit,
     QTextBrowser,
     QTreeWidget,
@@ -36,6 +38,8 @@ from ..widgets import button, column, error, label, panel, row, scroll
 
 INDEX_FILE = "notes-index.db"
 RECENT_NOTES = 12
+# The side pane lists this many of the most used tags.
+SHOWN_TAGS = 40
 
 
 def note_key(snapshot, ticket):
@@ -61,6 +65,8 @@ def linked_markdown(text, keys):
 class NotesPage:
     notes_query = ""
     notes_open = ""
+    # The tag whose notes the page lists (D-111), without #.
+    notes_tag = ""
     notes_editing = False
     notes_section = ""
     _notes_vault = None
@@ -117,7 +123,12 @@ class NotesPage:
             return
         new = button("New note", self.new_note, "plus", True)
         new.setToolTip("A new note in " + (vault.write_folder or "the vault"))
+        meeting = button("Meeting note", lambda: self.meeting_note(), "users")
+        meeting.setToolTip(
+            "A meeting note: date, attendees, agenda, decisions and action items, tagged meeting"
+        )
         l.addWidget(new)
+        l.addWidget(meeting)
         search = QLineEdit(self.notes_query)
         search.setPlaceholderText("Search notes")
         search.setAccessibleName("Search notes")
@@ -171,6 +182,31 @@ class NotesPage:
             and QTimer.singleShot(0, lambda: self.open_note(item.data(0, Qt.UserRole)))
         )
         l.addWidget(tree, 1)
+        try:
+            tags = vault.tags()[:SHOWN_TAGS]
+        except (N.NotesError, OSError):
+            tags = []
+        if tags:
+            l.addWidget(label("TAGS", "section"))
+            listing = QListWidget()
+            listing.setObjectName("notesTags")
+            listing.setAccessibleName("Tags in the vault; choose one to list its notes")
+            for tag, count in tags:
+                item = QListWidgetItem("#%s  %d" % (tag, count))
+                item.setData(Qt.UserRole, tag)
+                item.setToolTip("Notes tagged #%s (%d). Choose again to show all notes." % (tag, count))
+                listing.addItem(item)
+                if tag.casefold() == self.notes_tag.casefold():
+                    listing.setCurrentItem(item)
+            listing.setMaximumHeight(
+                min(160, listing.sizeHintForRow(0) * listing.count() + 2 * listing.frameWidth() + 4)
+            )
+            listing.itemClicked.connect(
+                lambda item: QTimer.singleShot(
+                    0, lambda t=item.data(Qt.UserRole): self.filter_notes_by_tag(t)
+                )
+            )
+            l.addWidget(listing)
         stats = vault.stats()
         text = "%d notes" % stats["notes"]
         if stats["skipped"]:
@@ -199,6 +235,8 @@ class NotesPage:
             self.notes_results(vault)
         elif self.notes_open:
             self.note_view(vault)
+        elif self.notes_tag:
+            self.notes_tagged(vault)
         else:
             self.notes_home(vault)
 
@@ -254,6 +292,44 @@ class NotesPage:
             body.addWidget(label("The vault has no notes yet. New note starts one.", "muted"))
         body.addStretch()
         self.work_layout.addWidget(scroll(content, fit_width=True), 1)
+
+    def notes_tagged(self, vault):
+        try:
+            found = vault.notes(limit=500, recent=True, tag=self.notes_tag)
+        except (N.NotesError, OSError) as exc:
+            error(self, exc)
+            found = []
+        content, body = column(spacing=8)
+        body.addWidget(
+            row(
+                label("%d notes tagged #%s" % (len(found), self.notes_tag), "muted"),
+                None,
+                button("All notes", lambda: self.filter_notes_by_tag(""), "times"),
+            )
+        )
+        for note in found:
+            others = [t for t in note["tags"] if t.casefold() != self.notes_tag.casefold()]
+            detail = note["modified"] + ("  ·  " + " ".join("#" + t for t in others[:6]) if others else "")
+            body.addWidget(self.note_card(note["title"], note["path"], detail))
+        body.addStretch()
+        self.work_layout.addWidget(scroll(content, fit_width=True), 1)
+
+    def filter_notes_by_tag(self, tag):
+        """List the notes with a tag on the page; choosing the tag whose list is shown again
+        (or "") shows every note."""
+        if self.page == "Notes" and self.notes_editing and not self.leave_note_editor():
+            return
+        listed = (
+            self.page == "Notes" and self.notes_tag and not self.notes_open and not self.notes_query.strip()
+        )
+        self.notes_tag = "" if listed and tag.casefold() == self.notes_tag.casefold() else tag
+        self.notes_open = ""
+        self.notes_query = ""
+        self.notes_editing = False
+        if self.page != "Notes":
+            self.navigate("Notes")
+        else:
+            self.refresh_page()
 
     def note_card(self, title, path, detail="", snippet="", section=""):
         card = QFrame()
@@ -475,8 +551,9 @@ class NotesPage:
         self.toast.setText("Note put back" if before is not None else "Note removed")
         self.refresh_page()
 
-    def new_note(self, title=None, text="", tags=("dayframe",), open_it=True, folder=None):
-        """Create a note in DayFrame's folder of the vault; returns its path."""
+    def new_note(self, title=None, text="", tags=("dayframe",), open_it=True, folder=None, edit=None):
+        """Create a note in DayFrame's folder of the vault; returns its path. It opens for
+        editing when it starts empty, or when edit says so."""
         vault = self.notes_vault()
         if vault is None:
             self.navigate("Notes")
@@ -498,7 +575,7 @@ class NotesPage:
             self.notes_open = path
             self.notes_query = ""
             self.notes_section = ""
-            self.notes_editing = not text
+            self.notes_editing = (not text) if edit is None else edit
             if self.page != "Notes":
                 self.navigate("Notes")
             else:
@@ -601,7 +678,8 @@ class NotesPage:
                 after = vault.text(path)[1]
             else:
                 path = vault.new_path(title, folder)
-                after = vault.compose(title, text, ["dayframe", "ticket"])
+                # The ticket's labels become the note's tags, so notes sort like tickets (D-111).
+                after = vault.compose(title, text, ["dayframe", "ticket"] + list(ticket.get("labels") or []))
                 vault.write(path, after)
                 before = None
         except (N.NotesError, OSError) as exc:
@@ -612,6 +690,43 @@ class NotesPage:
             self.undo_action = lambda: self.undo_note_write(path, before, after)
             self.toast.setText("Saved to notes: " + path + " · Ctrl+Z takes it back")
         return path
+
+    def meeting_note(self, ticket=None):
+        """A new meeting note (D-111) from the template: date, attendees, agenda, notes,
+        decisions and action items, tagged meeting, naming the ticket when there is one."""
+        vault = self.notes_vault()
+        if vault is None:
+            self.toast.setText("Choose your notes vault in Settings > Integrations > Notes first")
+            return None
+        now = datetime.now()
+        default = "Meeting " + now.strftime("%Y-%m-%d") + (" " + ticket["title"] if ticket else "")
+        title, ok = QInputDialog.getText(self, "Meeting note", "Title", text=default)
+        title = " ".join(title.split())
+        if not ok or not title:
+            return None
+        lines = ["- Date: " + now.strftime("%Y-%m-%d %H:%M"), "- Attendees: "]
+        tags = ["dayframe", "meeting"]
+        if ticket:
+            lines.append("- Ticket: " + note_key(self.data, ticket) + " " + ticket["title"])
+            tags += list(ticket.get("labels") or [])
+        lines += [
+            "",
+            "## Agenda",
+            "",
+            "- ",
+            "",
+            "## Notes",
+            "",
+            "",
+            "## Decisions",
+            "",
+            "- ",
+            "",
+            "## Action items",
+            "",
+            "- [ ] ",
+        ]
+        return self.new_note(title, "\n".join(lines), tags, edit=True)
 
     def auto_notes(self, before, after):
         """Notes for tickets that were just finished, when the owner turned that on."""

@@ -805,6 +805,9 @@ class TicketsPage:
             "Find in notes",
             lambda: QTimer.singleShot(0, lambda: self.find_ticket_in_notes(t)),
         )
+        menu.addAction(
+            icon("users"), "Meeting note…", lambda: QTimer.singleShot(0, lambda: self.meeting_note(t))
+        )
         menu.addSeparator()
         menu.addAction(icon("archive"), "Archive ticket…", lambda: self.archive_from_page(t))
         menu.addAction(

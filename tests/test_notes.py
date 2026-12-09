@@ -131,6 +131,25 @@ class VaultTests(unittest.TestCase):
             self.vault.restore(path, None, text)
         self.assertTrue((self.root / path).exists())
 
+    def test_tags_are_counted_and_filter_the_notes(self):
+        (self.root / "Information" / "Standup.md").write_bytes(
+            "---\ntags: meeting, Client\n---\n# Standup\n\nWeekly #meeting/weekly call.\n".encode("utf-8")
+        )
+        (self.root / "Information" / "Review.md").write_bytes(b"---\ntags:\n  - '#Meeting'\n---\n# Review\n")
+        self.vault.refresh(force=True)
+        self.assertEqual(N.clean_tags(["#a, b", "A", "c/d/", " "]), ["a", "b", "c/d"])
+        self.assertEqual(self.vault.tags(), [("client", 2), ("meeting", 2), ("meeting/weekly", 1)])
+        self.assertEqual(
+            [n["path"] for n in self.vault.notes(tag="#MEETING")],
+            ["Information/Review.md", "Information/Standup.md"],
+        )
+        self.assertEqual(
+            [n["path"] for n in self.vault.notes(tag="meeting/weekly")], ["Information/Standup.md"]
+        )
+        self.assertEqual(self.vault.notes(tag="meet"), [])
+        (standup,) = self.vault.notes(tag="meeting/weekly")
+        self.assertEqual(standup["tags"], ["meeting", "Client", "meeting/weekly"])
+
     def test_terms_and_front_matter(self):
         self.assertEqual(N.terms("What do my notes say about ordering?"), ["ordering"])
         self.assertEqual(N.terms("翻訳メモリ"), ["翻訳メ", "訳メモ", "メモリ"])
@@ -179,7 +198,14 @@ class AssistantNotesTests(unittest.TestCase):
         read = A.run_tool(ctx, "read_note", {"note": "Acme", "section": "用語"})
         self.assertIn("納品書", read["text"])
         self.assertNotIn("next_offset", read)
-        self.assertIn("Information", A.run_tool(ctx, "list_notes", {})["folders"])
+        listed = A.run_tool(ctx, "list_notes", {})
+        self.assertIn("Information", listed["folders"])
+        self.assertEqual(listed["tags"], [{"tag": "client", "notes": 1}])
+        tagged = A.run_tool(ctx, "list_notes", {"tag": "#client"})
+        self.assertEqual(
+            [(n["path"], n["tags"]) for n in tagged["notes"]], [("Information/Clients/Acme.md", ["client"])]
+        )
+        self.assertNotIn("tags", tagged)
         self.assertIn("error", A.run_tool(ctx, "read_note", {"note": "パスワード/accounts"}))
         out = A.run_tool(
             ctx, "write_note", {"title": "Acme ordering", "text": "Mondays, through the portal."}
@@ -352,6 +378,51 @@ class NotesPageTests(unittest.TestCase):
         # Saving it again adds a dated update to the same note.
         self.w.save_ticket_note(self.w.find_ticket(self.t["id"]))
         self.assertIn("## Update", (self.root / path).read_text(encoding="utf-8"))
+
+    def test_tags_list_notes_and_tickets_and_meetings_write_them(self):
+        from PySide6.QtWidgets import QFrame, QInputDialog, QListWidget
+        from unittest.mock import patch
+
+        self.w.execute("ticket.save", {"id": self.t["id"], "labels": ["meeting", "after hours"]})
+        path = self.w.save_ticket_note(self.w.find_ticket(self.t["id"]))
+        front = (self.root / path).read_text(encoding="utf-8").split("---")[1]
+        self.assertIn("tags: [dayframe, ticket, after-hours, meeting]", front)
+        self.w.navigate("Notes")
+        self.settle()
+        (tags,) = [t for t in self.w.findChildren(QListWidget, "notesTags") if t.isVisible()]
+        shown = [tags.item(i).data(0x0100) for i in range(tags.count())]
+        self.assertTrue({"after-hours", "client", "dayframe", "meeting", "ticket"} <= set(shown), shown)
+        meeting = next(tags.item(i) for i in range(tags.count()) if tags.item(i).data(0x0100) == "meeting")
+        tags.itemClicked.emit(meeting)
+        self.settle()
+        self.assertEqual(self.w.notes_tag, "meeting")
+        cards = {w.accessibleName() for w in self.w.findChildren(QFrame, "panel") if w.isVisible()}
+        self.assertIn("WRK-%s Acme order" % self.t["id"][:6].upper(), cards)
+        self.assertNotIn("Acme", cards, "notes without the tag are not listed")
+
+        with patch.object(QInputDialog, "getText", return_value=("Kickoff", True)):
+            note = self.w.meeting_note(self.w.find_ticket(self.t["id"]))
+        self.settle()
+        text = (self.root / note).read_text(encoding="utf-8")
+        self.assertIn("tags: [dayframe, meeting, after-hours]", text)
+        for part in (
+            "- Attendees: ",
+            "- Ticket: WRK-",
+            "## Agenda",
+            "## Decisions",
+            "## Action items",
+            "- [ ]",
+        ):
+            self.assertIn(part, text)
+        self.assertTrue(self.w.notes_editing, "a meeting note opens for writing")
+        self.w.notes_editing = False
+        self.w.filter_notes_by_tag("meeting")
+        self.settle()
+        self.assertEqual(self.w.notes_tag, "meeting")
+        self.w.filter_notes_by_tag("meeting")
+        self.assertEqual(self.w.notes_tag, "", "choosing the tag again shows every note")
+        self.w.undo()
+        self.assertFalse((self.root / note).exists())
 
     def test_assistant_note_proposals_apply_and_undo(self):
         chat = self.w.current_chat()

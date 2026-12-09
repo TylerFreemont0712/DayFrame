@@ -47,7 +47,8 @@ SNIPPET_CHARS = 320
 READ_CHARS = 3000
 MAX_READ_CHARS = 12000
 REFRESH_EVERY = 20.0
-INDEX_VERSION = "1"
+# 2: tags are cleaned (no #, front matter strings split, no duplicates) for the tag list.
+INDEX_VERSION = "2"
 STOP_WORDS = {
     "a",
     "about",
@@ -139,6 +140,18 @@ def split_frontmatter(text):
         else:
             fields[key] = value.strip("'\"")
     return fields, rest
+
+
+def clean_tags(values):
+    """Tags without # or duplicates (Obsidian's tags ignore case); a front matter string may
+    hold several, split by commas or spaces."""
+    found = {}
+    for value in values:
+        for tag in re.split(r"[,\s]+", str(value)):
+            tag = tag.strip().lstrip("#").strip("/")
+            if tag and tag.casefold() not in found:
+                found[tag.casefold()] = tag
+    return list(found.values())
 
 
 def note_title(path, fields, body):
@@ -381,11 +394,11 @@ class Vault:
         fields, body = split_frontmatter(text)
         title = note_title(path, fields, body)
         tags = fields.get("tags") or []
-        tags = [tags] if isinstance(tags, str) else tags
-        tags += [t[1:] for t in re.findall(r"(?<![\w#])#[\w/\-]+", body)][:20]
+        tags = [tags] if isinstance(tags, str) else list(tags)
+        tags = clean_tags(tags + re.findall(r"(?<![\w#])#[\w/\-]+", body)[:20])[:30]
         self.db.execute(
             "INSERT INTO files(path, mtime, size, title, tags, links) VALUES(?,?,?,?,?,?)",
-            (path, mtime, size, title, ",".join(dict.fromkeys(tags)), "\n".join(wikilinks(body)[:50])),
+            (path, mtime, size, title, ",".join(tags), "\n".join(wikilinks(body)[:50])),
         )
         offset = len(text) - len(body)
         # The title goes with every piece so a search for it finds the note.
@@ -544,25 +557,55 @@ class Vault:
             "length": len(text),
         }
 
-    def notes(self, folder="", limit=200, recent=False):
-        """Notes under folder: [{"path", "title", "modified", "size"}], by path or newest first."""
+    def notes(self, folder="", limit=200, recent=False, tag=""):
+        """Notes under folder, and with tag (or a tag nested in it, such as meeting/weekly for
+        meeting) when given: [{"path", "title", "modified", "size", "tags"}], by path or newest
+        first."""
         self.refresh()
         folder = self._folder(folder)
+        wanted = tag.strip().lstrip("#").casefold()
         with self.lock:
-            rows = self.db.execute("SELECT path, title, mtime, size FROM files").fetchall()
-        found = [
-            {
-                "path": p,
-                "title": t,
-                "modified": datetime.fromtimestamp(m).strftime("%Y-%m-%d %H:%M"),
-                "size": s,
-                "mtime": m,
-            }
-            for p, t, m, s in rows
-            if not folder or p.startswith(folder + "/")
-        ]
+            rows = self.db.execute("SELECT path, title, mtime, size, tags FROM files").fetchall()
+        found = []
+        for p, t, m, s, tags in rows:
+            tags = [x for x in (tags or "").split(",") if x]
+            if folder and not p.startswith(folder + "/"):
+                continue
+            if wanted and not any(
+                x.casefold() == wanted or x.casefold().startswith(wanted + "/") for x in tags
+            ):
+                continue
+            found.append(
+                {
+                    "path": p,
+                    "title": t,
+                    "modified": datetime.fromtimestamp(m).strftime("%Y-%m-%d %H:%M"),
+                    "size": s,
+                    "mtime": m,
+                    "tags": tags,
+                }
+            )
         found.sort(key=(lambda n: -n["mtime"]) if recent else (lambda n: n["path"].casefold()))
         return found[: max(1, int(limit))]
+
+    def tags(self):
+        """[(tag, count)] for every tag in the vault's notes, most used first, then by name."""
+        self.refresh()
+        with self.lock:
+            rows = self.db.execute("SELECT tags FROM files").fetchall()
+        counts, spellings = {}, {}
+        for (text,) in rows:
+            for tag in (text or "").split(","):
+                if tag:
+                    key = tag.casefold()
+                    counts[key] = counts.get(key, 0) + 1
+                    spelled = spellings.setdefault(key, {})
+                    spelled[tag] = spelled.get(tag, 0) + 1
+        # A tag shows as most notes spell it, in lower case when that is a tie.
+        names = {k: max(v, key=lambda t, v=v: (v[t], t == t.lower())) for k, v in spellings.items()}
+        return sorted(
+            ((names[k], n) for k, n in counts.items()), key=lambda item: (-item[1], item[0].casefold())
+        )
 
     def folders(self):
         """Every folder that holds notes, by path."""

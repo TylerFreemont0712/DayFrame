@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Organize notes by tag: the Notes side pane lists the vault's tags with counts and lists a tag's notes, Save to notes writes a ticket's labels as tags, and Meeting note starts a meeting template (also from a ticket's More menu). The local AI can list notes by tag.
 - Link tickets across projects and to documents: related links may join tickets in different projects (blockers and parents stay inside one), and the ticket page's References panel links files and folders on disk where they are, notes from the vault and web links. The Assistant sees both and reads linked files and folders. Schema 17; update the hub before syncing.
 - Ask the Assistant about a ticket: Ask on the ticket page (or in the inspector's More menu) opens a conversation about it, with questions such as a summary of its comments and files or a status update.
 - The Assistant reads the files on a ticket: get_ticket lists them with its comments' screenshots, and it reads the text of Word, Excel, PowerPoint, PDF, text, CSV, subtitle and XLIFF files a piece at a time or from a word it looks for. A model with vision (its mmproj file beside it in LLMLauncher's models folder) also looks at images and screenshots, which are sent with that answer only. PDF text needs the new pypdf dependency.
