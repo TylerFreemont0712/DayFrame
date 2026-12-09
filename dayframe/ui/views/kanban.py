@@ -27,7 +27,7 @@ from ...core import domain as D
 from ..labels import paint_label_pills
 from ..status import paint_status
 from ..dragdrop import TICKET_MIME
-from ..theme import CURRENT as C, icon
+from ..theme import CURRENT as C, due_color, due_words, icon
 
 PREVIEW_ROLE = Qt.UserRole + 2
 
@@ -237,12 +237,19 @@ class BoardDelegate(QStyledItemDelegate):
             p.setOpacity(0.52)
         rect = QRectF(option.rect).adjusted(2, 2, -2, -2)
         selected = not ghost and ticket["id"] == self.window.selected
-        pen = QPen(QColor(C["accent"] if selected or ghost else C["line"]), 1.4 if selected or ghost else 0.8)
+        # Due today or overdue in red, due on the next work day in orange (D-108).
+        due = self.window.due_mark(ticket)
+        edge = C["accent"] if selected or ghost else due_color(due) if due else C["line"]
+        pen = QPen(QColor(edge), 1.4 if selected or ghost or due else 0.8)
         if ghost:
             pen.setStyle(Qt.DashLine)
         p.setPen(pen)
         p.setBrush(QColor(C["raised"]))
         p.drawRoundedRect(rect, C.get("radius", 4), C.get("radius", 4))
+        if due:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(due_color(due)))
+            p.drawRoundedRect(QRectF(rect.left() + 1, rect.top() + 4, 3, rect.height() - 8), 1.5, 1.5)
         font = card_font()
         p.setFont(font)
         rows = card_rows(ticket, p.fontMetrics())
@@ -321,12 +328,17 @@ class BoardDelegate(QStyledItemDelegate):
             text,
         )
         if ticket["due_date"]:
-            p.setPen(QColor(C["muted"]))
+            if due:
+                font.setBold(True)
+                p.setFont(font)
+            p.setPen(QColor(due_color(due)))
             p.drawText(
                 QRectF(rect.left() + 8, rect.top() + rows["due"], rect.width() - 36, line + 2),
                 Qt.AlignTop,
-                "Due " + ticket["due_date"][5:],
+                due_words(due, ticket["due_date"]),
             )
+            font.setBold(False)
+            p.setFont(font)
         paint_status(p, QRectF(rect.right() - 20, rect.bottom() - 20, 14, 14), ticket["status"])
         p.restore()
 

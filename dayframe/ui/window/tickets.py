@@ -36,7 +36,7 @@ from ...core import reminders as R
 from ...core import ticket_stats as S
 from ..code_dialogs import confirm
 from ..status import add_status_icons, status_icon
-from ..theme import CURRENT as C, icon
+from ..theme import CURRENT as C, due_color, icon
 from ..ticket_editor import TicketEditor
 from ..views.charts import BarList, ColumnChart, stat_tile
 from ..views.current import CurrentRow
@@ -509,6 +509,7 @@ class TicketsPage:
             done = sum(bool(s["done"]) for s in t["checklist"])
             tracked = self.tracked_ms(t["id"])
             overdue = t["due_date"] and t["due_date"] < today and t["status"] != "done"
+            due = self.due_mark(t)
             cells = [
                 (self.ticket_key(t), self.ticket_key(t)),
                 (t["title"], t["title"].casefold()),
@@ -521,7 +522,20 @@ class TicketsPage:
                 ("You (" + user + ")", user),
                 (", ".join(t["labels"]), ", ".join(t["labels"])),
                 (
-                    (t["due_date"] + (" · overdue" if overdue else "")) if t["due_date"] else "",
+                    (
+                        t["due_date"]
+                        + (
+                            " · overdue"
+                            if overdue
+                            else " · today"
+                            if due == "today"
+                            else " · next work day"
+                            if due == "next"
+                            else ""
+                        )
+                    )
+                    if t["due_date"]
+                    else "",
                     t["due_date"] or "9999",
                 ),
                 (hours(t["estimate_min"] * 60000), t["estimate_min"]),
@@ -542,8 +556,8 @@ class TicketsPage:
                     item.setToolTip(t["title"])
                 if c == 3:
                     item.setIcon(status_icon(t["status"]))
-                if c == 7 and overdue:
-                    item.setForeground(QColor(C["danger"]))
+                if c == 7 and due:
+                    item.setForeground(QColor(due_color(due)))
                 table.setItem(r, c, item)
         table.setSortingEnabled(True)
         column_index, order = self.tickets_sort

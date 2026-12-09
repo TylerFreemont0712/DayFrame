@@ -7,6 +7,7 @@ overrides. CURRENT holds the resolved values so painted widgets can read them.
 
 import os
 import sys
+from datetime import date
 import tempfile
 from importlib.resources import files
 from pathlib import Path
@@ -387,6 +388,30 @@ PROFILE_RULES = {
     QLabel#badge,QLabel#count { font-family:"%(mono)s",monospace; }
     """,
 }
+
+
+# Deadlines on the next work day (D-108): an orange that reads on dark and light themes.
+DUE_NEXT = ("#f29a4a", "#b0521a")
+
+
+def due_color(mark):
+    """Red for a ticket due today or overdue, orange for the next work day, else muted."""
+    if mark in ("overdue", "today"):
+        return CURRENT["danger"]
+    if mark == "next":
+        return DUE_NEXT[0] if is_dark(CURRENT) else DUE_NEXT[1]
+    return CURRENT["muted"]
+
+
+def due_words(mark, due):
+    """ "Due today", "Overdue · 12-01", "Due Mon 12-14" or "Due 12-20"."""
+    if mark == "today":
+        return "Due today"
+    if mark == "overdue":
+        return "Overdue · " + due[5:]
+    if mark == "next":
+        return "Due " + date.fromisoformat(due).strftime("%a") + " " + due[5:]
+    return "Due " + due[5:]
 
 
 def icon(name, color=None):

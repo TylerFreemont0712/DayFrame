@@ -1,6 +1,7 @@
 """Kanban interactions keep previews separate from persisted ticket changes."""
 
 import unittest
+from datetime import date, timedelta
 import uuid
 from pathlib import Path
 from unittest.mock import patch
@@ -361,3 +362,115 @@ class KanbanTests(unittest.TestCase):
             self.assertGreater(heights[1], heights[0])
         finally:
             apply_theme({"theme": "graphite"})
+
+
+class DueMarkTests(unittest.TestCase):
+    """Due today in red, on the next work day in orange (D-108)."""
+
+    def setUp(self):
+        self.store = Store(Path("build/test-data") / uuid.uuid4().hex)
+        self.store.register("due", "tyler")
+        self.project = self.store.command("project.save", {"name": "Work", "project_key": "WRK"})
+        self.window = None
+
+    def tearDown(self):
+        if self.window:
+            self.window.close()
+            self.window.deleteLater()
+            self.window = None
+        APP.processEvents()
+        APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.store.close()
+
+    def test_next_work_day_skips_weekends_days_off_and_holidays(self):
+        friday = "2026-12-11"
+        self.assertEqual(P.next_work_day(self.store.snapshot(), friday).isoformat(), "2026-12-14")
+        self.assertEqual(P.next_work_day(self.store.snapshot(), "2026-12-09").isoformat(), "2026-12-10")
+        self.store.command(
+            "event.save",
+            {
+                "title": "Office closed",
+                "date": "2026-12-14",
+                "event_type": "holiday",
+                "start_time": "",
+                "end_time": "",
+            },
+        )
+        self.assertEqual(P.next_work_day(self.store.snapshot(), friday).isoformat(), "2026-12-15")
+        # With work hours on, their days decide: here Saturday is worked and Monday is not.
+        day = {"start": "09:00", "end": "18:00", "breaks": []}
+        self.store.command("schedule.save", {"enabled": 1, "days": [None, None, day, day, day, day, day]})
+        self.assertEqual(P.next_work_day(self.store.snapshot(), friday).isoformat(), "2026-12-12")
+
+    def test_due_marks(self):
+        ticket = {"due_date": "2026-12-14", "status": "inbox"}
+        self.assertEqual(P.due_mark(ticket, "2026-12-11", "2026-12-14"), "next")
+        self.assertEqual(P.due_mark({**ticket, "due_date": "2026-12-12"}, "2026-12-11", "2026-12-14"), "next")
+        self.assertEqual(
+            P.due_mark({**ticket, "due_date": "2026-12-11"}, "2026-12-11", "2026-12-14"), "today"
+        )
+        self.assertEqual(
+            P.due_mark({**ticket, "due_date": "2026-12-01"}, "2026-12-11", "2026-12-14"), "overdue"
+        )
+        self.assertEqual(P.due_mark({**ticket, "due_date": "2026-12-15"}, "2026-12-11", "2026-12-14"), "")
+        self.assertEqual(P.due_mark({**ticket, "status": "done"}, "2026-12-11", "2026-12-14"), "")
+        self.assertEqual(P.due_mark({"due_date": "", "status": "inbox"}, "2026-12-11", "2026-12-14"), "")
+
+    def test_cards_and_the_table_color_tickets_due_today_and_next(self):
+        from dayframe.ui.theme import due_color
+
+        today = D.day_key(self.store.settings()["timezone"])
+        following = P.next_work_day(self.store.snapshot(), today).isoformat()
+        later = (date.fromisoformat(following) + timedelta(days=9)).isoformat()
+        tickets = {
+            "today": self.store.command(
+                "ticket.save", {"project_id": self.project["id"], "title": "A", "due_date": today}
+            ),
+            "next": self.store.command(
+                "ticket.save", {"project_id": self.project["id"], "title": "B", "due_date": following}
+            ),
+            "": self.store.command(
+                "ticket.save", {"project_id": self.project["id"], "title": "C", "due_date": later}
+            ),
+        }
+        self.window = DayFrame(self.store)
+        self.window.show()
+        self.window.navigate("Projects")
+        APP.processEvents()
+        for mark, ticket in tickets.items():
+            self.assertEqual(self.window.due_mark(ticket), mark)
+        lane = next(lane for lane in self.window.findChildren(TicketList) if lane.status == "inbox")
+        option = QStyleOptionViewItem()
+        option.rect = QRect(0, 0, 240, 120)
+
+        def edge_color(ticket):
+            row = next(r for r in range(lane.count()) if lane.item(r).data(Qt.UserRole) == ticket["id"])
+            image = QImage(240, 120, QImage.Format_ARGB32)
+            image.fill(QColor(CURRENT["panel"]))
+            painter = QPainter(image)
+            lane.itemDelegate().paint(painter, option, lane.model().index(row, 0))
+            painter.end()
+            return image.pixelColor(4, 60).name()
+
+        self.assertEqual(edge_color(tickets["today"]), QColor(due_color("today")).name())
+        self.assertEqual(edge_color(tickets["next"]), QColor(due_color("next")).name())
+        self.assertNotIn(
+            edge_color(tickets[""]), (QColor(due_color("today")).name(), QColor(due_color("next")).name())
+        )
+        self.assertNotEqual(due_color("today"), due_color("next"))
+        self.window.navigate("Tickets")
+        APP.processEvents()
+        from PySide6.QtWidgets import QTableWidget
+
+        table = next(t for t in self.window.findChildren(QTableWidget) if t.columnCount() > 10)
+        found = {}
+        for r in range(table.rowCount()):
+            found[table.item(r, 1).text()] = (
+                table.item(r, 7).text(),
+                table.item(r, 7).foreground().color().name(),
+            )
+        self.assertTrue(found["A"][0].endswith("· today"))
+        self.assertEqual(found["A"][1], QColor(due_color("today")).name())
+        self.assertTrue(found["B"][0].endswith("· next work day"))
+        self.assertEqual(found["B"][1], QColor(due_color("next")).name())
+        self.assertEqual(found["C"][0], later)

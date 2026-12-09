@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from ...core import domain as D
+from ...core import planning
 
 
 class RecordLookups:
@@ -22,6 +23,16 @@ class RecordLookups:
 
     def blocked_note(self, t):
         return D.blocking_summary(self.blockers_of(t))
+
+    def due_mark(self, t):
+        """ "overdue", "today", "next" (the next work day) or "" for a ticket's deadline. The
+        next work day is worked out once per snapshot and day, not for every card painted."""
+        today = D.day_key(self.data["settings"]["timezone"])
+        cached = self.__dict__.get("_next_work_day")
+        if not cached or cached[0] is not self.data or cached[1] != today:
+            cached = (self.data, today, planning.next_work_day(self.data, today).isoformat())
+            self.__dict__["_next_work_day"] = cached
+        return planning.due_mark(t, today, cached[2])
 
     def project_name(self, project_id):
         return next((p["name"] for p in self.data["project"] if p["id"] == project_id), "Project")

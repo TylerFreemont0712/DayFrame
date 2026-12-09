@@ -4,6 +4,7 @@ from __future__ import annotations
 from calendar import monthrange
 from datetime import date, timedelta
 from . import domain as D
+from . import workhours as WH
 
 EVENT_TYPES = (
     ("appointment", "Appointment", "#72b6cf"),
@@ -54,6 +55,45 @@ def event_occurrences(event, start, end):
         last = occurrence + span
         if last >= start and occurrence <= end:
             yield occurrence, last
+
+
+def is_day_off(snapshot, day):
+    """True on a day without work: one without hours when work hours are on (Saturday and
+    Sunday when they are off), or one covered by a Holiday event."""
+    schedule = WH.schedule_of(snapshot)
+    if schedule and schedule.get("enabled"):
+        if not WH.day_plan(schedule, day):
+            return True
+    elif day.weekday() >= 5:
+        return True
+    for event in snapshot.get("event", []):
+        if event.get("event_type") == "holiday" and not event.get("archived") and event.get("date"):
+            if any(True for _ in event_occurrences(event, day, day)):
+                return True
+    return False
+
+
+def next_work_day(snapshot, day):
+    """The first work day after day (D-108); the day after when none comes within a month."""
+    day = date.fromisoformat(day) if isinstance(day, str) else day
+    for step in range(1, 32):
+        candidate = day + timedelta(days=step)
+        if not is_day_off(snapshot, candidate):
+            return candidate
+    return day + timedelta(days=1)
+
+
+def due_mark(ticket, today, next_day):
+    """ "overdue", "today", "next" (due on the next work day, or before it on a day off) or ""
+    for an unfinished ticket's deadline. today and next_day are ISO dates."""
+    due = ticket.get("due_date")
+    if not due or ticket.get("status") == "done":
+        return ""
+    if due < today:
+        return "overdue"
+    if due == today:
+        return "today"
+    return "next" if due <= next_day else ""
 
 
 def items_between(snapshot, start, end, include_deadlines=True):
