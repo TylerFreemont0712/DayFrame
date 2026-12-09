@@ -162,6 +162,26 @@ def button(text, callback=None, glyph=None, accent=False):
     return w
 
 
+class DoubleClickButton(QPushButton):
+    """A button whose double click does something of its own, such as opening a ticket's page
+    while a single click shows it in the inspector."""
+
+    def __init__(self, text, clicked=None, double_clicked=None):
+        super().__init__(text)
+        self.setAutoDefault(False)
+        self.double_clicked = double_clicked
+        if clicked:
+            self.clicked.connect(clicked)
+
+    def mouseDoubleClickEvent(self, event):
+        if self.double_clicked and event.button() == Qt.LeftButton:
+            event.accept()
+            # The first click may have rebuilt the page; act once this event is over.
+            QTimer.singleShot(0, self.double_clicked)
+            return
+        super().mouseDoubleClickEvent(event)
+
+
 def column(parent=None, margins=0, spacing=6):
     w = QWidget(parent)
     l = QVBoxLayout(w)

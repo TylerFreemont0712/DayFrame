@@ -10,7 +10,17 @@ from ..status import status_label
 from ..theme import CURRENT as C, icon
 from ..views.agenda import Agenda
 from ..views.home import CountdownTiles, StatChip, WeekStrip, event_icon, time_text, tooltip, when_text
-from ..widgets import button, column, ElidingLabel, fit_text_width, label, panel, row, scroll
+from ..widgets import (
+    button,
+    column,
+    DoubleClickButton,
+    ElidingLabel,
+    fit_text_width,
+    label,
+    panel,
+    row,
+    scroll,
+)
 
 
 class TodayPage:
@@ -28,7 +38,9 @@ class TodayPage:
         check.clicked.connect(lambda checked: self.complete_ticket(t, checked))
         l.addWidget(check)
         l.addWidget(status_label(t["status"]))
-        title = button(t["title"], lambda: self.select_ticket(t["id"]))
+        title = DoubleClickButton(
+            t["title"], lambda: self.select_ticket(t["id"]), lambda: self.open_ticket_details(t["id"])
+        )
         title.setObjectName("rowTitle")
         title.setMinimumWidth(65)
         title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)

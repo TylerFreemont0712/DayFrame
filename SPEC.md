@@ -76,7 +76,7 @@ Settings uses a keyboard-accessible category menu with View, Theme, Local data, 
 
 ### HOME-01: daily focus
 
-Show up to three pinned priority tickets first. Display due-today tickets and overdue tickets in distinct groups. Avoid duplicating the same ticket unnecessarily across priority and due groups; a due badge or a small secondary reference may indicate both roles.
+Show up to three pinned priority tickets first. Display due-today tickets and overdue tickets in distinct groups. Avoid duplicating the same ticket unnecessarily across priority and due groups; a due badge or a small secondary reference may indicate both roles. Clicking a ticket's title shows it in the inspector; double-clicking it opens its ticket page (TKT-08).
 
 ### HOME-02: Day Agenda
 
