@@ -53,6 +53,7 @@ The following are intentionally preserved:
 | .local-session.json | Retain remembered local sign-in |
 | TimeManager.native.sync | Reuse registered device credentials in the OS keyring |
 | DayFrame.github | OS keyring entry holding the GitHub access token, keyed by account ID |
+| DayFrame.websearch | OS keyring entry holding the assistant's Brave Search API key, keyed by account ID |
 | TM_HUB_* variables and timemanager-hub data/config paths | Existing Linux service configuration continues to work |
 | application/x-timemanager-ticket | Stable internal drag format |
 | Schema 9 / sync protocol 1 | Stable data and synchronization format |

@@ -1,6 +1,6 @@
 # Third-party components
 
-The native desktop uses Python, PySide6-Essentials/Qt, Shiboken, QtAwesome, QtPy, keyring, cryptography, tzdata and pypdf (reads the text of PDFs on tickets for the Assistant). The build uses PyInstaller and NSIS for the Windows installer. The app's generated DayFrame mark is in assets; UI glyphs come from the bundled QtAwesome sets.
+The native desktop uses Python, PySide6-Essentials/Qt, Shiboken, QtAwesome, QtPy, keyring, cryptography, tzdata, pypdf (reads the text of PDFs on tickets for the Assistant) and pypdfium2 with PDFium (draws scanned PDF pages for OCR and for models that read images). The build uses PyInstaller and NSIS for the Windows installer. The app's generated DayFrame mark is in assets; UI glyphs come from the bundled QtAwesome sets.
 
 Preserve dependency license notices when redistributing. The bundle includes distribution metadata/notices under _internal/*dist-info, QtAwesome's supplied font assets/notices, and the available Python license under _internal/licenses/python. Exact installed versions are recorded in requirements-windows.lock.txt.
 
@@ -18,6 +18,7 @@ Source/project references:
 - [cryptography](https://github.com/pyca/cryptography)
 - [tzdata](https://github.com/python/tzdata)
 - [pypdf](https://github.com/py-pdf/pypdf) (BSD-3-Clause)
+- [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) (BSD-3-Clause or Apache-2.0) and [PDFium](https://pdfium.googlesource.com/pdfium/) (BSD-3-Clause and Apache-2.0, with its third-party notices in pypdfium2's distribution metadata)
 - [PyInstaller license and bootloader exception](https://pyinstaller.org/en/stable/license.html)
 - [NSIS license notices](https://nsis.sourceforge.io/License)
 

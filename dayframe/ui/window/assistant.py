@@ -21,7 +21,16 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QIODevice, Qt, QTimer
-from PySide6.QtGui import QDesktopServices, QImage, QKeySequence, QShortcut, QTextCursor
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QImage,
+    QKeySequence,
+    QShortcut,
+    QSyntaxHighlighter,
+    QTextCharFormat,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -32,6 +41,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QPushButton,
     QPlainTextEdit,
+    QTabBar,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -39,8 +49,12 @@ from PySide6.QtWidgets import (
 
 from ...core import weekly as W
 from ...integrations import assistant as A
+from ...integrations import coding as CG
 from ...integrations import llm
 from ...integrations import trace as T
+from ...integrations import ocr as OCR
+from ...integrations import pdfpages as PP
+from ...integrations import web as WEB
 from ..theme import CURRENT, icon
 from ..labels import FlowLayout
 from ..views.conversations import ChatSidebar, ConversationList, FindBar
@@ -98,7 +112,16 @@ class TicketFiles:
             raise ValueError("The file could not be read: " + str(exc)) from None
 
     def picture(self, kind, record_id):
-        image = QImage.fromData(self.read(kind, record_id))
+        return self.shrink(self.read(kind, record_id))
+
+    def page_picture(self, kind, record_id, number):
+        """One page of a PDF as a picture for the model (D-115)."""
+        return self.shrink(PP.render(self.read(kind, record_id), number))
+
+    @staticmethod
+    def shrink(data):
+        """The picture made small enough for the model, as (bytes, media type)."""
+        image = QImage.fromData(data)
         if image.isNull():
             raise ValueError("This image could not be opened.")
         if max(image.width(), image.height()) > PICTURE_SIDE:
@@ -116,7 +139,12 @@ STATUS_TEXT = {
     "skipped": "Skipped",
     "failed": "Could not apply",
     "undone": "Undone",
+    "running": "Running…",
 }
+# The two spaces of the Assistant page: everyday help, and coding in a folder (D-116).
+SPACES = (("Assistant", "comments"), ("Coding", "code"))
+# Lines of a change or a command's output shown before the box scrolls.
+CODE_VIEW_LINES = 14
 CHECK_EVERY = 30
 # How often the live answer is followed, in milliseconds.
 FOLLOW_EVERY = 150
@@ -220,6 +248,53 @@ def centered(widget):
     layout.addWidget(widget, 1000)
     layout.addStretch(1)
     return holder
+
+
+class DiffHighlighter(QSyntaxHighlighter):
+    """Added lines in green and removed ones in red, as in a code review."""
+
+    def __init__(self, document):
+        super().__init__(document)
+        self.added, self.removed, self.meta = QTextCharFormat(), QTextCharFormat(), QTextCharFormat()
+        self.added.setForeground(QColor("#3fb950" if CURRENT["dark"] else "#1a7f37"))
+        self.removed.setForeground(QColor("#f85149" if CURRENT["dark"] else "#cf222e"))
+        self.meta.setForeground(QColor(CURRENT["muted"]))
+
+    def highlightBlock(self, text):
+        if text.startswith(("+++", "---", "@@")):
+            self.setFormat(0, len(text), self.meta)
+        elif text.startswith("+"):
+            self.setFormat(0, len(text), self.added)
+        elif text.startswith("-"):
+            self.setFormat(0, len(text), self.removed)
+
+
+def code_box(text, diff=False):
+    """A read-only, monospaced box for a proposed change or a command's output."""
+    box = QPlainTextEdit(text)
+    box.setObjectName("codeView")
+    box.setReadOnly(True)
+    box.setLineWrapMode(QPlainTextEdit.NoWrap)
+    font = box.font()
+    font.setFamily(CURRENT["mono"])
+    box.setFont(font)
+    if diff:
+        box._highlighter = DiffHighlighter(box.document())
+    lines = min(CODE_VIEW_LINES, max(2, text.rstrip("\n").count("\n") + 1))
+    # Room for the document margin, the frame and the stylesheet's padding around the lines.
+    margins = 2 * (box.document().documentMargin() + box.frameWidth()) + 12
+    box.setFixedHeight(int(box.fontMetrics().lineSpacing() * lines + margins))
+    return box
+
+
+def chat_button(text, action, glyph, tip):
+    """A quiet button for the transcript and its header: transparent until pointed at, all one
+    size, so message actions do not crowd the text."""
+    made = button(text, action, glyph)
+    made.setProperty("chat", True)
+    if tip:
+        made.setToolTip(tip)
+    return made
 
 
 def transcript_width(widget):
@@ -419,7 +494,10 @@ class AssistantPage:
         self.prune_thinking()
         chat = self.current_chat()
         self.check_assistant()
+        self.work_layout.addWidget(self.assistant_spaces(chat))
         self.work_layout.addWidget(self.assistant_header(chat))
+        if A.mode_of(chat) == "code":
+            self.work_layout.addWidget(self.coding_banner(chat))
         content, body = column(spacing=8)
         content.setObjectName("assistantTranscript")
         content.setMaximumWidth(transcript_width(content))
@@ -431,9 +509,15 @@ class AssistantPage:
                 "suggests appears as a card that you apply or skip.",
                 "muted",
             )
+            if A.mode_of(chat) == "code":
+                intro.setText(
+                    "The local AI reads, searches and changes the code in the folder above. It reads "
+                    "freely; every edit and command waits as a card with its changes, for you to apply "
+                    "or skip, and applied edits can be undone."
+                )
             intro.setWordWrap(True)
             body.addWidget(intro)
-            if A.mode_of(chat) != "general":
+            if A.mode_of(chat) not in ("general", "code"):
                 focus = label(mode["name"] + " mode: " + mode["about"], "muted")
                 focus.setWordWrap(True)
                 body.addWidget(focus)
@@ -549,7 +633,11 @@ class AssistantPage:
             item = layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-        pending = [p for p in A.shown_proposals(self.current_chat()) if p["status"] == "pending"]
+        pending = [
+            p
+            for p in A.shown_proposals(self.current_chat())
+            if p["status"] == "pending" and p["method"] != "code.run"
+        ]
         if len(pending) > 1:
             layout.addWidget(
                 row(
@@ -588,7 +676,7 @@ class AssistantPage:
         parts = [dot, state]
         if status is not None and not status["running"]:
             parts.append(button("Start LLMLauncher", self.start_llm_launcher, "play"))
-        parts.append(button("", lambda: self.check_assistant(force=True), "sync-alt"))
+        parts.append(chat_button("", lambda: self.check_assistant(force=True), "sync-alt", ""))
         parts[-1].setToolTip("Check the connection again")
         parts[-1].setAccessibleName("Check the connection")
         parts += [None]
@@ -602,6 +690,170 @@ class AssistantPage:
             parts += [picker, button("New chat", self.new_assistant_chat, "plus")]
         parts.append(self.chat_menu(chat))
         return row(*parts)
+
+    # Coding (D-116) ----------------------------------------------------------------------------
+
+    def assistant_spaces(self, chat):
+        """Assistant and Coding as two tabs, so it is plain which one a conversation is in."""
+        bar = QTabBar()
+        bar.setObjectName("assistantSpaces")
+        bar.setAccessibleName("Assistant or Coding")
+        bar.setDrawBase(False)
+        bar.setExpanding(False)
+        for name, glyph in SPACES:
+            bar.addTab(icon(glyph, CURRENT["code"] if name == "Coding" else None), name)
+        bar.setTabToolTip(0, "Help with your work in DayFrame: tickets, calendar, time and notes")
+        bar.setTabToolTip(1, "Read and change code in a folder on this computer")
+        bar.setCurrentIndex(1 if A.mode_of(chat) == "code" else 0)
+        bar.currentChanged.connect(lambda index: QTimer.singleShot(0, lambda: self.switch_space(index == 1)))
+        return row(bar, None)
+
+    def switch_space(self, coding):
+        """Go to the most recent conversation of the other space, or start one there (an empty
+        conversation just changes its mode)."""
+        chat = self.current_chat()
+        if (A.mode_of(chat) == "code") == coding:
+            return
+        found = next(
+            (c for c in self.store.chats() if (c["mode"] == "code") == coding and c["id"] != chat["id"]),
+            None,
+        )
+        if found:
+            self.open_chat(found["id"])
+            return
+        if not chat["items"]:
+            self.set_chat_mode("code" if coding else "general")
+            if coding and not chat.get("code_folder"):
+                chat["code_folder"] = self.last_code_folder()
+            self.refresh_page()
+            return
+        self.assistant_chat = new_chat("code" if coding else "", chat.get("use_model", ""))
+        if coding:
+            self.assistant_chat["code_folder"] = self.last_code_folder()
+        self.assistant_find = None
+        self.assistant_editing = None
+        self.refresh_page()
+
+    def last_code_folder(self):
+        """The folder the last coding conversation worked in, if it is still there."""
+        for summary in self.store.chats():
+            if summary["mode"] == "code":
+                folder = (self.store.chat(summary["id"]) or {}).get("code_folder", "")
+                if folder and Path(folder).is_dir():
+                    return folder
+        return ""
+
+    def coding_banner(self, chat):
+        """Which folder a coding conversation works in, with a way to choose another."""
+        banner = QFrame()
+        banner.setObjectName("codingBanner")
+        layout = QHBoxLayout(banner)
+        layout.setContentsMargins(10, 5, 6, 5)
+        layout.setSpacing(8)
+        mark = QLabel()
+        mark.setPixmap(icon("code", CURRENT["code"]).pixmap(14, 14))
+        title = QLabel("Coding")
+        title.setObjectName("codingTitle")
+        folder = chat.get("code_folder", "")
+        where = label(
+            (Path(folder).name + "  ·  " + folder) if folder else "Choose the folder to work in", "muted"
+        )
+        where.setObjectName("codingFolder")
+        where.setToolTip(folder or "The local AI only reads and changes files inside this folder.")
+        if folder and not Path(folder).is_dir():
+            where.setText("Missing folder: " + folder)
+            where.setObjectName("warning")
+        choose = button("Change folder…" if folder else "Choose folder…", None, "folder-open")
+        choose.setObjectName("codingFolderButton")
+        choose.clicked.connect(lambda: self.choose_code_folder(choose))
+        for widget in (mark, title, where):
+            layout.addWidget(widget)
+        layout.addStretch()
+        layout.addWidget(choose)
+        return banner
+
+    def code_folders(self):
+        """The Code page's checkouts on this device: [(name, path)]."""
+        paths = self.data["settings"].get("repoPaths", {})
+        found = []
+        for repo in self.data.get("repo", []):
+            path = paths.get(repo["id"], "")
+            if path and not repo.get("archived") and Path(path).is_dir():
+                found.append((repo["name"], path))
+        return sorted(found, key=lambda pair: pair[0].lower())
+
+    def choose_code_folder(self, anchor=None):
+        menu = QMenu(anchor or self)
+        for name, path in self.code_folders():
+            action = menu.addAction(icon("code-branch"), name)
+            action.setToolTip(path)
+            action.triggered.connect(lambda _=False, p=path: self.set_code_folder(p))
+        if not menu.isEmpty():
+            menu.addSeparator()
+        menu.addAction(icon("folder-open"), "Other folder…", self.browse_code_folder)
+        if anchor is not None:
+            menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+        else:
+            self.browse_code_folder()
+
+    def browse_code_folder(self):
+        start = self.current_chat().get("code_folder") or str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(self, "Folder for the local AI to work in", start)
+        if chosen:
+            self.set_code_folder(chosen)
+
+    def set_code_folder(self, folder):
+        try:
+            folder = str(CG.Folder(folder).root)
+        except CG.CodeError as exc:
+            error(self, exc)
+            return
+        chat = self.current_chat()
+        chat["code_folder"] = folder
+        if chat["items"]:
+            self.store.save_chat(chat, touch=False)
+        self.toast.setText("The local AI works in " + folder)
+        QTimer.singleShot(0, self.refresh_page)
+
+    def run_code_proposal(self, p):
+        """Run a proposed command in the background; its output joins the card and the next
+        answer."""
+        chat = self.current_chat()
+        chat_id, proposal_id = chat["id"], p["id"]
+        p["status"], p["error"] = "running", ""
+        self.save_chat(chat)
+        self.refresh_page()
+        payload = dict(p["payload"])
+
+        def done(result):
+            current = self.assistant_chat if (self.assistant_chat or {}).get("id") == chat_id else None
+            owner = current or self.store.chat(chat_id)
+            if owner is None:
+                return
+            found = next((x for x in owner["proposals"] if x["id"] == proposal_id), None)
+            if found is None:
+                return
+            if result.get("error"):
+                found["status"], found["error"] = "failed", result["error"]
+            else:
+                found["status"], found["run"] = "applied", result
+                found["applied_at"] = int(time.time() * 1000)
+            self.store.save_chat(owner, touch=False)
+            if current is not None and self.page == "Assistant":
+                self.refresh_page()
+                end = "timed out" if result.get("timed_out") else "exit code %s" % result.get("exit")
+                self.toast.setText("Command finished · " + end if "exit" in result else "Command failed")
+
+        def work():
+            try:
+                return CG.run(payload)
+            except (CG.CodeError, OSError) as exc:
+                return {"error": str(exc)}
+
+        self.run_async(work, done, guard=False)
+
+    def continue_after_run(self):
+        self.send_assistant("I ran it; the output is with the command. Continue.")
 
     def chat_menu(self, chat):
         """The conversation's menu: find, copy, export, rename, pin and delete."""
@@ -780,8 +1032,7 @@ class AssistantPage:
 
     def turn_button(self, text, action, glyph, tip):
         """A button for the latest turn, off while an answer is written."""
-        made = button(text, action, glyph)
-        made.setToolTip(tip)
+        made = chat_button(text, action, glyph, tip)
         made.setEnabled(self.assistant_job is None)
         self.assistant_turn_buttons.append(made)
         return made
@@ -825,21 +1076,23 @@ class AssistantPage:
                     "Ask again with %s thinking: %s" % (T.LEVEL_NAMES[harder], T.LEVEL_HELP[harder]),
                 )
             )
-        parts.append(None)
-        return row(*parts)
+        return parts
 
-    def copy_button(self, item):
-        """Copy for an answer: a click copies the answer, the arrow offers it with its thinking."""
-        tool = QToolButton()
-        tool.setObjectName("assistantCopy")
-        tool.setIcon(icon("copy"))
-        tool.setText("Copy")
-        tool.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        tool.setPopupMode(QToolButton.MenuButtonPopup)
-        tool.setAccessibleName("Copy the answer")
-        tool.setToolTip("Copy the answer as Markdown")
-        tool.clicked.connect(lambda: self.copy_answer(item))
-        menu = QMenu(tool)
+    def copy_buttons(self, item):
+        """Copy for an answer, and a small menu with Copy with thinking and the Inspector."""
+        copy = chat_button("Copy", lambda: self.copy_answer(item), "copy", "Copy the answer as Markdown")
+        copy.setObjectName("assistantCopy")
+        copy.setAccessibleName("Copy the answer")
+        more = QToolButton()
+        more.setProperty("chat", True)
+        more.setIcon(icon("ellipsis-h"))
+        more.setPopupMode(QToolButton.InstantPopup)
+        more.setAccessibleName("More for this answer")
+        more.setToolTip(
+            "Copy with thinking"
+            + (" or inspect what was sent" if self.data["settings"]["aiInspector"] else "")
+        )
+        menu = QMenu(more)
         menu.addAction(icon("copy"), "Copy answer", lambda: self.copy_answer(item))
         menu.addAction(icon("lightbulb"), "Copy with thinking", lambda: self.copy_answer(item, True))
         if self.data["settings"]["aiInspector"]:
@@ -849,8 +1102,8 @@ class AssistantPage:
                 "Inspect what was sent…",
                 lambda: QTimer.singleShot(0, lambda: self.inspect_answer(item)),
             )
-        tool.setMenu(menu)
-        return tool
+        more.setMenu(menu)
+        return [copy, more]
 
     def answer_run_id(self, item):
         """The kept run behind an answer: its own, or its turn's thinking."""
@@ -916,38 +1169,42 @@ class AssistantPage:
                 layout.addWidget(again, 0, Qt.AlignLeft)
                 return holder
             return line
-        card = QFrame()
-        card.setObjectName("postCard")
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 6, 10, 8)
-        layout.setSpacing(3)
         who = "You" if kind == "user" else "Local AI"
-        heading = label(
+        heading = QLabel(
             who
-            + ("  ·  " + time.strftime("%H:%M", time.localtime(item["at"] / 1000)) if item.get("at") else ""),
-            "muted",
+            + ("  ·  " + time.strftime("%H:%M", time.localtime(item["at"] / 1000)) if item.get("at") else "")
         )
-        if kind == "user" and item is marks.get("user"):
-            edit = self.turn_button(
-                "Edit", self.edit_last_message, "pen", "Change this message and ask again"
-            )
-            edit.setObjectName("assistantEdit")
-            layout.addWidget(row(heading, None, edit))
-        elif kind == "assistant":
-            layout.addWidget(row(heading, None, self.copy_button(item)))
-        else:
-            layout.addWidget(heading)
+        heading.setObjectName("chatWho")
         if kind == "user":
+            # The owner's message: a quiet block marked at its edge, not a bubble.
+            card = QFrame()
+            card.setObjectName("userMessage")
+            layout = QVBoxLayout(card)
+            layout.setContentsMargins(12, 7, 8, 9)
+            layout.setSpacing(4)
+            if item is marks.get("user"):
+                edit = self.turn_button(
+                    "Edit", self.edit_last_message, "pen", "Change this message and ask again"
+                )
+                edit.setObjectName("assistantEdit")
+                layout.addWidget(row(heading, None, edit))
+            else:
+                layout.addWidget(heading)
             text = QLabel(item.get("text", ""))
+            text.setObjectName("userText")
             text.setTextFormat(Qt.PlainText)
             text.setWordWrap(True)
             text.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
             layout.addWidget(text)
-            wrapper = QFrame()
-            outer = QHBoxLayout(wrapper)
-            outer.setContentsMargins(60, 0, 0, 0)
-            outer.addWidget(card)
-            return wrapper
+            return card
+        # An answer reads as text on the page, like the live answer before it, so nothing
+        # jumps when it finishes.
+        card = QWidget()
+        card.setObjectName("answerBlock")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(2, 4, 2, 6)
+        layout.setSpacing(5)
+        layout.addWidget(heading)
         text = TextView(
             link_answer(item.get("text", ""), self.answer_link_keys()), markdown=True, name="answerText"
         )
@@ -965,8 +1222,10 @@ class AssistantPage:
             footer.setToolTip(footer_details(stats))
             footer.setWordWrap(True)
             layout.addWidget(footer)
+        actions = self.copy_buttons(item)
         if item is marks.get("answer"):
-            layout.addWidget(self.answer_actions(self.current_chat()))
+            actions += self.answer_actions(self.current_chat())
+        layout.addWidget(row(*actions, None))
         return card
 
     def thinking_view(self, item):
@@ -1035,12 +1294,59 @@ class AssistantPage:
             actions.append(button("Undo", lambda: self.undo_proposal(pid), "undo"))
         elif p["status"] in ("failed", "skipped"):
             actions.append(button("Apply", lambda: self.apply_proposal(pid), "check"))
+        if p["method"] == "code.run" and p["status"] == "applied" and p.get("run") and self.is_last_run(p):
+            go = button("Continue", self.continue_after_run, "forward")
+            go.setToolTip("Tell the local AI the command finished, so it reads the output and goes on")
+            actions.append(go)
         layout.addWidget(row(*actions))
+        if p.get("diff"):
+            layout.addWidget(
+                self.foldable("Changes", code_box(p["diff"], diff=True), p["status"] == "pending")
+            )
+        run = p.get("run")
+        if run:
+            end = "Timed out" if run.get("timed_out") else "Exit code %s" % run.get("exit")
+            layout.addWidget(
+                self.foldable(
+                    "%s · %ss" % (end, run.get("seconds", 0)),
+                    code_box(run.get("output") or "(no output)"),
+                    True,
+                )
+            )
         if p.get("error"):
             problem = label(p["error"], "warning")
             problem.setWordWrap(True)
             layout.addWidget(problem)
         return card
+
+    def is_last_run(self, p):
+        runs = [x for x in self.current_chat()["proposals"] if x["method"] == "code.run"]
+        return (
+            bool(runs)
+            and runs[-1] is p
+            and not any(x["status"] in ("pending", "running") for x in self.current_chat()["proposals"])
+        )
+
+    def foldable(self, title, widget, opened):
+        """A small heading that shows or hides what is under it."""
+        holder = QWidget()
+        layout = QVBoxLayout(holder)
+        layout.setContentsMargins(0, 2, 0, 0)
+        layout.setSpacing(3)
+        toggle = QToolButton()
+        toggle.setProperty("chat", True)
+        toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        toggle.setText(title)
+
+        def show(state):
+            widget.setVisible(state)
+            toggle.setIcon(icon("chevron-down" if state else "chevron-right"))
+
+        toggle.clicked.connect(lambda: show(widget.isHidden()))
+        layout.addWidget(toggle, 0, Qt.AlignLeft)
+        layout.addWidget(widget)
+        show(opened)
+        return holder
 
     def next_level_button(self):
         """A one-off thinking level for the next answer only."""
@@ -1087,16 +1393,22 @@ class AssistantPage:
         box.setPlaceholderText(
             "Ask about your work or ask for changes. Shift+Enter sends; Enter starts a new line."
         )
-        box.setFixedHeight(max(64, box.fontMetrics().height() * 4))
+        box.ensurePolished()
+        box.setFixedHeight(max(70, box.fontMetrics().lineSpacing() * 4 + 12))
         box.textChanged.connect(lambda: setattr(self, "assistant_draft", box.toPlainText()))
         self.assistant_input = box
+        coding = A.mode_of(self.current_chat()) == "code"
+        if coding:
+            box.setPlaceholderText(
+                "Describe the change or ask about the code. Shift+Enter sends; Enter starts a new line."
+            )
         send = button("Send", self.send_assistant, "paper-plane", True)
         send.setEnabled(self.assistant_job is None)
         send.setObjectName("assistantSend")
         self.assistant_send = send
         frame = QFrame()
         outer = QVBoxLayout(frame)
-        outer.setContentsMargins(0, 4, 0, 0)
+        outer.setContentsMargins(0, 6, 0, 4)
         outer.setSpacing(4)
         if self.assistant_editing and self.assistant_editing == self.current_chat()["id"]:
             note = label(
@@ -1105,14 +1417,19 @@ class AssistantPage:
             note.setObjectName("assistantEditing")
             outer.addWidget(row(note, None, button("Cancel", self.cancel_edit, "times")))
             send.setText("Send edit")
-        layout = QHBoxLayout()
-        layout.addWidget(box, 1)
-        side = QVBoxLayout()
-        side.addStretch()
-        side.addWidget(self.next_level_button(), 0, Qt.AlignRight)
-        side.addWidget(send)
-        layout.addLayout(side)
-        outer.addLayout(layout)
+        composer = QFrame()
+        composer.setObjectName("composer")
+        composer.setProperty("coding", coding)
+        inside = QVBoxLayout(composer)
+        inside.setContentsMargins(8, 6, 6, 6)
+        inside.setSpacing(2)
+        inside.addWidget(box)
+        hint = QLabel(("Coding · " if coding else "") + "Shift+Enter to send")
+        hint.setObjectName("muted")
+        level = self.next_level_button()
+        level.setProperty("chat", True)
+        inside.addWidget(row(hint, None, level, send))
+        outer.addWidget(composer)
         QTimer.singleShot(0, lambda: box.setFocus() if self.page == "Assistant" else None)
         return frame
 
@@ -1610,6 +1927,10 @@ class AssistantPage:
             error(self, exc)
             return
         chat = self.current_chat()
+        if A.mode_of(chat) == "code" and not Path(chat.get("code_folder") or "/nonexistent").is_dir():
+            self.toast.setText("Choose the folder for the local AI to work in first")
+            self.choose_code_folder(self.findChild(QPushButton, "codingFolderButton"))
+            return
         now = int(time.time() * 1000)
         if self.assistant_editing == chat["id"]:
             self.send_edit(chat, client, text)
@@ -1750,10 +2071,29 @@ class AssistantPage:
         files = TicketFiles(self.store)
         kept = dict(settings.get("aiCapabilities") or {})
         where = (settings["aiUrl"], settings["aiLauncher"])
+        # One OCR reader per window, so the engine is looked for once (D-115).
+        ocr = self.__dict__.setdefault("_ocr_reader", OCR.Reader())
+        code_folder = chat.get("code_folder", "") if mode == "code" else ""
+        rounds = A.MODES[mode].get("rounds", A.MAX_ROUNDS)
+        web_setup = (
+            (settings["aiSearchEngine"], settings["aiSearchUrl"], self.store.account["id"])
+            if settings["aiWeb"]
+            else None
+        )
 
         def work():
             found = {}
             try:
+                code = None
+                run_notes = notes
+                if code_folder:
+                    # Looking at the folder runs git, so it happens here rather than on the GUI thread.
+                    code = CG.Folder(code_folder)
+                    run_notes = A.code_notes(code) + "\n\n" + notes
+                web = None
+                if web_setup:
+                    engine, searx, account = web_setup
+                    web = WEB.Web(engine, WEB.search_key(account), searx)
                 status = client.status()
                 if status["running"]:
                     client.model = client.model or status["model"]
@@ -1781,7 +2121,7 @@ class AssistantPage:
                     history,
                     snapshot,
                     tools=tools,
-                    notes=notes,
+                    notes=run_notes,
                     trace=trace,
                     level=level,
                     caps=caps,
@@ -1789,11 +2129,17 @@ class AssistantPage:
                     vault=vault,
                     files=files,
                     vision=bool(found.pop("vision", False)),
+                    web=web,
+                    ocr=ocr,
+                    code=code,
+                    rounds=rounds,
                 )
                 return {**result, **found}
             except (llm.Aborted, A.Cancelled):
                 return {"cancelled": True, **found}
             except llm.LocalModelError as exc:
+                return {"error": str(exc), **found}
+            except CG.CodeError as exc:
                 return {"error": str(exc), **found}
 
         self.run_async(work, lambda result: self.assistant_answered(job, result), guard=False)
@@ -2110,9 +2456,15 @@ class AssistantPage:
         is written to the vault, with its own undo plan in place of the records."""
         if p["method"].startswith("notes."):
             return "note", self.apply_note_proposal(p)
+        if p["method"] == "code.change":
+            # A file in the coding folder: its undo plan puts the old text back (D-116).
+            return "note", CG.apply_change(p["payload"])
         kind, record_id = p.get("kind"), p.get("record_id")
         before = self.store.read(kind, record_id) if kind and record_id else None
-        self.store.command(p["method"], p["payload"])
+        result = self.store.command(p["method"], p["payload"])
+        if p["method"] in A.RESULT_UNDO:
+            # What changed across several records; its undo plan is made from it.
+            p["result"] = json.loads(json.dumps(result, default=str))
         after = self.store.read(kind, record_id) if kind and record_id else None
         return before, after
 
@@ -2124,7 +2476,10 @@ class AssistantPage:
 
     def apply_proposal(self, proposal_id):
         p = self.find_proposal(proposal_id)
-        if not p or p["status"] == "applied":
+        if not p or p["status"] in ("applied", "running"):
+            return
+        if p["method"] == "code.run":
+            self.run_code_proposal(p)
             return
         try:
             before, after = self._apply(p)
@@ -2147,9 +2502,10 @@ class AssistantPage:
             return
         results = []
         failed = None
-        # Notes are files, outside the transaction: they are written once the rest succeeded.
-        notes = [p for p in pending if p["method"].startswith("notes.")]
-        pending = [p for p in pending if p not in notes]
+        # Notes and code are files, outside the transaction: they are written once the rest
+        # succeeded. Commands run one at a time, from their own cards.
+        notes = [p for p in pending if p["method"].startswith(("notes.", "code.change"))]
+        pending = [p for p in pending if p not in notes and p["method"] != "code.run"]
         try:
             with self.store.atomic():
                 for p in pending:
@@ -2188,9 +2544,12 @@ class AssistantPage:
         if not p or p["status"] != "applied":
             return
         plan = p.get("undo")
-        if plan and plan["method"] == "notes.restore":
+        if plan and plan["method"] in ("notes.restore", "code.restore"):
             try:
-                self.undo_note_proposal(plan)
+                if plan["method"] == "code.restore":
+                    CG.restore(plan)
+                else:
+                    self.undo_note_proposal(plan)
             except Exception as exc:
                 error(self, exc)
                 return
@@ -2199,13 +2558,15 @@ class AssistantPage:
             self.refresh()
             self.toast.setText("Undone")
             return
-        current = self.store.read(plan["kind"], plan["id"]) if plan else None
+        current = self.store.read(plan["kind"], plan["id"]) if plan and plan.get("kind") else None
         problem = A.undo_blocker(plan, current)
         if problem:
             error(self, problem)
             return
         try:
-            self.store.command(plan["method"], plan["payload"])
+            with self.store.atomic():
+                for method, payload in A.undo_steps(plan):
+                    self.store.command(method, payload)
         except Exception as exc:
             error(self, exc)
             return

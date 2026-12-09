@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..theme import icon
+from ..theme import CURRENT, icon
 from ..widgets import COUNT_ROLE, CountDelegate, button, label, row
 from .thinking import size_text
 
@@ -130,6 +130,9 @@ class ConversationList(QFrame):
                 item.setToolTip(chat["title"])
                 if chat.get("pinned"):
                     item.setIcon(icon("thumbtack"))
+                elif chat.get("mode") == "code":
+                    # Coding conversations stand out in the list (D-116).
+                    item.setIcon(icon("code", CURRENT["code"]))
                 self.list.addItem(item)
                 if first is None:
                     first = item
@@ -280,6 +283,9 @@ class ChatSidebar(QFrame):
                 )
                 if chat.get("pinned"):
                     item.setIcon(icon("thumbtack"))
+                elif chat.get("mode") == "code":
+                    # Coding conversations stand out in the list (D-116).
+                    item.setIcon(icon("code", CURRENT["code"]))
                 self.list.addItem(item)
                 if chat["id"] == self.current_id:
                     current = item

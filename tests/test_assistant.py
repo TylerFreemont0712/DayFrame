@@ -687,6 +687,119 @@ class ToolTests(unittest.TestCase):
             A.activity_line("translation_jobs", {}, acme), "Looked up translation jobs (2 found)"
         )
 
+    def apply(self, proposal):
+        """Apply a proposal as the Assistant page does and return its undo plan."""
+        kind, record_id = proposal["kind"], proposal["record_id"]
+        before = self.s.read(kind, record_id) if kind and record_id else None
+        result = self.s.command(proposal["method"], proposal["payload"])
+        if proposal["method"] in A.RESULT_UNDO:
+            proposal["result"] = json.loads(json.dumps(result))
+        after = self.s.read(kind, record_id) if kind and record_id else None
+        return A.undo_plan(proposal, before, after)
+
+    def undo(self, plan):
+        self.assertEqual(A.undo_blocker(plan, self.s.read(plan["kind"], plan["id"]) if plan["kind"] else None), "")
+        for method, payload in A.undo_steps(plan):
+            self.s.command(method, payload)
+
+    def test_meetings_go_on_the_timesheet_after_their_codes_are_chosen(self):
+        standup = self.s.command(
+            "event.capture",
+            {
+                "event": {
+                    "title": "Standup",
+                    "date": "2026-12-04",
+                    "start_time": "09:00",
+                    "end_time": "09:30",
+                    "event_type": "meeting",
+                }
+            },
+        )
+        self.s.command("workcode.save", {"code_type": "project", "code": "P100", "name": "Made-up project"})
+        self.s.command("workcode.save", {"code_type": "task", "code": "T100", "name": "Meetings"})
+        ctx = self.context()
+        asked = A.run_tool(ctx, "complete_events", {"all_past": True})
+        self.assertNotIn("proposed", asked)
+        self.assertEqual([r["item"] for r in asked["codes_not_decided"]], ["Standup"])
+        self.assertIn("PJCD best guess", asked["codes_not_decided"][0])
+        self.assertEqual(
+            A.activity_line("complete_events", {}, asked), "Found 1 events whose codes need choosing"
+        )
+        # The Team meeting tomorrow has not started yet.
+        team = next(e for e in self.s.list("event") if e["title"] == "Team meeting")
+        early = A.run_tool(ctx, "complete_events", {"events": [team["id"]], "codes_unset_ok": True})
+        self.assertIn("not started", early["error"])
+
+        out = A.run_tool(
+            ctx, "complete_events", {"events": [standup["id"]], "pj_code": "P100", "task_code": "T100"}
+        )
+        self.assertIn("“Standup” 2026-12-04 09:00–09:30 (0:30)", out["proposed"])
+        self.assertIn("PJCD P100", out["proposed"])
+        proposal = ctx.proposals[-1]
+        self.assertEqual(proposal["method"], "work.complete_many")
+        plan = self.apply(proposal)
+        ticket = self.s.read("ticket", standup["ticket_id"])
+        self.assertEqual(ticket["status"], "done")
+        entries = [e for e in self.s.list("entry") if e["ticket_id"] == ticket["id"]]
+        self.assertEqual(len(entries), 1)
+        codes = {c["code"]: c["id"] for c in self.s.list("workcode")}
+        self.assertEqual((ticket["pj_code"], ticket["task_code"]), (codes["P100"], codes["T100"]))
+        later = A.run_tool(self.context(), "calendar", {"start": "2026-12-04", "end": "2026-12-04"})
+        self.assertEqual(later["items"][0]["state"], "complete, on the timesheet")
+        self.assertEqual(A.run_tool(self.context(), "complete_events", {"all_past": True})["error"][:5], "Every")
+
+        self.assertEqual(plan["method"], "work.uncomplete_many")
+        self.undo(plan)
+        self.assertFalse([e for e in self.s.list("entry") if e["ticket_id"] == ticket["id"] and not e["archived"]])
+        ticket = self.s.read("ticket", standup["ticket_id"])
+        self.assertNotEqual(ticket["status"], "done")
+        self.assertEqual((ticket["pj_code"], ticket["task_code"]), ("", ""))
+
+    def test_labels_book_codes_and_work_events_are_made_as_tickets(self):
+        old = self.s.command(
+            "workcode.save", {"code_type": "task", "code": "T1", "name": "Old meetings", "labels": ["Meeting"]}
+        )
+        self.s.command("workcode.save", {"code_type": "task", "code": "T2", "name": "Meetings"})
+        ctx = self.context()
+        out = A.run_tool(ctx, "label_codes", {"label": "meeting", "task_code": "T2"})
+        self.assertIn("“meeting” book 業務CD T2", out["proposed"])
+        plan = self.apply(ctx.proposals[-1])
+        labels = {c["code"]: c["labels"] for c in self.s.list("workcode")}
+        self.assertEqual((labels["T1"], labels["T2"]), ([], ["meeting"]))
+        self.assertIn("error", A.run_tool(self.context(), "label_codes", {"label": "meeting", "task_code": "T2"}))
+        self.undo(plan)
+        self.assertEqual(self.s.read("workcode", old["id"])["labels"], ["Meeting"])
+
+        ctx = self.context()
+        out = A.run_tool(
+            ctx,
+            "save_event",
+            {
+                "title": "Design review",
+                "date": "2026-12-10",
+                "start_time": "13:00",
+                "end_time": "14:00",
+                "event_type": "meeting",
+                "project": "Work",
+                "task_code": "T2",
+            },
+        )
+        self.assertTrue(
+            out["proposed"].startswith("New meeting “Design review” on 2026-12-10 13:00–14:00 in Work · 業務CD T2")
+        )
+        proposal = ctx.proposals[-1]
+        self.assertEqual(proposal["method"], "event.capture")
+        plan = self.apply(proposal)
+        event = self.s.read("event", proposal["record_id"])
+        ticket = self.s.read("ticket", event["ticket_id"])
+        self.assertEqual((ticket["project_id"], ticket["labels"]), (self.project["id"], ["Meeting"]))
+        self.assertTrue(ticket["task_code"])
+        changed = A.run_tool(self.context(), "save_event", {"event": event["id"], "labels": ["Meeting", "design"]})
+        self.assertIn("labels Meeting → Meeting, design", changed["proposed"])
+        self.assertEqual(plan["method"], "trash.delete")
+        self.undo(plan)
+        self.assertTrue(self.s.read("ticket", ticket["id"])["deleted_at"])
+
     def test_sessions_and_work_blocks_can_be_found_changed_and_removed(self):
         def ms(day, clock):
             return int(datetime.fromisoformat(day + "T" + clock).replace(tzinfo=TOKYO).timestamp() * 1000)
@@ -806,7 +919,12 @@ class ToolTests(unittest.TestCase):
     def test_undo_restores_what_changed_unless_edited_again(self):
         ctx = self.context()
         A.run_tool(ctx, "update_ticket", {"ticket": self.key, "status": "Complete", "due_date": ""})
-        A.run_tool(ctx, "save_event", {"title": "Dentist", "date": "2026-12-10", "start_time": "15:00"})
+        # A personal plan stays a plain calendar entry; work events are tickets (D-110).
+        A.run_tool(
+            ctx,
+            "save_event",
+            {"title": "Dentist", "date": "2026-12-10", "start_time": "15:00", "event_type": "personal"},
+        )
         A.run_tool(ctx, "save_week_summary", {"text": "Finished the report."})
         A.run_tool(
             ctx,

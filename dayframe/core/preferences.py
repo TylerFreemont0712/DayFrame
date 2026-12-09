@@ -74,6 +74,12 @@ DEFAULTS = {
     "aiKeepThinking": True,
     "aiThinkingDays": 0,
     "aiInspector": False,
+    # Web access for the assistant (D-114): whether it may search the web and read public pages,
+    # the search engine ("auto" picks the best one set up) and a SearXNG server's address. A
+    # Brave Search key lives in the OS keyring, not here.
+    "aiWeb": True,
+    "aiSearchEngine": "auto",
+    "aiSearchUrl": "",
     # Translation (Settings > Integrations, D-096): LocForge's folder and workspace on this
     # computer, and the name LocForge records for the owner ("" = human:<user name>).
     "locforgeFolder": "",
@@ -115,6 +121,7 @@ OPTIONAL = {
     "aiCapabilities",
 }
 AI_LEVELS = ("off", "quick", "normal", "deep")
+AI_SEARCH_ENGINES = ("auto", "brave", "searxng", "wikipedia")
 AI_DISPLAYS = (
     ("fold", "Open while answering, folded afterwards"),
     ("open", "Always open"),
@@ -245,9 +252,13 @@ def validate(patch):
         raise ValueError("Invalid thinking level.")
     if "aiThinkingDisplay" in patch and patch["aiThinkingDisplay"] not in dict(AI_DISPLAYS):
         raise ValueError("Invalid thinking display.")
-    for key in ("aiKeepThinking", "aiInspector"):
+    for key in ("aiKeepThinking", "aiInspector", "aiWeb"):
         if key in patch and not isinstance(patch[key], bool):
             raise ValueError("Invalid local AI switch.")
+    if "aiSearchEngine" in patch and patch["aiSearchEngine"] not in AI_SEARCH_ENGINES:
+        raise ValueError("Invalid search engine.")
+    if "aiSearchUrl" in patch and patch["aiSearchUrl"] != "" and not _web_address(patch["aiSearchUrl"]):
+        raise ValueError("The SearXNG address is a web address such as http://192.168.1.5:8888.")
     if "aiThinkingDays" in patch and patch["aiThinkingDays"] not in dict(AI_THINKING_DAYS):
         raise ValueError("Invalid thinking retention.")
     if "aiCapabilities" in patch and not _capabilities(patch["aiCapabilities"]):
@@ -316,6 +327,23 @@ def _web_address(value):
         return False
     return not value or (
         value.startswith("https://") and len(value) > 8 and value.isprintable() and " " not in value
+    )
+
+
+def _web_address(value):
+    """An http(s) address without a user name or password."""
+    if not isinstance(value, str) or len(value) > 300 or not value.isprintable():
+        return False
+    parsed = urlsplit(value)
+    try:
+        parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme in ("http", "https")
+        and bool(parsed.hostname)
+        and not parsed.username
+        and not parsed.password
     )
 
 

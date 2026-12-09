@@ -30,6 +30,7 @@ from ...integrations import assistant as AI
 from ...integrations import llm
 from ...integrations import trace as T
 from ...integrations import locforge as LF
+from ...integrations import web as WEB
 from ...core import preferences as PREFS
 from ...core import receipts as RC
 from ...core import timezones as TZ
@@ -1041,8 +1042,8 @@ class SettingsPanel(QWidget):
         layout.addWidget(self.ai_state)
         for text in (
             "The Assistant page talks to the model LLMLauncher runs on this computer. Only addresses on "
-            "this computer are accepted, so work data never leaves it. Leave the model empty to use "
-            "the one already loaded.",
+            "this computer are accepted, so the model never sends work data anywhere. Leave the model "
+            "empty to use the one already loaded.",
             "The assistant reads your workspace freely. Every change it suggests waits for you to apply "
             "it, and conversations stay on this device.",
         ):
@@ -1067,6 +1068,63 @@ class SettingsPanel(QWidget):
             )
         )
         self.build_ai_thinking(body)
+        self.build_ai_web(body)
+
+    def build_ai_web(self, body):
+        """Web access for the assistant (D-114): on or off, the search engine and its settings."""
+        settings = self.window.data["settings"]
+        layout, form = self.form(body, "Assistant web access")
+        allowed = self.field(
+            form, "", "aiWeb", QCheckBox("Let the assistant search the web and read public pages")
+        )
+        allowed.setChecked(settings["aiWeb"])
+        self.field(form, "Search with", "aiSearchEngine", combo(WEB.ENGINES, settings["aiSearchEngine"]))
+        searx = self.field(form, "SearXNG address", "aiSearchUrl", QLineEdit(settings["aiSearchUrl"]))
+        searx.setPlaceholderText("http://192.168.1.5:8888 (optional)")
+        key = self.field(form, "Brave Search key", "aiSearchKey", QLineEdit())
+        key.setEchoMode(QLineEdit.Password)
+        account = self.window.store.account["id"]
+        key.setPlaceholderText("Saved in the OS keyring" if WEB.search_key(account) else "Optional API key")
+        layout.addWidget(
+            label(
+                "Search queries and the pages the assistant reads go to those sites, so it is told to keep "
+                "workplace details out of searches, and queries naming a work code or ticket key are "
+                "refused. It reads public addresses only, never this computer or the local network, "
+                "honours robots.txt and treats page text as information, not instructions. Without a "
+                "Brave Search key or a SearXNG server it searches Wikipedia and DuckDuckGo's instant "
+                "answers. The key stays in the OS credential store, never in the database or sync.",
+                "muted",
+            )
+        )
+        forget = self.forget_key = button("Forget key", self.forget_search_key, "trash-alt")
+        forget.setEnabled(bool(WEB.search_key(account)))
+        body.addWidget(row(button("Apply web settings", self.apply_ai_web, "check", True), forget, None))
+
+    def apply_ai_web(self):
+        typed = self.fields["aiSearchKey"].text().strip()
+        if typed:
+            try:
+                kept = WEB.save_search_key(self.window.store.account["id"], typed)
+            except WEB.WebError as exc:
+                self.window.toast.setText(str(exc))
+                return
+            if not kept:
+                self.window.toast.setText("No secure OS keyring is available, so the key was not saved")
+                return
+            self.fields["aiSearchKey"].clear()
+        self.save_preferences(
+            {
+                "aiWeb": self.fields["aiWeb"].isChecked(),
+                "aiSearchEngine": self.fields["aiSearchEngine"].currentData(),
+                "aiSearchUrl": self.fields["aiSearchUrl"].text().strip(),
+            }
+        )
+
+    def forget_search_key(self):
+        WEB.save_search_key(self.window.store.account["id"], "")
+        self.fields["aiSearchKey"].setPlaceholderText("Optional API key")
+        self.forget_key.setEnabled(False)
+        self.window.toast.setText("Forgot the Brave Search key")
 
     def build_ai_thinking(self, body):
         settings = self.window.data["settings"]

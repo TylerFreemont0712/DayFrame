@@ -72,6 +72,14 @@ Why: recurring kinds of work (release checklists, bug triage, weekly chores) cur
 - Thinking levels, Answer now, Think harder, Ask again, and edit and resend.
 - Copy, export, find, a better conversation list, links in answers, slow-answer notices and an opt-in request Inspector for the Assistant.
 
+## Owner requests, 2026-12-09
+
+**Accepted (D-113 to D-116) and delivered unreleased:** one Add dialog for tickets and events, booking meetings from the calendar with guessed codes, label codes, hidden projects, Map double-click, scanned PDFs, web access and the Assistant's Coding space.
+
+- **proposed** Run coding-mode commands in a restricted environment (no network, a copy of the folder), so a wrong command cannot reach outside the project.
+- **proposed** Let the coding space open a git branch per conversation and commit applied edits there, so a session's changes can be reviewed together on the Code page.
+- **proposed** Keep a short list of trusted sites the assistant may read without a search, such as the owner's own documentation.
+
 ## Planned and previously requested work
 
 Collected from [SPEC.md](../../SPEC.md), [DECISIONS.md](../product/DECISIONS.md), [CURRENT_STATUS.md](CURRENT_STATUS.md) and the area documents.

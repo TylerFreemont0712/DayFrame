@@ -202,6 +202,8 @@ def apply_theme(settings):
     c["down"] = chevron("down", c["muted"])
     c["up"] = chevron("up", c["muted"])
     pad = DENSITY_PADDING.get(settings.get("density", "compact"), 3)
+    # The Assistant's coding mode has a colour of its own, apart from the accent (D-116).
+    c["code"] = "#b794f6" if c["dark"] else "#6f42c1"
 
     def px(size, factor=1.0):
         return max(6, round(size * scale * factor))
@@ -215,6 +217,8 @@ def apply_theme(settings):
         "title_px": px(13),
         "clock_px": px(13),
         "status_px": px(10),
+        # Conversation text in the Assistant, a little larger than the rest of the page.
+        "chat_px": px(13.5),
     }
     sheet = [
         """
@@ -271,7 +275,21 @@ def apply_theme(settings):
     QLabel#thinkingStatus { color:%(text)s; }
     QTextBrowser#thinkingText,QTextBrowser#thinkingReply,QTextBrowser#answerText { background:transparent; border:0; padding:0; selection-background-color:%(selection)s; selection-color:%(accent_text)s; }
     QTextBrowser#thinkingText { color:%(muted)s; }
-    QTextBrowser#thinkingReply,QTextBrowser#answerText { color:%(text)s; }
+    QTextBrowser#thinkingReply,QTextBrowser#answerText { color:%(text)s; font-size:%(chat_px)spx; }
+    QFrame#userMessage { background:%(raised)s; border:0; border-left:3px solid %(accent)s; border-radius:%(radius)spx; }
+    QLabel#userText { font-size:%(chat_px)spx; }
+    QLabel#chatWho { color:%(muted)s; font-weight:650; }
+    QPushButton[chat="true"],QToolButton[chat="true"] { background:transparent; color:%(muted)s; border:1px solid transparent; padding:2px 6px; }
+    QPushButton[chat="true"]:hover,QToolButton[chat="true"]:hover { color:%(text)s; border-color:%(line)s; }
+    QPushButton[chat="true"]:disabled { color:%(line)s; }
+    QToolButton[chat="true"]::menu-indicator,QToolButton#assistantChatMenu::menu-indicator { image:none; width:0; }
+    QFrame#composer { background:%(input)s; border:1px solid %(line)s; border-radius:%(radius)spx; }
+    QFrame#composer[coding="true"] { border:1px solid %(code)s; }
+    QPlainTextEdit#assistantInput { background:transparent; border:0; padding:2px 2px; font-size:%(chat_px)spx; }
+    QFrame#codingBanner { background:%(raised)s; border:1px solid %(line)s; border-left:4px solid %(code)s; border-radius:%(radius)spx; }
+    QLabel#codingTitle { color:%(code)s; font-weight:700; }
+    QTabBar#assistantSpaces::tab { padding:5px 14px; }
+    QTabBar#assistantSpaces::tab:selected { color:%(accent)s; border-color:%(accent)s; }
     QTextBrowser#thinkingData { background:%(input)s; border:1px solid %(line)s; border-radius:%(radius)spx; font-family:"%(mono)s",monospace; }
     QFrame#statTile { background:%(panel)s; border:1px solid %(line)s; border-radius:%(radius)spx; }
     QLabel#statValue { font-size:%(heading_px)spx; font-weight:650; color:%(heading_text)s; }

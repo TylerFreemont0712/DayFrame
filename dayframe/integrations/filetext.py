@@ -115,6 +115,12 @@ def decode(data):
 
 
 def pdf_text(data):
+    return join_pages(pdf_pages(data))
+
+
+def pdf_pages(data):
+    """The text of each page of a PDF, "" for a page without any (a scanned picture). Pages
+    after MAX_TEXT characters are left out."""
     try:
         from pypdf import PdfReader
     except ImportError:
@@ -123,21 +129,31 @@ def pdf_text(data):
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted and not reader.decrypt(""):
             raise Unreadable("This PDF is protected by a password.")
-        pages = []
-        for number, page in enumerate(reader.pages, 1):
+        pages, total = [], 0
+        for page in reader.pages:
             try:
                 text = (page.extract_text() or "").strip()
             except Exception:  # noqa: BLE001 - one broken page should not hide the rest
                 text = ""
-            if text:
-                pages.append("--- Page %d ---\n%s" % (number, text))
-            if sum(len(p) for p in pages) > MAX_TEXT:
+            pages.append(text)
+            total += len(text)
+            if total > MAX_TEXT:
                 break
     except Unreadable:
         raise
     except Exception as exc:  # noqa: BLE001 - pypdf raises many kinds of errors for damaged files
         raise Unreadable("This PDF could not be read: " + str(exc)) from None
-    return "\n\n".join(pages)
+    return pages
+
+
+def join_pages(pages, labels=None):
+    """Pages of text, each under a heading; labels ({page number: words}) add to a heading."""
+    labels = labels or {}
+    return "\n\n".join(
+        "--- Page %d%s ---\n%s" % (number, " (" + labels[number] + ")" if number in labels else "", text)
+        for number, text in enumerate(pages, 1)
+        if text
+    )
 
 
 def office_text(suffix, data):

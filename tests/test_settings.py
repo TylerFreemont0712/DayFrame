@@ -61,6 +61,29 @@ class SettingsTests(unittest.TestCase):
         QTest.mouseClick(control, Qt.LeftButton)
         APP.processEvents()
 
+    def test_assistant_web_access_is_set_on_integrations(self):
+        from dayframe.integrations import web as WEB
+
+        self.section("integrations")
+        fields = self.settings.fields
+        self.assertTrue(fields["aiWeb"].isChecked())
+        self.assertEqual(fields["aiSearchEngine"].currentData(), "auto")
+        fields["aiWeb"].setChecked(False)
+        fields["aiSearchEngine"].setCurrentIndex(fields["aiSearchEngine"].findData("searxng"))
+        fields["aiSearchUrl"].setText("http://192.168.1.5:8888")
+        fields["aiSearchKey"].setText("made-up-key")
+        saved = []
+        # Never the real keyring: the key goes to a stand-in.
+        with patch.object(WEB, "save_search_key", lambda account, key: saved.append(key) or True):
+            self.click("Apply web settings")
+        self.assertEqual(saved, ["made-up-key"])
+        settings = self.store.settings()
+        self.assertEqual(
+            (settings["aiWeb"], settings["aiSearchEngine"], settings["aiSearchUrl"]),
+            (False, "searxng", "http://192.168.1.5:8888"),
+        )
+        self.assertNotIn("made-up-key", str(settings))
+
     def test_categories_show_one_page_keep_entries_and_support_keyboard(self):
         nav = self.settings.navigation
         self.assertEqual(
