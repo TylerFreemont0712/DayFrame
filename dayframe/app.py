@@ -226,8 +226,8 @@ def main():
                     capture.grab().save(str(path))
                     screens.append(str(path))
                     if theme == "graphite":
+                        # More opens the Add dialog's Advanced tab.
                         capture.more.setChecked(True)
-                        capture.detail_tabs.setCurrentIndex(1)
                         capture.preset.setCurrentIndex(capture.preset.findData("feature"))
                         capture.labels.setText("feature, calendar")
                         capture.section.setCurrentIndex(capture.section.count() - 1)
