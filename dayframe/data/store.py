@@ -168,11 +168,17 @@ SCHEMA14_TABLES = (
 SCHEMA15_COLUMNS = tuple(
     (table, "deleted_at", "REAL NOT NULL DEFAULT 0") for table in ("projects", "tickets", "events")
 )
+# Schema 16: tickets carry their own PJCD, and a work code names the labels it books (D-106).
+# Both sync, so the hub needs the update before a client sends them.
+SCHEMA16_COLUMNS = (
+    ("tickets", "pj_code", "TEXT NOT NULL DEFAULT ''"),
+    ("work_codes", "labels", "TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(labels))"),
+)
 TRASH_KINDS = ("project", "ticket", "event")
 # Kinds whose removed (archived) records the snapshot leaves out: nothing shows or counts them.
 # Removed work codes stay in it, so sessions booked to them keep their label.
 HIDDEN_WHEN_ARCHIVED = ("entry", "block")
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 MAX_CHATS = 50
 MAX_CHAT_BYTES = 2_000_000
 MAX_RUN_BYTES = 1_000_000
@@ -371,6 +377,13 @@ class Store:
                     if field not in columns:
                         self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
                 self.db.execute("INSERT INTO schema_migrations VALUES(15)")
+        if version < 16:
+            with self.atomic():
+                for table, field, definition in SCHEMA16_COLUMNS:
+                    columns = {row[1] for row in self.db.execute("PRAGMA table_info(" + table + ")")}
+                    if field not in columns:
+                        self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
+                self.db.execute("INSERT INTO schema_migrations VALUES(16)")
 
     def remember_session(self):
         """Remember trusted local access without storing a password or syncing it.

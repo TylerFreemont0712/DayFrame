@@ -461,6 +461,12 @@ def validate(kind, data):
             text(data["name"], 500, True)
         if "variant" in data and data["variant"] not in WORK_CODE_VARIANTS:
             raise ValueError("Choose 開発, なし or either.")
+        if "labels" in data:
+            # The labels whose tickets book this code (D-106).
+            if not isinstance(data["labels"], list) or len(data["labels"]) > 20:
+                raise ValueError("A work code names at most 20 labels.")
+            for name in data["labels"]:
+                text(name, 60, True)
     for key in ("pj_code", "task_code"):
         if key in data:
             text(data[key], 120)

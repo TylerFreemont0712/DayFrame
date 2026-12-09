@@ -1,10 +1,11 @@
 """Work codes for the timesheet (D-098): PJCD project codes and 業務CD task codes.
 
 The library holds both kinds as `workcode` records. Every session is booked to one PJCD and
-one 業務CD: its own codes when it has them, else its ticket's 業務CD, else the work type of
-the ticket's kind (a Translation ticket books Translation), else its project's default
-業務CD; the PJCD comes from the session, else its project. A work type has a development
-code (開発) and an other code (なし); the variant follows the PJCD's classification.
+one 業務CD: its own codes when it has them, else its ticket's own, else the code one of the
+ticket's labels names (D-106: a 業務CD for Meeting), else the work type of the ticket's kind
+(a Translation ticket books Translation), else its project's defaults. A work type has a
+development code (開発) and an other code (なし); the variant follows the PJCD's
+classification, and so does the choice between a label's codes.
 
 `timesheet()` lays a Sunday-first week out as a timesheet: one row per PJCD + 業務CD
 pair, each day's time rounded to the nearest half hour, and the totals. Pure Python.
@@ -65,6 +66,24 @@ def for_work(snapshot, work_type, variant):
     return found[0] if found else None
 
 
+def label_code(snapshot, labels, code_type, variant=""):
+    """The library code the first of these labels names (D-106), or None; a ticket keeps its
+    labels in alphabetical order, so that is the first in that order. When a label names
+    several codes of the type, the one in the wanted variant (開発 or なし) wins, then one for
+    either."""
+    library = codes(snapshot, code_type)
+    for name in labels or ():
+        key = name.casefold()
+        matches = [c for c in library if key in {x.casefold() for x in c.get("labels") or ()}]
+        if matches:
+            for wanted in (variant, ""):
+                match = next((c for c in matches if c["variant"] == wanted), None)
+                if match:
+                    return match
+            return matches[0]
+    return None
+
+
 # Which codes a session books ----------------------------------------------------------------
 
 
@@ -87,9 +106,10 @@ def defaults(snapshot, ticket_id, pj=""):
     ticket = next((t for t in snapshot["ticket"] if t["id"] == ticket_id), None)
     if not ticket:
         return result
-    project = next((p for p in snapshot["project"] if p["id"] == ticket["project_id"]), {})
-    if project.get("pj_code") in library:
-        result.update(pj=project["pj_code"], pj_from="project")
+    if ticket.get("pj_code") in library:
+        result.update(pj=ticket["pj_code"], pj_from="ticket")
+    else:
+        result.update(ticket_pj(snapshot, ticket))
     if ticket.get("task_code") in library:
         result.update(task=ticket["task_code"], task_from="ticket")
     else:
@@ -97,14 +117,34 @@ def defaults(snapshot, ticket_id, pj=""):
     return result
 
 
+def ticket_pj(snapshot, ticket):
+    """{"pj", "pj_from"}: the PJCD a ticket books when it has none of its own, from a label or
+    else its project."""
+    library = all_codes(snapshot)
+    labelled = label_code(snapshot, ticket.get("labels"), PROJECT)
+    if labelled:
+        return {"pj": labelled["id"], "pj_from": "label"}
+    project = next((p for p in snapshot["project"] if p["id"] == ticket.get("project_id")), {})
+    if project.get("pj_code") in library:
+        return {"pj": project["pj_code"], "pj_from": "project"}
+    return {"pj": "", "pj_from": ""}
+
+
 def ticket_default(snapshot, ticket, pj=""):
-    """{"task", "task_from"}: the 業務CD a ticket books when it has none of its own, from its
-    kind's work type (in the variant of the PJCD booked) or else its project's default."""
+    """{"task", "task_from"}: the 業務CD a ticket books when it has none of its own, from one of
+    its labels, its kind's work type (in the variant of the PJCD booked) or else its
+    project's default."""
     library = all_codes(snapshot)
     project = next((p for p in snapshot["project"] if p["id"] == ticket.get("project_id")), {})
-    pj = pj or (project.get("pj_code") if project.get("pj_code") in library else "")
+    if not pj:
+        own = ticket.get("pj_code") if ticket.get("pj_code") in library else ""
+        pj = own or ticket_pj(snapshot, ticket)["pj"]
+    variant = library[pj]["variant"] if pj in library else ""
+    labelled = label_code(snapshot, ticket.get("labels"), TASK, variant)
+    if labelled:
+        return {"task": labelled["id"], "task_from": "label"}
     if ticket.get("ticket_type") in KIND_WORK:
-        match = for_work(snapshot, KIND_WORK[ticket["ticket_type"]], library[pj]["variant"] if pj else "")
+        match = for_work(snapshot, KIND_WORK[ticket["ticket_type"]], variant)
         if match:
             return {"task": match["id"], "task_from": "kind"}
     if project.get("task_code") in library:
@@ -125,6 +165,7 @@ def resolve(snapshot, entry):
 
 SOURCE_TEXT = {
     "ticket": "the ticket",
+    "label": "a label",
     "kind": "the ticket's kind",
     "project": "the project",
     "general": "General work's defaults",

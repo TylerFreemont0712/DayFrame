@@ -121,8 +121,10 @@ class TrashStoreTests(unittest.TestCase):
 
     def test_version_14_profile_migrates_to_15(self):
         root = self.s.root
-        self.s.db.execute("DELETE FROM schema_migrations WHERE version=15")
+        self.s.db.execute("DELETE FROM schema_migrations WHERE version>=15")
         self.s.db.execute("ALTER TABLE tickets DROP COLUMN deleted_at")
+        self.s.db.execute("ALTER TABLE tickets DROP COLUMN pj_code")
+        self.s.db.execute("ALTER TABLE work_codes DROP COLUMN labels")
         self.s.db.commit()
         self.s.close()
         self.s = Store(root)

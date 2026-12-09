@@ -602,6 +602,15 @@ def get_ticket(ctx, args):
         result["archived"] = True
     if t.get("estimate_min"):
         result["estimate_minutes"] = t["estimate_min"]
+    if ctx.records("workcode"):
+        # What a session on this ticket books, and where each code comes from (D-106).
+        found = WC.defaults(ctx.data, t["id"])
+        result["timesheet_codes"] = {
+            name: (ctx.code_text(found[key]) + " (from " + WC.SOURCE_TEXT[found[key + "_from"]] + ")")
+            if found[key]
+            else "not set"
+            for key, name in (("pj", "pj_code"), ("task", "task_code"))
+        }
     if t.get("checklist"):
         result["checklist"] = t["checklist"]
     if t.get("details"):
@@ -738,6 +747,7 @@ def code_brief(code):
         ("classification", WC.VARIANT_SHORT[code["variant"]]),
         ("work_type", code["work_type"]),
         ("when_to_use", code["note"]),
+        ("booked_by_labels", code.get("labels") or []),
     ):
         if value:
             brief[field] = value
@@ -761,7 +771,9 @@ def work_codes(ctx, args):
     found = []
     for code_type in types:
         for code in WC.codes(ctx.data, code_type):
-            text = " ".join(str(code[k]) for k in ("code", "name", "work_type", "note")).casefold()
+            text = " ".join(
+                [str(code[k]) for k in ("code", "name", "work_type", "note")] + list(code.get("labels") or [])
+            ).casefold()
             if not search or search in text:
                 found.append(code_brief(code))
     projects = []
@@ -788,8 +800,9 @@ def work_codes(ctx, args):
         "codes": found,
         "project_defaults": projects,
         "general_work_defaults": general,
-        "rule": "A session books its own codes, else its ticket's 業務CD, else the ticket kind's work type "
-        "(Translation tickets: the Translation code in the PJCD's 開発 or なし classification), else its project's defaults.",
+        "rule": "A session books its own codes, else its ticket's own PJCD and 業務CD, else the code one of the "
+        "ticket's labels books (booked_by_labels, such as meeting), else the ticket kind's work type (Translation "
+        "tickets: the Translation code in the PJCD's 開発 or なし classification), else its project's defaults.",
     }
 
 
@@ -1370,6 +1383,11 @@ def book_sessions(ctx, args):
             "description": "Shared by a work's 開発 and なし codes, such as Translation",
         },
         "when_to_use": TEXT,
+        "labels": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Ticket labels that book this code, such as meeting; [] for none",
+        },
     },
     [],
     True,
@@ -1405,6 +1423,17 @@ def save_work_code(ctx, args):
     ):
         if key in args:
             patch[field] = str(args[key] or "").strip()[:500]
+    if "labels" in args:
+        value = args["labels"]
+        if isinstance(value, str):
+            value = [x for x in value.split(",")]
+        if not isinstance(value, list):
+            raise ToolError("labels is a list of label names.")
+        names = {}
+        for name in (str(x).strip() for x in value):
+            if name:
+                names.setdefault(name.casefold(), name)
+        patch["labels"] = list(names.values())
     if "classification" in args:
         if args["classification"] not in variants:
             raise ToolError("classification is 開発, なし or either.")
@@ -1437,7 +1466,10 @@ def save_work_code(ctx, args):
         summary = "Change %s %s: %s" % (
             heading,
             WC.label(before),
-            ", ".join("%s → “%s”" % (k, preview(str(v), 60)) for k, v in patch.items()),
+            ", ".join(
+                "%s → “%s”" % (k, preview(", ".join(v) if isinstance(v, list) else str(v), 60))
+                for k, v in patch.items()
+            ),
         )
         return ctx.propose(
             "save_work_code",
@@ -1490,7 +1522,7 @@ def remove_work_code(ctx, args):
 
 @tool(
     "set_default_codes",
-    "Propose the codes a project's sessions book by default (PJCD and 業務CD), or a ticket's own 業務CD. "
+    "Propose the codes a project's sessions book by default (PJCD and 業務CD), or a ticket's own PJCD and 業務CD. "
     'Give "default" to clear one.',
     {"project": TEXT, "ticket": TICKET, "pj_code": CODE, "task_code": CODE},
     [],
@@ -1502,9 +1534,9 @@ def set_default_codes(ctx, args):
     patch = {}
     if args.get("ticket"):
         record, kind, method = ctx.ticket(args["ticket"]), "ticket", "ticket.save"
-        if "pj_code" in args:
-            raise ToolError("A ticket only has a 業務CD; its PJCD comes from its project.")
         what = ctx.key(record) + " “" + record["title"] + "”"
+        if "pj_code" in args:
+            patch["pj_code"] = ctx.code(args["pj_code"], WC.PROJECT, "pj_code")
     else:
         record, kind, method = ctx.project(args["project"]), "project", "project.save"
         what = "project " + record["name"]

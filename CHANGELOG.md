@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Connect tickets to the timesheet's codes: a ticket can have its own PJCD as well as its 業務CD (Edit, or the local AI), and its page shows the codes its sessions book and where they come from. A code in Time > Work codes… can name labels, so every ticket labelled meeting books your meeting 業務CD unless the ticket or session says otherwise; meeting is now a preset label. The database moves to schema 16; update the hub before syncing.
 - Plan work time while creating a ticket: Quick Add's More ticket details has a Schedule tab whose date and times add a work block to the calendar. The deadline stays as it is.
 - Mark deadlines on the boards: tickets due today or overdue get a red outline and due line, and those due on the next work day an orange one (Friday's next work day is Monday, and days off and Holiday events are skipped). The Tickets table colors their due dates the same way.
 - Double-click a ticket's title on Home to open its ticket page; one click still shows it in the inspector.

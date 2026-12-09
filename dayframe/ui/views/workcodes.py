@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...core import workcodes as WC
+from ..labels import LabelsEditor, label_choices
 from ..theme import installed_families
 from ..widgets import FormDialog, button, label, row, scroll
 
@@ -279,7 +280,9 @@ def code_matches(code, text):
     text = text.strip().casefold()
     if not text:
         return True
-    return any(text in str(code.get(k, "")).casefold() for k in ("code", "name", "work_type", "note"))
+    return any(text in str(code.get(k, "")).casefold() for k in ("code", "name", "work_type", "note")) or any(
+        text in name.casefold() for name in code.get("labels") or ()
+    )
 
 
 class CodeTable(QTableWidget):
@@ -318,7 +321,13 @@ class CodeTable(QTableWidget):
                 c["name"],
                 WC.VARIANT_SHORT[c["variant"]],
                 c["work_type"],
-                c["note"] + ("  (removed)" if c["archived"] else ""),
+                (
+                    "Labels: " + ", ".join(c["labels"]) + (" · " if c["note"] else "")
+                    if c.get("labels")
+                    else ""
+                )
+                + c["note"]
+                + ("  (removed)" if c["archived"] else ""),
             )
             for c in codes
         ]
@@ -550,6 +559,14 @@ class CodeEditDialog(FormDialog):
         self.note = QLineEdit(code.get("note", ""))
         self.note.setPlaceholderText("When to use it")
         form.addRow("Note", self.note)
+        # Tickets with one of these labels book this code unless they have their own (D-106).
+        self.labels = LabelsEditor(", ".join(code.get("labels") or []), label_choices(window.data))
+        self.labels.setAccessibleName("Labels that book this code")
+        self.labels.setToolTip(
+            "Tickets with one of these labels, such as meeting, book this code unless the ticket "
+            "or the session has a code of its own."
+        )
+        form.addRow("Labels", self.labels)
         self.pinned = QCheckBox("Show at the top of the lists")
         self.pinned.setChecked(bool(code.get("pinned")))
         form.addRow("", self.pinned)
@@ -572,6 +589,7 @@ class CodeEditDialog(FormDialog):
             "variant": self.variant.currentData(),
             "work_type": self.work.currentText().strip() if self.code_type == WC.TASK else "",
             "note": self.note.text().strip(),
+            "labels": self.labels.labels(),
             "pinned": int(self.pinned.isChecked()),
         }
 

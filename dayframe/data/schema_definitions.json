@@ -44,7 +44,8 @@
       "details",
       "reminders",
       "task_code",
-      "deleted_at"
+      "deleted_at",
+      "pj_code"
     ],
     "json": [
       "checklist",
@@ -77,7 +78,8 @@
       "details": {},
       "reminders": [],
       "task_code": "",
-      "deleted_at": 0
+      "deleted_at": 0,
+      "pj_code": ""
     }
   },
   "event": {
@@ -603,7 +605,8 @@
       "variant",
       "work_type",
       "pinned",
-      "archived"
+      "archived",
+      "labels"
     ],
     "defaults": {
       "code_type": "task",
@@ -613,7 +616,11 @@
       "variant": "",
       "work_type": "",
       "pinned": 0,
-      "archived": 0
-    }
+      "archived": 0,
+      "labels": []
+    },
+    "json": [
+      "labels"
+    ]
   }
 }

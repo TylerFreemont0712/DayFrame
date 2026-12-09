@@ -73,6 +73,17 @@ class TicketEditor(QWidget):
         self.milestone.setAccessibleName("Milestone")
         self.pin = QCheckBox("Pin to Today")
         self.pin.setChecked(bool(ticket["pinned"]))
+        found = WC.ticket_pj(data, ticket)
+        code = WC.all_codes(data).get(found["pj"])
+        self.pj_code = CodeField(
+            window,
+            WC.PROJECT,
+            ticket.get("pj_code", ""),
+            ("Default · " + WC.label(code) + " (from " + WC.SOURCE_TEXT[found["pj_from"]] + ")")
+            if code
+            else "Not set · sessions follow the project",
+        )
+        self.pj_code.setToolTip("The PJCD this ticket's sessions book on the Timesheet")
         found = WC.ticket_default(data, ticket)
         code = WC.all_codes(data).get(found["task"])
         self.task_code = CodeField(
@@ -93,6 +104,7 @@ class TicketEditor(QWidget):
             ("Estimate", self.estimate),
             ("Component", self.component),
             ("Milestone", self.milestone),
+            ("PJCD", self.pj_code),
             ("業務CD", self.task_code),
             ("", self.pin),
         ]
@@ -197,6 +209,7 @@ class TicketEditor(QWidget):
             ],
             "parent_id": self.parent.currentData(),
             "task_code": self.task_code.value or "",
+            "pj_code": self.pj_code.value or "",
         }
 
     def payload(self):

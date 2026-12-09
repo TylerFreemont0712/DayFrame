@@ -24,6 +24,7 @@ LABEL_PRESETS = {
     "improvement": "#b596e4",
     "documentation": "#80ace8",
     "maintenance": "#dfb274",
+    "meeting": "#6d9fea",
 }
 CUSTOM_COLORS = ("#8faac9", "#b49acf", "#80b8a8", "#d2a68c", "#b3ba8f", "#a3a8d2")
 

@@ -155,6 +155,66 @@ class StoreTests(LibraryMixin, unittest.TestCase):
         self.assertEqual(WC.resolve(snapshot(), entry)[1], self.code("task", "T20D"))
         self.assertIn("(removed)", WC.label(WC.all_codes(snapshot())[self.code("task", "T20D")]))
 
+    def test_a_tickets_pjcd_and_label_codes_come_between_its_own_and_its_kind(self):
+        snapshot = lambda: self.s.snapshot()  # noqa: E731
+        office, app = self.code("project", "P100"), self.code("project", "P200")
+        entry = self.add(self.ticket["id"], at(2026, 12, 1, 10), at(2026, 12, 1, 11))
+        self.s.command(
+            "project.save", {"id": self.project["id"], "pj_code": app, "task_code": self.code("task", "T30D")}
+        )
+        # The meeting codes name the label; a Meeting ticket books the variant of its PJCD.
+        for code in ("T20D", "T20O"):
+            self.s.command("workcode.save", {"id": self.code("task", code), "labels": ["Meeting"]})
+        self.s.command(
+            "ticket.save", {"id": self.ticket["id"], "labels": ["meeting"], "ticket_type": "translation"}
+        )
+        self.assertEqual(WC.resolve(snapshot(), entry), (app, self.code("task", "T20D")))
+        self.assertIn("(from a label)", WC.default_text(snapshot(), "task", self.ticket["id"]))
+        # The ticket's own PJCD comes before the project's, and picks the なし meeting code.
+        self.s.command("ticket.save", {"id": self.ticket["id"], "pj_code": office})
+        self.assertEqual(WC.resolve(snapshot(), entry), (office, self.code("task", "T20O")))
+        self.assertEqual(WC.defaults(snapshot(), self.ticket["id"])["pj_from"], "ticket")
+        # A label can name a PJCD too, below the ticket's own.
+        self.s.command("workcode.save", {"id": self.code("project", "P100"), "labels": ["client-a"]})
+        self.s.command(
+            "ticket.save", {"id": self.ticket["id"], "pj_code": "", "labels": ["client-a", "meeting"]}
+        )
+        self.assertEqual(WC.defaults(snapshot(), self.ticket["id"])["pj_from"], "label")
+        self.assertEqual(WC.resolve(snapshot(), entry), (office, self.code("task", "T20O")))
+        # Labels are kept in alphabetical order; the first that names a code wins.
+        self.s.command("workcode.save", {"id": self.code("task", "T60O"), "labels": ["after-hours"]})
+        self.s.command("ticket.save", {"id": self.ticket["id"], "labels": ["meeting", "after-hours"]})
+        self.assertEqual(WC.resolve(snapshot(), entry)[1], self.code("task", "T60O"))
+        # A ticket's own 業務CD beats its labels, and the session's own codes beat everything.
+        self.s.command("ticket.save", {"id": self.ticket["id"], "task_code": self.code("task", "T40D")})
+        self.assertEqual(WC.resolve(snapshot(), entry)[1], self.code("task", "T40D"))
+        # A removed code's labels book nothing.
+        self.s.command("ticket.save", {"id": self.ticket["id"], "task_code": "", "labels": ["after-hours"]})
+        self.s.command("workcode.save", {"id": self.code("task", "T60O"), "archived": 1})
+        self.assertEqual(WC.resolve(snapshot(), entry)[1], self.code("task", "T10D"))
+        for bad in (["x" * 61], "meeting", [""], ["a"] * 21):
+            with self.assertRaises(ValueError, msg=bad):
+                self.s.command("workcode.save", {"id": self.code("task", "T90"), "labels": bad})
+        with self.assertRaisesRegex(ValueError, "from the library"):
+            self.s.command("ticket.save", {"id": self.ticket["id"], "pj_code": self.code("task", "T90")})
+
+    def test_v15_profiles_gain_ticket_pjcds_and_code_labels(self):
+        root = self.s.root
+        self.s.close()
+        with closing(sqlite3.connect(root / "timemanager.db")) as db:
+            db.execute("ALTER TABLE tickets DROP COLUMN pj_code")
+            db.execute("ALTER TABLE work_codes DROP COLUMN labels")
+            db.execute("DELETE FROM schema_migrations WHERE version>15")
+            db.commit()
+        self.s = Store(root)
+        self.s.login("owner", "pw")
+        self.assertEqual(self.s.read("ticket", self.ticket["id"])["pj_code"], "")
+        self.assertEqual(self.s.read("workcode", self.code("task", "T10D"))["labels"], [])
+        with closing(sqlite3.connect(root / "timemanager.db")) as db:
+            self.assertEqual(
+                db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], SCHEMA_VERSION
+            )
+
     def test_time_codes_only_set_codes(self):
         entry = self.add("", at(2026, 12, 1, 10), at(2026, 12, 1, 11))
         with self.assertRaisesRegex(ValueError, "Only a session's codes"):
@@ -262,6 +322,7 @@ class StoreTests(LibraryMixin, unittest.TestCase):
                 ("time_entries", "task_code"),
             ):
                 db.execute("ALTER TABLE " + table + " DROP COLUMN " + field)
+            db.execute("ALTER TABLE tickets DROP COLUMN pj_code")
             db.execute("DELETE FROM schema_migrations WHERE version>12")
             db.commit()
         self.s = Store(root)
@@ -379,6 +440,27 @@ class AssistantTests(LibraryMixin, unittest.TestCase):
         undo = applied[0]["undo"]
         self.assertEqual(undo["payload"], {"id": added["id"], "archived": 1})
 
+    def test_the_assistant_sets_label_codes_and_ticket_pjcds_and_sees_them_on_tickets(self):
+        from dayframe.integrations import assistant as A
+
+        ctx = self.context()
+        out = A.run_tool(ctx, "save_work_code", {"existing": "T20O", "labels": ["meeting", " Meeting ", ""]})
+        self.assertIn("labels", out["proposed"])
+        key = ctx.key(self.ticket)
+        A.run_tool(ctx, "set_default_codes", {"ticket": key, "pj_code": "P100"})
+        self.apply(ctx)
+        self.assertEqual(self.s.read("workcode", self.code("task", "T20O"))["labels"], ["meeting"])
+        self.assertEqual(self.s.read("ticket", self.ticket["id"])["pj_code"], self.code("project", "P100"))
+        self.s.command("ticket.save", {"id": self.ticket["id"], "labels": ["meeting"]})
+        ctx = self.context()
+        found = A.run_tool(ctx, "work_codes", {"search": "meeting"})
+        self.assertIn("meeting", next(c for c in found["codes"] if c["code"] == "T20O")["booked_by_labels"])
+        details = A.run_tool(ctx, "get_ticket", {"ticket": key})
+        self.assertEqual(
+            details["timesheet_codes"],
+            {"pj_code": "P100  Office work (from the ticket)", "task_code": "T20O  Meetings (from a label)"},
+        )
+
 
 class SyncTests(unittest.TestCase):
     def setUp(self):
@@ -419,6 +501,18 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.b.read("workcode", ids["task", "T10D"])["name"], "翻訳")
         self.assertEqual(self.b.read("project", project["id"])["pj_code"], ids["project", "P200"])
         self.assertEqual(self.b.read("entry", entry["id"])["task_code"], ids["task", "T60O"])
+        # Schema 16: a ticket's own PJCD and the labels a code books sync too.
+        ticket = self.a.command(
+            "ticket.save", {"project_id": project["id"], "title": "Weekly sync", "labels": ["meeting"]}
+        )
+        self.a.command("ticket.save", {"id": ticket["id"], "pj_code": ids["project", "P100"]})
+        self.a.command("workcode.save", {"id": ids["task", "T20O"], "labels": ["meeting"]})
+        self.run_ok(self.sa)
+        self.run_ok(self.sb)
+        self.assertEqual(self.b.snapshot()["conflicts"], [])
+        self.assertEqual(self.b.read("ticket", ticket["id"])["pj_code"], ids["project", "P100"])
+        self.assertEqual(self.b.read("workcode", ids["task", "T20O"])["labels"], ["meeting"])
+        self.assertEqual(WC.defaults(self.b.snapshot(), ticket["id"])["task"], ids["task", "T20O"])
 
 
 class WindowTests(LibraryMixin, unittest.TestCase):
@@ -613,6 +707,32 @@ class WindowTests(LibraryMixin, unittest.TestCase):
         self.assertEqual((saved["pj_code"], saved["task_code"]), (self.code("project", "P200"), ""))
         self.w.undo()
         self.assertEqual(self.s.read("entry", entry["id"])["pj_code"], "")
+
+    def test_ticket_pjcd_label_codes_in_the_editors_and_on_the_ticket_page(self):
+        from PySide6.QtWidgets import QLabel
+
+        from dayframe.ui.ticket_editor import TicketEditor
+        from dayframe.ui.views.workcodes import CodeEditDialog
+
+        dialog = CodeEditDialog(self.w, WC.TASK, self.s.read("workcode", self.code("task", "T20D")))
+        dialog.labels.setText("meeting, standup")
+        self.assertEqual(dialog.payload()["labels"], ["meeting", "standup"])
+        self.w.save_work_code({"id": self.code("task", "T20D"), **dialog.payload()})
+        dialog.deleteLater()
+        ticket = self.w.data["ticket"][0]
+        self.w.execute("ticket.save", {"id": ticket["id"], "labels": ["standup"], "task_code": ""})
+        ticket = self.w.find_ticket(ticket["id"])
+        editor = TicketEditor(self.w, ticket)
+        self.assertIn("from a label", editor.task_code.text())
+        editor.pj_code.set_value(self.code("project", "P200"))
+        self.assertEqual(editor.payload(), {"pj_code": self.code("project", "P200")})
+        self.w.execute("ticket.save", {"id": ticket["id"], **editor.payload()})
+        editor.deleteLater()
+        self.w.open_ticket_details(ticket["id"])
+        self.settle()
+        texts = [w.text() for w in self.w.findChildren(QLabel) if w.isVisible()]
+        self.assertIn("P200  Sample app", texts)
+        self.assertIn("T20D  Meetings  (from a label)", texts)
 
 
 if __name__ == "__main__":

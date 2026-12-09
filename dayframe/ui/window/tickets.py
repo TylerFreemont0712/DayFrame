@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 from ...core import domain as D
 from ...core import reminders as R
 from ...core import ticket_stats as S
+from ...core import workcodes as WC
 from ..code_dialogs import confirm
 from ..status import add_status_icons, status_icon
 from ..theme import CURRENT as C, due_color, icon
@@ -1021,6 +1022,31 @@ class TicketsPage:
         self.ticket_composer = composer
         main.addWidget(card)
 
+    def ticket_code_rows(self, t):
+        """("PJCD", "P100  Name (the project)") and the 業務CD a session on this ticket books
+        when it has no codes of its own; nothing while the library is empty."""
+        if not self.data.get("workcode"):
+            return []
+        found = WC.defaults(self.data, t["id"])
+        library = WC.all_codes(self.data)
+        rows = []
+        for key, name in (("pj", "PJCD"), ("task", "業務CD")):
+            code = library.get(found[key])
+            rows.append(
+                (
+                    name,
+                    WC.label(code)
+                    + (
+                        ""
+                        if found[key + "_from"] == "ticket"
+                        else "  (from " + WC.SOURCE_TEXT[found[key + "_from"]] + ")"
+                    )
+                    if code
+                    else "Not set",
+                )
+            )
+        return rows
+
     def ticket_sidebar(self, side, t):
         box, bl = panel("Details")
         grid = QGridLayout()
@@ -1050,6 +1076,7 @@ class TicketsPage:
             ),
             ("Estimate", hours(t["estimate_min"] * 60000)),
             ("Tracked", hours(tracked)),
+            *self.ticket_code_rows(t),
             ("Created", when(t["created_at"]) or "—"),
             ("Completed", when(t["completed_at"]) or "—"),
             ("Pinned", "Yes" if t["pinned"] else "No"),
