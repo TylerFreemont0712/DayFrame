@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 0.8.0" src="https://img.shields.io/badge/version-0.8.0-2bb3c0">
+  <img alt="Version 0.9.0" src="https://img.shields.io/badge/version-0.9.0-2bb3c0">
   <img alt="Python 3.12 to 3.14" src="https://img.shields.io/badge/python-3.12%E2%80%933.14-3776ab">
   <img alt="PySide6 Qt Widgets" src="https://img.shields.io/badge/UI-PySide6%20%2F%20Qt%20Widgets-41cd52">
   <img alt="License Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue">
@@ -21,7 +21,7 @@ DayFrame keeps one set of records behind every view. A ticket you capture with Q
 
 It is written in Python with PySide6 (Qt Widgets) and runs on Windows and Linux.
 
-> **Status:** version 0.8.0, an open-source project in active development. There is no public installer or GitHub Release yet; you run DayFrame from source, or build a portable bundle yourself. See [Download and install](#download-and-install).
+> **Status:** version 0.9.0, an open-source project in active development. There is no public installer or GitHub Release yet; you run DayFrame from source, or build a portable bundle yourself. See [Download and install](#download-and-install).
 
 ## Contents
 
