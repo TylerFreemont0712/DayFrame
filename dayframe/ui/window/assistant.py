@@ -60,6 +60,8 @@ from ..widgets import button, column, combo, error, fit_combo_width, label, pane
 
 # The longest side of an image shown to the model; larger pictures cost much more to read.
 PICTURE_SIDE = 1280
+# The largest linked file on disk the assistant reads.
+MAX_LINKED_BYTES = 64 << 20
 
 
 class TicketFiles:
@@ -76,6 +78,15 @@ class TicketFiles:
     def read(self, kind, record_id):
         if (self.store.account or {}).get("id") != self.account:
             raise ValueError("The account changed while answering.")
+        if kind == "path":
+            # A file the ticket links on disk (D-107); the tool only names linked ones.
+            try:
+                path = Path(record_id)
+                if path.stat().st_size > MAX_LINKED_BYTES:
+                    raise ValueError("This file is too large to read (over 64 MB).")
+                return path.read_bytes()
+            except OSError as exc:
+                raise ValueError("This file could not be read on this device: " + str(exc)) from None
         try:
             if kind == "attachment":
                 record = self.store.read("attachment", record_id)

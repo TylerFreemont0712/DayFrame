@@ -347,6 +347,8 @@ class StoreFiles:
     def read(self, kind, record_id):
         if kind == "attachment":
             return base64.b64decode(self.store.read("attachment", record_id)["data"])
+        if kind == "path":
+            return Path(record_id).read_bytes()
         return self.store.read_file(record_id)
 
     def picture(self, kind, record_id):
@@ -910,6 +912,42 @@ class ToolTests(unittest.TestCase):
             "cannot be read here",
             A.run_tool(nothing, "read_file", {"ticket": self.key, "file": "guide"})["error"],
         )
+
+    def test_the_assistant_sees_references_and_reads_linked_files_and_folders(self):
+        folder = (BASE / uuid.uuid4().hex).resolve()
+        (folder / "drafts").mkdir(parents=True)
+        (folder / "brief.md").write_text("# Brief\nLaunch on Friday.", encoding="utf-8")
+        (folder / "drafts" / "v1.txt").write_text("First draft", encoding="utf-8")
+        outside = BASE / (uuid.uuid4().hex + ".txt")
+        outside.write_text("Private", encoding="utf-8")
+        refs = [
+            {"kind": "path", "target": str(folder / "brief.md"), "title": ""},
+            {"kind": "path", "target": str(folder), "title": "Job folder"},
+            {"kind": "path", "target": str(folder / "gone.docx"), "title": ""},
+            {"kind": "note", "target": "Clients/Acme.md", "title": ""},
+            {"kind": "url", "target": "https://example.com/style", "title": "Style guide"},
+        ]
+        self.s.command("ticket.save", {"id": self.report["id"], "refs": refs})
+        ctx = A.Context(self.s.snapshot(), NOW, files=StoreFiles(self.s))
+        ticket = A.run_tool(ctx, "get_ticket", {"ticket": self.key})
+        self.assertEqual(
+            [r["kind"] for r in ticket["references"]],
+            ["file", "folder", "missing on this device", "note", "web link"],
+        )
+        self.assertEqual(ticket["references"][4]["title"], "Style guide")
+        self.assertNotIn("files", ticket)
+        brief = A.run_tool(ctx, "read_file", {"ticket": self.key, "file": "brief.md"})
+        self.assertEqual(brief["text"], "# Brief\nLaunch on Friday.")
+        listing = A.run_tool(ctx, "read_file", {"ticket": self.key, "file": "Job folder"})
+        self.assertEqual([e["name"] for e in listing["entries"]], ["drafts/", "brief.md"])
+        self.assertEqual(
+            A.activity_line("read_file", {}, listing), "Listed the folder %s (2 entries)" % folder.name
+        )
+        inside = A.run_tool(ctx, "read_file", {"ticket": self.key, "file": str(folder / "drafts" / "v1.txt")})
+        self.assertEqual(inside["text"], "First draft")
+        refused = A.run_tool(ctx, "read_file", {"ticket": self.key, "file": str(outside.resolve())})
+        self.assertIn("has no file called", refused["error"])
+        self.assertIn("error", A.run_tool(ctx, "read_file", {"ticket": self.key, "file": "gone.docx"}))
 
     def test_a_model_with_vision_looks_at_images_sent_with_this_answer_only(self):
         screenshot_comment(self.s, self.report, png(2, 2), "error dialog.png")

@@ -45,12 +45,14 @@
       "reminders",
       "task_code",
       "deleted_at",
-      "pj_code"
+      "pj_code",
+      "refs"
     ],
     "json": [
       "checklist",
       "details",
-      "reminders"
+      "reminders",
+      "refs"
     ],
     "virtual": [
       "labels",
@@ -79,7 +81,8 @@
       "reminders": [],
       "task_code": "",
       "deleted_at": 0,
-      "pj_code": ""
+      "pj_code": "",
+      "refs": []
     }
   },
   "event": {

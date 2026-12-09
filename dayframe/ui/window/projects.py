@@ -403,17 +403,32 @@ class ProjectsPage:
             self.quick_add("ticket", project_id=parent["project_id"], parent_id=parent["id"], more=True)
 
     def edit_links(self, ticket, kind):
-        """Tick a ticket's blockers (blocked_by), the tickets it blocks, or its related tickets."""
+        """Tick a ticket's blockers (blocked_by), the tickets it blocks, or its related tickets.
+        Related tickets may be in any project (D-107), listed after this project's own."""
         if not self.leave_editor():
             return
         tickets = [
-            t for t in self.data["ticket"] if t["project_id"] == ticket["project_id"] and not t["archived"]
+            t
+            for t in self.data["ticket"]
+            if (kind == "related" or t["project_id"] == ticket["project_id"]) and not t["archived"]
         ]
+        tickets.sort(key=lambda t: t["project_id"] != ticket["project_id"])
         ids = {t["id"] for t in tickets}
         relations = self.data.get("relation", [])
         current = [i for i in D.ticket_links(tickets, relations, ticket["id"], kind) if i in ids]
         choices = [
-            (t["id"], self.ticket_key(t) + "  " + t["title"] + ("  ✓" if t["status"] == "done" else ""))
+            (
+                t["id"],
+                self.ticket_key(t)
+                + "  "
+                + t["title"]
+                + ("  ✓" if t["status"] == "done" else "")
+                + (
+                    "  · " + self.project_name(t["project_id"])
+                    if t["project_id"] != ticket["project_id"]
+                    else ""
+                ),
+            )
             for t in tickets
             if t["id"] != ticket["id"]
         ]

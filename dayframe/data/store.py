@@ -174,11 +174,14 @@ SCHEMA16_COLUMNS = (
     ("tickets", "pj_code", "TEXT NOT NULL DEFAULT ''"),
     ("work_codes", "labels", "TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(labels))"),
 )
+# Schema 17: a ticket keeps references to files or folders on disk, vault notes and web links
+# (D-107). They sync, so the hub needs the update before a client sends them.
+SCHEMA17_COLUMNS = (("tickets", "refs", "TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(refs))"),)
 TRASH_KINDS = ("project", "ticket", "event")
 # Kinds whose removed (archived) records the snapshot leaves out: nothing shows or counts them.
 # Removed work codes stay in it, so sessions booked to them keep their label.
 HIDDEN_WHEN_ARCHIVED = ("entry", "block")
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 MAX_CHATS = 50
 MAX_CHAT_BYTES = 2_000_000
 MAX_RUN_BYTES = 1_000_000
@@ -384,6 +387,13 @@ class Store:
                     if field not in columns:
                         self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
                 self.db.execute("INSERT INTO schema_migrations VALUES(16)")
+        if version < 17:
+            with self.atomic():
+                for table, field, definition in SCHEMA17_COLUMNS:
+                    columns = {row[1] for row in self.db.execute("PRAGMA table_info(" + table + ")")}
+                    if field not in columns:
+                        self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
+                self.db.execute("INSERT INTO schema_migrations VALUES(17)")
 
     def remember_session(self):
         """Remember trusted local access without storing a password or syncing it.
@@ -1713,7 +1723,10 @@ class Store:
                 by_id = {t["id"]: t for t in tickets}
                 for other in others:
                     record = by_id.get(other)
-                    if not record or record["archived"] or record["project_id"] != ticket["project_id"]:
+                    if not record or record["archived"]:
+                        raise ValueError("Ticket not found.")
+                    # Related links may join projects (D-107); blockers stay inside one.
+                    if kind != "related" and record["project_id"] != ticket["project_id"]:
                         raise ValueError("Link tickets in the same project.")
                 if kind == "blocked_by":
                     # Archived blockers are not offered for editing, so they stay as they are.

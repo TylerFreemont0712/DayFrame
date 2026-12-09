@@ -1167,6 +1167,7 @@ class TicketsPage:
         bl.addWidget(row(button("Schedule work", lambda: self.schedule_ticket(t), "calendar-plus"), None))
         side.addWidget(box)
         self.ticket_files_panel(side, t)
+        self.ticket_references_panel(side, t)
         repo = self.code_repo(t["project_id"])
         if repo:
             box, bl = panel("Code")

@@ -282,6 +282,29 @@ def ticket_links(tickets, relations, ticket_id, kind):
     return list(dict.fromkeys(related))
 
 
+REFERENCE_KINDS = ("path", "note", "url")
+MAX_REFERENCES = 50
+
+
+def references(value):
+    """A ticket's references (D-107): [{"kind", "target", "title"}] where kind is "path" (a file
+    or folder on disk, opened in place, never copied), "note" (a note's path in the vault) or
+    "url" (a web link)."""
+    if not isinstance(value, list) or len(value) > MAX_REFERENCES:
+        raise ValueError("A ticket keeps at most %d references." % MAX_REFERENCES)
+    for item in value:
+        if not isinstance(item, dict) or set(item) - {"kind", "target", "title"}:
+            raise ValueError("Invalid reference.")
+        if item.get("kind") not in REFERENCE_KINDS:
+            raise ValueError("A reference is a file or folder, a note or a web link.")
+        target = text(item.get("target"), 2000, True)
+        text(item.get("title", ""), 200)
+        if item["kind"] == "url" and not (
+            target.lower().startswith(("http://", "https://")) and " " not in target
+        ):
+            raise ValueError("A web link starts with http:// or https://.")
+
+
 def blocking_summary(blockers):
     """Card text for a ticket's blockers: empty when none is open, "Blocked" for a single
     blocker, "Blocked · 2 of 5 open" when there are several."""
@@ -341,6 +364,8 @@ def validate(kind, data):
             details(value)
         elif key == "reminders":
             reminders(value)
+        elif key == "refs":
+            references(value)
         elif key == "children":
             template_children(value)
         elif key == "days":
@@ -660,9 +685,9 @@ LINKED_KINDS = ("relation", "template", "file", "file_part", "receipt")
 def check_links(kind, record_id, data, find):
     """Scope rules for related links, templates and files, shared by Store and hub."""
     if kind == "relation":
-        first, second = find("ticket", data["ticket_id"]), find("ticket", data["other_id"])
-        if not first or not second or first["project_id"] != second["project_id"]:
-            raise ValueError("Relate two tickets in the same project.")
+        # Related links may join tickets in different projects (D-107); they never block.
+        if not find("ticket", data["ticket_id"]) or not find("ticket", data["other_id"]):
+            raise ValueError("Relate two existing tickets.")
     if kind == "template" and data["project_id"] and not find("project", data["project_id"]):
         raise ValueError("Choose an existing project.")
     if kind == "file":

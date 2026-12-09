@@ -2,6 +2,9 @@
 
 The bytes live in the database (Store._add_file). Opening, dragging out and Show in folder use
 a copy in the profile's files folder (Store.file_copy); edits to that copy are not saved back.
+
+A ticket's references (D-107) are kept apart from its files: a file or folder on disk by path
+(never copied, opened where it is), a note in the vault or a web link, in the ticket's refs.
 """
 
 from __future__ import annotations
@@ -9,14 +12,16 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QMenu, QToolButton
 
 from ...core import domain as D
 from ..code_dialogs import confirm
-from ..widgets import ask_text, error
+from ..theme import icon
+from ..widgets import ask_text, button, error, label, panel, row
 
 # Opening one of these runs it, so DayFrame asks first.
 RUNNABLE = {
@@ -27,6 +32,27 @@ RUNNABLE = {
 
 def plural(count, word):
     return "%d %s%s" % (count, word, "" if count == 1 else "s")
+
+
+def reference_title(ref):
+    """What a reference is called in the list: its own title, else the file, folder or note
+    name, else the web address without its scheme."""
+    if ref.get("title"):
+        return ref["title"]
+    target = ref["target"]
+    if ref["kind"] == "url":
+        parts = urlsplit(target)
+        return (parts.netloc + parts.path).rstrip("/") or target
+    name = Path(target).name or target
+    return name[:-3] if ref["kind"] == "note" and name.lower().endswith(".md") else name
+
+
+def reference_glyph(ref):
+    if ref["kind"] == "url":
+        return "globe"
+    if ref["kind"] == "note":
+        return "book"
+    return "folder-open" if Path(ref["target"]).is_dir() else "file"
 
 
 class FilesMixin:
@@ -179,3 +205,140 @@ class FilesMixin:
 
     def toggle_files_device_only(self, checked):
         self.files_device_only = bool(checked)
+
+    # References (D-107) -----------------------------------------------------------------------
+
+    def ticket_references_panel(self, side, t):
+        box, bl = panel("References")
+        refs = list(t.get("refs") or [])
+        if not refs:
+            hint = label("Files and folders on disk, notes and web links this ticket needs.", "muted")
+            hint.setWordWrap(True)
+            bl.addWidget(hint)
+        for index, ref in enumerate(refs):
+            link = button(
+                reference_title(ref), lambda _=False, r=ref: self.open_reference(r), reference_glyph(ref)
+            )
+            link.setObjectName("rowTitle")
+            missing = ref["kind"] == "path" and not Path(ref["target"]).exists()
+            link.setToolTip(ref["target"] + ("\nNot found on this device." if missing else ""))
+            link.setAccessibleName("Reference " + reference_title(ref))
+            if missing:
+                link.setEnabled(False)
+            remove = QToolButton()
+            remove.setIcon(icon("times"))
+            remove.setAutoRaise(True)
+            remove.setToolTip("Remove this reference (Ctrl+Z restores it)")
+            remove.setAccessibleName("Remove reference " + reference_title(ref))
+            remove.clicked.connect(
+                lambda _=False, i=index: QTimer.singleShot(0, lambda: self.remove_reference(t, i))
+            )
+            bl.addWidget(row(link, None, remove))
+        add = button("Add", None, "link")
+        menu = QMenu(add)
+        menu.addAction(
+            icon("file"),
+            "File on disk…",
+            lambda: QTimer.singleShot(0, lambda: self.pick_reference(t, "file")),
+        )
+        menu.addAction(
+            icon("folder-open"),
+            "Folder on disk…",
+            lambda: QTimer.singleShot(0, lambda: self.pick_reference(t, "folder")),
+        )
+        note = menu.addAction(
+            icon("book"), "Note…", lambda: QTimer.singleShot(0, lambda: self.pick_reference(t, "note"))
+        )
+        note.setEnabled(self.notes_vault() is not None)
+        if not note.isEnabled():
+            note.setToolTip("Set up a notes vault in Settings > Integrations first.")
+        menu.addAction(
+            icon("globe"), "Web link…", lambda: QTimer.singleShot(0, lambda: self.pick_reference(t, "url"))
+        )
+        add.setMenu(menu)
+        add.setToolTip("Link a file or folder where it is (not copied), a note or a web link")
+        bl.addWidget(row(add, None))
+        side.addWidget(box)
+
+    def pick_reference(self, t, kind):
+        """Ask for a file, folder, note or web address and add it to the ticket's references."""
+        if kind == "file":
+            paths, _ = QFileDialog.getOpenFileNames(self, "Link files to " + t["title"])
+            refs = [{"kind": "path", "target": str(Path(p)), "title": ""} for p in paths]
+        elif kind == "folder":
+            folder = QFileDialog.getExistingDirectory(self, "Link a folder to " + t["title"])
+            refs = [{"kind": "path", "target": str(Path(folder)), "title": ""}] if folder else []
+        elif kind == "note":
+            vault = self.notes_vault()
+            if vault is None:
+                return
+            try:
+                paths = [n["path"] for n in vault.notes(limit=5000, recent=True)]
+            except Exception as exc:
+                error(self, exc)
+                return
+            if not paths:
+                self.toast.setText("The vault has no notes yet")
+                return
+            path, ok = QInputDialog.getItem(
+                self, "Link a note", "Note in the vault (newest first)", paths, 0, True
+            )
+            refs = [{"kind": "note", "target": path.strip(), "title": ""}] if ok and path.strip() else []
+        else:
+            address = ask_text(self, "Link a web page", "Address, starting with https://")
+            if address and "://" not in address:
+                address = "https://" + address
+            refs = [{"kind": "url", "target": address, "title": ""}] if address else []
+        if refs:
+            self.add_references(t, refs)
+
+    def add_references(self, t, refs):
+        """Add references to a ticket (those it already has are skipped); Ctrl+Z takes them off."""
+        before = list((self.find_ticket(t["id"]) or t).get("refs") or [])
+        known = {(r["kind"], r["target"]) for r in before}
+        added = [r for r in refs if (r["kind"], r["target"]) not in known]
+        if not added:
+            self.toast.setText("Already linked")
+            return False
+        if self.execute("ticket.save", {"id": t["id"], "refs": before + added}):
+            self.toast.setText("Linked " + plural(len(added), "reference") + " · Ctrl+Z to undo")
+            self.undo_action = lambda: self.execute("ticket.save", {"id": t["id"], "refs": before})
+            return True
+        return False
+
+    def remove_reference(self, t, index):
+        before = list((self.find_ticket(t["id"]) or t).get("refs") or [])
+        if not 0 <= index < len(before):
+            return
+        name = reference_title(before[index])
+        if self.execute("ticket.save", {"id": t["id"], "refs": before[:index] + before[index + 1 :]}):
+            self.toast.setText("Removed " + name + " · Ctrl+Z to undo")
+            self.undo_action = lambda: self.execute("ticket.save", {"id": t["id"], "refs": before})
+
+    def open_reference(self, ref):
+        """Open a reference where it is: a file or folder on disk, a note on the Notes page, or a
+        web page in the browser."""
+        target = ref["target"]
+        if ref["kind"] == "note":
+            self.open_note(target)
+            return
+        if ref["kind"] == "url":
+            QDesktopServices.openUrl(QUrl(target))
+            return
+        path = Path(target)
+        if not path.exists():
+            self.toast.setText("Not found on this device: " + target)
+            return
+        if (
+            path.is_file()
+            and path.suffix.lower().lstrip(".") in RUNNABLE
+            and not confirm(
+                self,
+                "Open file",
+                path.name + " is a program or script. Opening it runs it on this computer.",
+                action="Run it",
+                warning="Only continue if you trust where this file came from.",
+            )
+        ):
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))

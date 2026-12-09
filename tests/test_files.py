@@ -91,8 +91,10 @@ class RecordTests(unittest.TestCase):
             self.s.command("relation.save", {"ticket_id": a["id"], "other_id": a["id"]})
         other_project = self.s.command("project.save", {"name": "Other"})
         stranger = self.s.command("ticket.save", {"project_id": other_project["id"], "title": "C"})
+        # Related links may join projects (D-107), but only existing tickets.
+        self.s.command("relation.save", {"ticket_id": a["id"], "other_id": stranger["id"]})
         with self.assertRaises(ValueError):
-            self.s.command("relation.save", {"ticket_id": a["id"], "other_id": stranger["id"]})
+            self.s.command("relation.save", {"ticket_id": a["id"], "other_id": "no-such-ticket"})
         self.s.command("relation.save", {"id": first["id"], "archived": 1})
         self.assertEqual(self.s.read("relation", first["id"])["archived"], 1)
 

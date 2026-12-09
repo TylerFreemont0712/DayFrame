@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Link tickets across projects and to documents: related links may join tickets in different projects (blockers and parents stay inside one), and the ticket page's References panel links files and folders on disk where they are, notes from the vault and web links. The Assistant sees both and reads linked files and folders. Schema 17; update the hub before syncing.
 - Ask the Assistant about a ticket: Ask on the ticket page (or in the inspector's More menu) opens a conversation about it, with questions such as a summary of its comments and files or a status update.
 - The Assistant reads the files on a ticket: get_ticket lists them with its comments' screenshots, and it reads the text of Word, Excel, PowerPoint, PDF, text, CSV, subtitle and XLIFF files a piece at a time or from a word it looks for. A model with vision (its mmproj file beside it in LLMLauncher's models folder) also looks at images and screenshots, which are sent with that answer only. PDF text needs the new pypdf dependency.
 - Pick the local AI's model per conversation in the Assistant header: every model LLMLauncher offers is listed, each mode (fast, long, max) as its own entry with LLMLauncher's note on it, and ● marks the one in memory. Choosing one loads it right away, and a new chat starts with the same choice.

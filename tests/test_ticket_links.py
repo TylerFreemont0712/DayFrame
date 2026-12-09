@@ -5,11 +5,11 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QEvent, Qt
-from PySide6.QtWidgets import QApplication, QDialog, QLabel
+from PySide6.QtCore import QEvent, Qt, QUrl
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 
 from dayframe.core import domain as D
-from dayframe.data.store import Store
+from dayframe.data.store import SCHEMA_VERSION, Store
 from dayframe.sync.client import Sync
 from dayframe.sync.hub import Hub
 from dayframe.ui.link_dialogs import LinkChoiceDialog, TicketPickerDialog
@@ -108,8 +108,14 @@ class LinkStoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.links(c, "blocked_by", [c])
         other = self.s.command("project.save", {"name": "Other"})
-        with self.assertRaises(ValueError):
-            self.links(c, "related", [self.ticket("X", other)])
+        outside = self.ticket("X", other)
+        for kind in ("blocked_by", "blocks"):
+            with self.assertRaises(ValueError, msg=kind):
+                self.links(c, kind, [outside])
+        # Related links may join projects (D-107).
+        self.links(c, "related", [outside])
+        (relation,) = [r for r in self.s.list("relation") if not r["archived"]]
+        self.assertEqual({relation["ticket_id"], relation["other_id"]}, {c["id"], outside["id"]})
         with self.assertRaises(ValueError):
             self.s.command("ticket.set_links", {"ticket_id": c["id"], "kind": "parent", "other_ids": []})
 
@@ -133,6 +139,64 @@ class LinkStoreTests(unittest.TestCase):
         self.assertEqual(
             D.ticket_links(self.s.list("ticket"), self.s.list("relation"), a["id"], "related"), [b["id"]]
         )
+
+
+class ReferenceStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.s = Store(BASE / uuid.uuid4().hex)
+        self.s.register("owner", "pw")
+        self.project = self.s.command("project.save", {"name": "Refs"})
+        self.t = self.s.command("ticket.save", {"project_id": self.project["id"], "title": "Manual"})
+
+    def tearDown(self):
+        self.s.close()
+
+    def test_a_ticket_keeps_paths_notes_and_web_links(self):
+        refs = [
+            {"kind": "path", "target": "C:/Work/Manual/glossary.xlsx", "title": ""},
+            {"kind": "note", "target": "Clients/Manual.md", "title": "Client notes"},
+            {"kind": "url", "target": "https://example.com/style", "title": ""},
+        ]
+        self.s.command("ticket.save", {"id": self.t["id"], "refs": refs})
+        self.assertEqual(self.s.read("ticket", self.t["id"])["refs"], refs)
+        self.assertEqual(
+            self.s.read(
+                "ticket",
+                self.s.command("ticket.save", {"project_id": self.project["id"], "title": "New"})["id"],
+            )["refs"],
+            [],
+        )
+        for bad, reason in (
+            ([{"kind": "shortcut", "target": "x"}], "file or folder, a note or a web link"),
+            ([{"kind": "url", "target": "javascript:alert(1)"}], "http:// or https://"),
+            ([{"kind": "url", "target": "https://a b"}], "http:// or https://"),
+            ([{"kind": "path", "target": " "}], "valid text"),
+            ([{"kind": "path", "target": "x", "extra": 1}], "Invalid reference"),
+            ("not a list", "at most"),
+            (
+                [
+                    {"kind": "url", "target": "https://example.com/%d" % i}
+                    for i in range(D.MAX_REFERENCES + 1)
+                ],
+                "at most",
+            ),
+        ):
+            with self.assertRaises(ValueError, msg=str(bad)[:60]) as raised:
+                self.s.command("ticket.save", {"id": self.t["id"], "refs": bad})
+            self.assertIn(reason, str(raised.exception))
+
+    def test_version_16_profiles_gain_ticket_references(self):
+        root = self.s.root
+        self.s.db.execute("DELETE FROM schema_migrations WHERE version>=17")
+        self.s.db.execute("ALTER TABLE tickets DROP COLUMN refs")
+        self.s.close()
+        self.s = Store(root)
+        self.assertTrue(self.s.restore_session() or self.s.login("owner", "pw"))
+        self.assertEqual(
+            self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], SCHEMA_VERSION
+        )
+        self.assertEqual(self.s.read("ticket", self.t["id"])["refs"], [])
+        self.assertEqual(self.s.read("ticket", self.t["id"])["title"], "Manual")
 
 
 class LinkSyncTests(unittest.TestCase):
@@ -182,6 +246,22 @@ class LinkSyncTests(unittest.TestCase):
         self.assertEqual(
             D.ticket_links(self.a.list("ticket"), self.a.list("relation"), one["id"], "related"), []
         )
+
+    def test_related_tickets_across_projects_and_references_reach_the_other_device(self):
+        work = self.a.command("project.save", {"name": "Work"})
+        jobs = self.a.command("project.save", {"name": "Translation"})
+        task = self.a.command("ticket.save", {"project_id": work["id"], "title": "Launch"})
+        job = self.a.command("ticket.save", {"project_id": jobs["id"], "title": "Translate the launch page"})
+        self.a.command(
+            "ticket.set_links", {"ticket_id": job["id"], "kind": "related", "other_ids": [task["id"]]}
+        )
+        refs = [{"kind": "url", "target": "https://example.com/launch", "title": "Launch plan"}]
+        self.a.command("ticket.save", {"id": job["id"], "refs": refs})
+        self.run_ok(self.sa)
+        self.run_ok(self.sb)
+        self.assertEqual(self.b.snapshot()["conflicts"], [])
+        self.assertEqual(D.ticket_links([], self.b.list("relation"), task["id"], "related"), [job["id"]])
+        self.assertEqual(self.b.read("ticket", job["id"])["refs"], refs)
 
 
 class LinkDialogTests(unittest.TestCase):
@@ -265,6 +345,88 @@ class LinkWindowTests(unittest.TestCase):
         self.w.undo()
         settle()
         self.assertEqual(D.ticket_links([], self.s.list("relation"), a["id"], "related"), [])
+
+    def test_related_tickets_may_be_in_other_projects_and_stay_off_this_map(self):
+        a, b = self.cards
+        other = self.s.command("project.save", {"name": "Translation", "project_key": "TRN"})
+        job = self.s.command("ticket.save", {"project_id": other["id"], "title": "Translate A"})
+        self.w.data = self.s.snapshot()
+        with patch("dayframe.ui.window.projects.TicketPickerDialog") as picker:
+            picker.return_value.exec.return_value = QDialog.Accepted
+            picker.return_value.chosen_ids.return_value = [job["id"]]
+            self.w.edit_links(a, "related")
+        choices = picker.call_args[0][3]
+        self.assertEqual([c[0] for c in choices], [b["id"], job["id"]], "this project's tickets first")
+        self.assertTrue(choices[1][1].endswith("· Translation"))
+        settle()
+        self.assertEqual(D.ticket_links([], self.s.list("relation"), a["id"], "related"), [job["id"]])
+        self.assertFalse(any(r["path"].toolTip() == "Related" for r in self.w.map.edge_records))
+        with patch("dayframe.ui.window.projects.TicketPickerDialog") as picker:
+            self.w.edit_links(a, "blocked_by")
+        self.assertEqual([c[0] for c in picker.call_args[0][3]], [b["id"]], "blockers stay in the project")
+        self.w.open_ticket_details(a["id"])
+        settle()
+        link = [
+            w for w in self.w.findChildren(QPushButton) if w.isVisible() and w.text().endswith("Translate A")
+        ]
+        self.assertEqual(len(link), 1)
+
+    def test_the_ticket_page_links_files_folders_notes_and_web_pages(self):
+        a = self.cards[0]
+        folder = BASE / uuid.uuid4().hex
+        folder.mkdir(parents=True)
+        (folder / "glossary.txt").write_text("term", encoding="utf-8")
+        self.w.open_ticket_details(a["id"])
+        settle()
+        self.assertTrue(any(w.text() == "References" and w.isVisible() for w in self.w.findChildren(QLabel)))
+        with patch(
+            "dayframe.ui.window.files.QFileDialog.getOpenFileNames",
+            return_value=([str(folder / "glossary.txt")], ""),
+        ):
+            self.w.pick_reference(a, "file")
+        with patch("dayframe.ui.window.files.QFileDialog.getExistingDirectory", return_value=str(folder)):
+            self.w.pick_reference(a, "folder")
+        with patch("dayframe.ui.window.files.ask_text", return_value="example.com/guide"):
+            self.w.pick_reference(a, "url")
+        settle()
+        refs = self.s.read("ticket", a["id"])["refs"]
+        self.assertEqual(
+            [(r["kind"], r["target"]) for r in refs],
+            [
+                ("path", str(folder / "glossary.txt")),
+                ("path", str(folder)),
+                ("url", "https://example.com/guide"),
+            ],
+        )
+        with patch("dayframe.ui.window.files.QFileDialog.getExistingDirectory", return_value=str(folder)):
+            self.w.pick_reference(a, "folder")
+        self.assertEqual(self.w.toast.text(), "Already linked")
+        names = {
+            w.text()
+            for w in self.w.findChildren(QPushButton)
+            if w.isVisible() and w.objectName() == "rowTitle"
+        }
+        self.assertTrue({"glossary.txt", folder.name, "example.com/guide"} <= names, names)
+        with patch("dayframe.ui.window.files.QDesktopServices.openUrl") as opened:
+            for ref in refs:
+                self.w.open_reference(ref)
+            missing = {"kind": "path", "target": str(folder / "gone.docx"), "title": ""}
+            self.w.open_reference(missing)
+        self.assertEqual(
+            [call.args[0].toString() for call in opened.call_args_list],
+            [
+                QUrl.fromLocalFile(str(folder / "glossary.txt")).toString(),
+                QUrl.fromLocalFile(str(folder)).toString(),
+                "https://example.com/guide",
+            ],
+        )
+        self.assertIn("Not found on this device", self.w.toast.text())
+        self.w.remove_reference(self.s.read("ticket", a["id"]), 0)
+        settle()
+        self.assertEqual(len(self.s.read("ticket", a["id"])["refs"]), 2)
+        self.w.undo()
+        settle()
+        self.assertEqual(self.s.read("ticket", a["id"])["refs"], refs)
 
     def test_kanban_cards_count_open_blockers(self):
         a, b = self.cards

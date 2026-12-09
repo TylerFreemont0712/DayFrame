@@ -127,6 +127,10 @@ Removing a file archives its record (Undo restores it); its parts stay, like oth
 
 The hub pages `/pull` responses at about 2.5 MB, so a page of file parts and screenshots stays under the client's 4 MB response limit; a page always carries at least one change.
 
+## Ticket references and related links across projects in schema 17
+
+`tickets` gain `refs`, a JSON list of up to 50 references (D-107): `{"kind", "target", "title"}` where kind is `path` (a file or folder on disk, kept by its path and never copied; a path from another device shows as not found), `note` (a note's path in the vault) or `url` (an `http://` or `https://` address); targets are up to 2,000 characters and titles up to 200. Related links (`ticket_relations`) may now join tickets in different projects; the hub's link check accepts any two existing tickets for them, while blockers, parentage and Map relations stay inside one project. The Map draws only the related links inside its project. Both changes sync, so the hub must be updated first. Version 16 profiles migrate by adding the column.
+
 ## Ticket PJCDs and label codes in schema 16
 
 `tickets` gain `pj_code`, a PJCD `workcode` id or empty, which comes before the project's PJCD (D-106). `work_codes` gain `labels`, a JSON list of up to 20 label names (60 characters each) whose tickets book the code. A session books its own codes, else its ticket's own, else the code of the first of its ticket's labels (in the alphabetical order a ticket keeps them in) that a code names, then the ticket kind's work type and the project's defaults; among a label's 業務CD codes the one in the booked PJCD's 開発 or なし variant wins. Removed codes book nothing through their labels. Both fields sync, so the hub must be updated before a client sends them. Version 15 profiles migrate by adding the two columns.

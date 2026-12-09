@@ -15,6 +15,7 @@ import re
 import time
 import uuid
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from ..core import domain as D
@@ -104,6 +105,9 @@ UNREADABLE_REPLY = (
 )
 # A piece of a file read_file returns, in characters of JSON so it fits one tool reply.
 FILE_PIECE = 6500
+# Entries read_file lists for a linked folder.
+FOLDER_ENTRIES = 200
+REFERENCE_KINDS = {"note": "note", "url": "web link"}
 # Images one answer may look at: each one is a large request.
 MAX_IMAGES = 4
 ANSWER_NOW = "Answer now from what you have found and thought so far, without more thinking or tools."
@@ -658,9 +662,11 @@ def get_ticket(ctx, args):
     if t.get("completed_at") and t["status"] == "done":
         result["completed"] = ctx.stamp(t["completed_at"])
     kept = ticket_files(ctx, t)
-    files = [file_brief(ctx, kind, r) for kind, r in kept if not r.get("post_id")]
+    files = [file_brief(ctx, kind, r) for kind, r in kept if kind != "path" and not r.get("post_id")]
     if files:
         result["files"] = files
+    if t.get("refs"):
+        result["references"] = [reference_brief(ctx, ref) for ref in t["refs"]]
     posts = sorted(
         (p for p in ctx.records("post") if p["ticket_id"] == t["id"]), key=lambda p: p["created_at"]
     )
@@ -697,7 +703,42 @@ def ticket_files(ctx, t):
         ("file", f) for f in ctx.records("file") if f["owner_kind"] == "ticket" and f["owner_id"] == t["id"]
     ]
     found += [("attachment", a) for a in ctx.records("attachment") if a["ticket_id"] == t["id"]]
-    return sorted(found, key=lambda item: -(item[1].get("created_at") or 0))
+    found.sort(key=lambda item: -(item[1].get("created_at") or 0))
+    # Files and folders the ticket links on disk (D-107) come last, by their path.
+    for ref in t.get("refs") or []:
+        if ref["kind"] == "path":
+            found.append(
+                ("path", {"id": ref["target"], "name": ref.get("title") or Path(ref["target"]).name})
+            )
+    return found
+
+
+def reference_brief(ctx, ref):
+    """A reference as get_ticket shows it (D-107)."""
+    kind = REFERENCE_KINDS.get(ref["kind"])
+    if not kind:
+        path = Path(ref["target"])
+        kind = "folder" if path.is_dir() else "file" if path.is_file() else "missing on this device"
+    brief = {"kind": kind, "target": ref["target"]}
+    if ref.get("title"):
+        brief["title"] = ref["title"]
+    return brief
+
+
+def _inside_linked_folder(t, reference):
+    """A file or folder path under one of the ticket's linked folders, or None."""
+    try:
+        path = Path(reference)
+        if not path.is_absolute() or not path.exists():
+            return None
+        path = path.resolve()
+        for ref in t.get("refs") or []:
+            if ref["kind"] == "path" and Path(ref["target"]).is_dir():
+                if path.is_relative_to(Path(ref["target"]).resolve()):
+                    return path
+    except (OSError, ValueError):
+        return None
+    return None
 
 
 def file_brief(ctx, kind, record):
@@ -730,6 +771,9 @@ def find_file(ctx, args, field):
         found = [(kind, r) for kind, r in kept if test(r)]
         if found:
             return found[0]
+    inside = _inside_linked_folder(t, reference)
+    if inside is not None:
+        return ("path", {"id": str(inside), "name": inside.name})
     names = ", ".join(r["name"] for _, r in kept[:15])
     raise ToolError(
         "%s has no file called %s. %s"
@@ -742,8 +786,29 @@ def _file_bytes(ctx, kind, record):
         raise ToolError("Files cannot be read here.")
     try:
         return ctx.files.read(kind, record["id"])
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         raise ToolError(str(exc)) from None
+
+
+def _folder_listing(record):
+    folder = Path(record["id"])
+    try:
+        entries = sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold()))
+    except OSError as exc:
+        raise ToolError("This folder could not be read: " + str(exc)) from None
+    listed = []
+    for entry in entries[:FOLDER_ENTRIES]:
+        try:
+            item = {"name": entry.name + ("/" if entry.is_dir() else ""), "path": str(entry)}
+            if entry.is_file():
+                item["size"] = entry.stat().st_size
+        except OSError:
+            continue
+        listed.append(item)
+    result = {"folder": str(folder), "entries": listed, "count": len(entries)}
+    if len(entries) > FOLDER_ENTRIES:
+        result["note"] = "Only the first %d entries are listed." % FOLDER_ENTRIES
+    return result
 
 
 def _piece(text, offset):
@@ -761,11 +826,12 @@ def _piece(text, offset):
 @tool(
     "read_file",
     "Read the text of a file kept on a ticket or added to one of its comments: Word, Excel, PowerPoint, "
-    "PDF, text, Markdown, CSV, subtitles, XLIFF and similar. Long files come in pieces: pass next_offset "
-    "to read on, or find to jump to a word.",
+    "PDF, text, Markdown, CSV, subtitles, XLIFF and similar, or a file or folder the ticket links on disk "
+    "(a folder gives its list of files; pass a listed path to read one). Long files come in pieces: pass "
+    "next_offset to read on, or find to jump to a word.",
     {
         "ticket": TICKET,
-        "file": {"type": "string", "description": "The file's name as get_ticket lists it"},
+        "file": {"type": "string", "description": "The file's name as get_ticket lists it, or a path"},
         "offset": {"type": "integer", "description": "Where to start, from next_offset; 0 for the start"},
         "find": {"type": "string", "description": "Optional word or phrase to jump to, from offset on"},
     },
@@ -773,6 +839,8 @@ def _piece(text, offset):
 )
 def read_file(ctx, args):
     kind, record = find_file(ctx, args, "file")
+    if kind == "path" and Path(record["id"]).is_dir():
+        return _folder_listing(record)
     if kind == "attachment" or F.kind_of(record["name"], record.get("media_type", "")) == "image":
         raise ToolError(
             record["name"]
@@ -827,7 +895,7 @@ def view_image(ctx, args):
     if not ctx.vision:
         raise ToolError("This model cannot read images; a model with vision (an mmproj file) can.")
     kind, record = find_file(ctx, args, "image")
-    if kind == "file" and F.kind_of(record["name"], record.get("media_type", "")) != "image":
+    if kind in ("file", "path") and F.kind_of(record["name"], record.get("media_type", "")) != "image":
         raise ToolError(record["name"] + " is not an image; read it with read_file.")
     if ctx.shown >= MAX_IMAGES:
         raise ToolError("You have looked at %d images in this answer, the most one answer may." % MAX_IMAGES)
@@ -2424,6 +2492,8 @@ def activity_line(name, arguments, output):
     if name == "get_ticket":
         return "Read " + output.get("key", "a ticket")
     if name == "read_file":
+        if "folder" in output:
+            return "Listed the folder %s (%d entries)" % (Path(output["folder"]).name, output.get("count", 0))
         if output.get("found") is False:
             return "Looked for “%s” in %s" % (arguments.get("find", ""), output.get("file", "a file"))
         return "Read %s (%s of %s characters)" % (
