@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...core import domain as D
 from ...core import workcodes as WC
 from ..labels import LabelsEditor, label_choices
 from ..theme import installed_families
@@ -608,8 +609,9 @@ class CodeLibraryDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
         intro = label(
-            "Sessions book one PJCD and one 業務CD: their own, else the ticket's, the ticket kind's "
-            "or the project's. The Timesheet on the Time page adds them up per day.",
+            "Sessions book one PJCD and one 業務CD: their own, else the ticket's, a label's, the "
+            "ticket kind's or the project's. Projects, labels and defaults sets the project, General work "
+            "and label codes. The Timesheet on the Time page adds them up per day.",
             "muted",
         )
         intro.setWordWrap(True)
@@ -622,7 +624,7 @@ class CodeLibraryDialog(QDialog):
         self.defaults_holder = QWidget()
         self.defaults_layout = QVBoxLayout(self.defaults_holder)
         self.defaults_layout.setContentsMargins(0, 0, 0, 0)
-        self.tabs.addTab(self.defaults_holder, "Projects and defaults")
+        self.tabs.addTab(self.defaults_holder, "Projects, labels and defaults")
         layout.addWidget(self.tabs, 1)
         close = QDialogButtonBox(QDialogButtonBox.Close)
         close.rejected.connect(self.reject)
@@ -718,13 +720,41 @@ class CodeLibraryDialog(QDialog):
             grid.addWidget(label(project["name"]), line, 0)
             grid.addWidget(pj, line, 1)
             grid.addWidget(task, line, 2)
+        # Labels (D-106): which codes a ticket with the label books, unless it has its own.
+        line = len(projects) + 2
+        grid.addWidget(label("Labels", "section"), line, 0)
+        grid.addWidget(label("PJCD it books", "section"), line, 1)
+        grid.addWidget(label("業務CD it books", "section"), line, 2)
+        self.label_fields = {}
+        for line, name in enumerate(self.label_names(), line + 1):
+            fields = []
+            for code_type in (WC.PROJECT, WC.TASK):
+                code = WC.label_code(self.window.data, [name], code_type)
+                field = CodeField(self.window, code_type, code["id"] if code else "", "Not set")
+                field.setAccessibleName(name + " " + WC.HEADINGS[code_type][0])
+                field.changed.connect(
+                    lambda value, n=name, t=code_type: self.window.set_label_code(n, t, value)
+                )
+                fields.append(field)
+            fields[1].variant_of = lambda f=fields[0]: self.variant_of(f.value)
+            self.label_fields[name] = fields
+            grid.addWidget(label(name), line, 0)
+            grid.addWidget(fields[0], line, 1)
+            grid.addWidget(fields[1], line, 2)
+        self.new_label = QLineEdit()
+        self.new_label.setPlaceholderText("Another label, such as 教育 or review")
+        self.new_label.setAccessibleName("Label to give codes")
+        self.new_label.returnPressed.connect(self.add_label_row)
+        grid.addWidget(self.new_label, line + 1, 0)
+        grid.addWidget(label("Press Enter, then choose its codes", "muted"), line + 1, 1)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(2, 1)
-        grid.setRowStretch(len(projects) + 2, 1)
+        grid.setRowStretch(line + 2, 1)
         hint = label(
-            "A ticket's own 業務CD (in its editor) comes first. Translation tickets book the "
-            "Translation code in the PJCD's classification (開発 or なし). Sessions can always "
-            "be set by hand on the Timesheet.",
+            "A session books its own codes, else its ticket's own, else a label's, else the ticket "
+            "kind's (Translation books the Translation code in the PJCD's classification, 開発 or "
+            "なし), else the project's. With several labels, the first in alphabetical order wins. "
+            "Sessions can always be set by hand on the Timesheet.",
             "muted",
         )
         hint.setWordWrap(True)
@@ -734,6 +764,30 @@ class CodeLibraryDialog(QDialog):
     def variant_of(self, code_id):
         code = WC.all_codes(self.window.data).get(code_id)
         return code["variant"] if code else ""
+
+    def label_names(self):
+        """Labels on tickets, labels codes already name and the Meeting label, in order."""
+        data = self.window.data
+        names = {t for ticket in data.get("ticket", []) for t in ticket.get("labels", [])}
+        names |= {
+            t for code in data.get("workcode", []) if not code["archived"] for t in code.get("labels") or ()
+        }
+        names |= {D.MEETING_LABEL} | set(getattr(self, "extra_labels", ()))
+        folded = {}
+        for name in sorted(names, key=str.casefold):
+            folded.setdefault(name.casefold(), name)
+        return list(folded.values())
+
+    def add_label_row(self):
+        name = self.new_label.text().strip()
+        if name:
+            self.extra_labels = [*getattr(self, "extra_labels", []), name]
+            self.fill_defaults()
+            fields = self.label_fields.get(name) or next(
+                (f for n, f in self.label_fields.items() if n.casefold() == name.casefold()), None
+            )
+            if fields:
+                fields[0].setFocus()
 
     def chosen(self, code_type):
         return self.pages[code_type]["table"].selected_ids()

@@ -1,4 +1,4 @@
-"""Quick Add dialog wiring for tickets and events (new and existing)."""
+"""The Add dialog's wiring for tickets and events (new and existing)."""
 
 from __future__ import annotations
 from PySide6.QtCore import QTimer
@@ -23,6 +23,8 @@ class CaptureMixin:
             if defaults.get("event_type") in ("birthday", "trip", "holiday"):
                 defaults.setdefault("all_day", True)
         d = AddDialog(self, self.data, kind, defaults.get("project_id", self.project_id), existing, defaults)
+        # New events saved with "Already done", to put on the timesheet once the dialog closes.
+        finished = []
 
         def save_capture(k, p, section):
             if existing:
@@ -45,12 +47,15 @@ class CaptureMixin:
                 result = self.store.command("ticket.capture", capture)
             else:
                 make, project = d.event_ticket()
+                done = d.complete_after_save()
                 result = self.store.command(
                     "event.capture",
                     {"event": p, "project_id": project, "ticket": make, "fields": d.ticket_fields()},
                 )
+                if done and result:
+                    finished.append(result["id"])
             self.data = self.store.snapshot()
-            d.snapshot = self.data
+            d.snapshot = d.data = self.data
             d.project_changed()
             self.refresh_page()
             self.tick()
@@ -65,6 +70,8 @@ class CaptureMixin:
             QTimer.singleShot(0, lambda: self.open_ticket_details(existing["ticket_id"]))
         if d.complete_requested and existing and d.saved_count:
             QTimer.singleShot(0, lambda: self.complete_work("event", existing["id"]))
+        if finished:
+            QTimer.singleShot(0, lambda: self.complete_items([("event", x) for x in finished]))
         if d.make_ticket_requested and existing:
             QTimer.singleShot(0, lambda: self.make_event_tickets([existing["id"]]))
         if d.archive_requested and existing:

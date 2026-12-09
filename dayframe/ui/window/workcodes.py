@@ -91,6 +91,28 @@ class WorkCodesMixin:
         self.toast.setText("Codes saved for " + project["name"] + " · Ctrl+Z to undo")
         return True
 
+    def set_label_code(self, name, code_type, code_id):
+        """Tickets with the label name book code_id (or no code of the type with ""), with Undo."""
+        changed = self.execute(
+            "workcode.label", {"label": name, "code_type": code_type, "code_id": code_id or ""}, refresh=False
+        )
+        if changed is None:
+            return False
+        if changed:
+
+            def undo():
+                with self.store.atomic():
+                    for code in changed:
+                        self.store.command("workcode.save", code)
+                self.refresh()
+
+            self.undo_action = undo
+            self.toast.setText(
+                "The %s label books %s · Ctrl+Z to undo"
+                % (name, WC.label(WC.all_codes(self.data).get(code_id)) if code_id else "no code of its own")
+            )
+        return True
+
     def set_general_codes(self, pj, task):
         return self.execute(
             "settings.save", {"generalPjCode": pj or "", "generalTaskCode": task or ""}, refresh=False

@@ -120,6 +120,7 @@ def items_between(snapshot, start, end, include_deadlines=True):
     start = date.fromisoformat(start) if isinstance(start, str) else start
     end = date.fromisoformat(end) if isinstance(end, str) else end
     result = []
+    states = work_states(snapshot)
     for e in snapshot.get("event", []):
         if e.get("archived") or not e.get("date"):
             continue
@@ -141,6 +142,7 @@ def items_between(snapshot, start, end, include_deadlines=True):
                     "description": e.get("description", ""),
                     "location": e.get("location", ""),
                     "ticket_id": "",
+                    "state": states.get(e.get("ticket_id"), "") if not e.get("recurrence") else "",
                 }
             )
     tickets = {t["id"]: t for t in snapshot.get("ticket", []) if not t["archived"]}
@@ -195,6 +197,43 @@ def items_between(snapshot, start, end, include_deadlines=True):
     return sorted(
         result, key=lambda item: (item["date"], not item["all_day"], item["start_time"], item["title"])
     )
+
+
+def work_states(snapshot):
+    """{ticket id: state} for the tickets work events are (D-112): "booked" when the ticket is
+    Complete and has time on the timesheet, "ended" when it is Complete without any (it
+    completed itself when the event ended), "" otherwise."""
+    booked = {e["ticket_id"] for e in snapshot.get("entry", []) if not e.get("archived")}
+    states = {}
+    for t in snapshot.get("ticket", []):
+        if t.get("ticket_type") == D.EVENT_TICKET and t.get("status") == "done" and not t.get("deleted_at"):
+            states[t["id"]] = "booked" if t["id"] in booked else "ended"
+    return states
+
+
+def bookable_events(snapshot, now):
+    """Ended, timed, one-off work events whose time is not on the timesheet yet, oldest first:
+    the ones Book past events offers. now is a naive wall-clock time in the workspace zone."""
+    booked = {e["ticket_id"] for e in snapshot.get("entry", []) if not e.get("archived")}
+    tickets = {t["id"]: t for t in snapshot.get("ticket", [])}
+    found = []
+    for e in snapshot.get("event", []):
+        if (
+            e.get("archived")
+            or e.get("deleted_at")
+            or e.get("recurrence")
+            or e.get("event_type") not in D.TICKET_EVENT_TYPES
+            or not e.get("start_time")
+            or not e.get("end_time")
+        ):
+            continue
+        ticket = tickets.get(e.get("ticket_id"))
+        if ticket and (ticket.get("deleted_at") or ticket["id"] in booked):
+            continue
+        end = event_end(e)
+        if end and end <= now:
+            found.append(e)
+    return sorted(found, key=lambda e: (e["date"], e["start_time"]))
 
 
 def segments_for_day(items, day):

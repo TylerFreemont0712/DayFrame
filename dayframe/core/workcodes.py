@@ -13,6 +13,7 @@ pair, each day's time rounded to the nearest half hour, and the totals. Pure Pyt
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 
 from . import domain as D
@@ -170,6 +171,141 @@ SOURCE_TEXT = {
     "project": "the project",
     "general": "General work's defaults",
 }
+
+
+def ticket_codes(snapshot, ticket):
+    """{"pj", "task", "pj_from", "task_from"} a session on ticket (a record or a draft with
+    project_id, labels, ticket_type and its own codes) books when it has none of its own."""
+    library = all_codes(snapshot)
+    result = {"pj": "", "pj_from": "", "task": "", "task_from": ""}
+    if ticket.get("pj_code") in library:
+        result.update(pj=ticket["pj_code"], pj_from="ticket")
+    else:
+        result.update(ticket_pj(snapshot, ticket))
+    if ticket.get("task_code") in library:
+        result.update(task=ticket["task_code"], task_from="ticket")
+    else:
+        result.update(ticket_default(snapshot, ticket, result["pj"]))
+    return result
+
+
+def missing(snapshot, ticket):
+    """The code types ("pj", "task") a session on ticket would book none of."""
+    found = ticket_codes(snapshot, ticket)
+    return [key for key in ("pj", "task") if not found[key]]
+
+
+TITLE_NOISE = re.compile(r"[\d\W_]+")
+
+
+def title_key(title):
+    """A title without numbers and punctuation, so "第4回 All Hands" matches "第5回 All Hands"."""
+    return " ".join(TITLE_NOISE.sub(" ", (title or "").casefold()).split())
+
+
+def guess(snapshot, ticket):
+    """A best guess at the codes for work on ticket when its own rules leave one unset.
+
+    Earlier sessions vote with the codes they booked: sessions of the ticket itself and of
+    tickets with the same title (a series of meetings) count most, then tickets that share a
+    label, the same kind of ticket and the same project. A project named in the title votes for
+    that project's codes. General work's defaults come last. Returns {"pj", "task", "pj_why",
+    "task_why"}, with "" where nothing suggests a code."""
+    library = all_codes(snapshot)
+    live = {c["id"] for c in library.values() if not c["archived"]}
+    found = ticket_codes(snapshot, ticket)
+    result = {
+        "pj": found["pj"],
+        "task": found["task"],
+        "pj_why": ("from " + SOURCE_TEXT[found["pj_from"]]) if found["pj"] else "",
+        "task_why": ("from " + SOURCE_TEXT[found["task_from"]]) if found["task"] else "",
+    }
+    if found["pj"] and found["task"]:
+        return result
+    tickets = {t["id"]: t for t in snapshot.get("ticket", [])}
+    key = title_key(ticket.get("title"))
+    labels = {x.casefold() for x in ticket.get("labels") or ()}
+    votes = {"pj": {}, "task": {}}
+    reasons = {"pj": {}, "task": {}}
+
+    def vote(kind, code, weight, why):
+        if code in live and weight > 0:
+            votes[kind][code] = votes[kind].get(code, 0) + weight
+            best = reasons[kind].get(code)
+            if not best or best[0] < weight:
+                reasons[kind][code] = (weight, why)
+
+    for entry in snapshot.get("entry", []):
+        if entry.get("archived"):
+            continue
+        other = tickets.get(entry["ticket_id"])
+        if not other:
+            continue
+        weight, why = 0, ""
+        if ticket.get("id") and other["id"] == ticket["id"]:
+            weight, why = 8, "booked before on this ticket"
+        elif key and title_key(other["title"]) == key:
+            weight, why = 6, "booked for “" + other["title"] + "”"
+        shared = labels & {x.casefold() for x in other.get("labels") or ()}
+        if shared and not why:
+            why = "booked for other " + sorted(shared)[0] + " tickets"
+        weight += 2 * bool(shared)
+        if ticket.get("ticket_type") and other.get("ticket_type") == ticket.get("ticket_type"):
+            weight += 1
+            why = why or "booked for other tickets of this kind"
+        if other["project_id"] == ticket.get("project_id"):
+            weight += 1
+            why = why or "booked for this project"
+        if weight:
+            pj, task = resolve(snapshot, entry)
+            vote("pj", pj, weight, why)
+            vote("task", task, weight, why)
+    title = (ticket.get("title") or "").casefold()
+    for project in snapshot.get("project", []):
+        name = project["name"].casefold()
+        if len(name) >= 3 and name in title and project["id"] != ticket.get("project_id"):
+            vote("pj", project.get("pj_code", ""), 5, "the title names " + project["name"])
+            vote("task", project.get("task_code", ""), 3, "the title names " + project["name"])
+    settings = snapshot.get("settings", {})
+    vote("pj", settings.get("generalPjCode", ""), 1, "General work's default")
+    vote("task", settings.get("generalTaskCode", ""), 1, "General work's default")
+    for kind in ("pj", "task"):
+        if result[kind] or not votes[kind]:
+            continue
+        code = max(votes[kind], key=lambda c: (votes[kind][c], c))
+        result[kind] = code
+        result[kind + "_why"] = "best guess: " + reasons[kind][code][1]
+    return result
+
+
+def work_ticket(snapshot, kind, record):
+    """The ticket an event's or a work block's time books to (D-112): its own, or for an event
+    that is not a ticket yet the draft it becomes (in the Calendar project; a meeting carries
+    the Meeting label). None for a work block whose ticket is gone."""
+    ticket = next((t for t in snapshot.get("ticket", []) if t["id"] == record.get("ticket_id")), None)
+    if ticket and not ticket.get("deleted_at"):
+        return ticket
+    if kind != "event":
+        return None
+    return {
+        "id": "",
+        "project_id": D.CALENDAR_PROJECT,
+        "labels": [D.MEETING_LABEL] if record.get("event_type") == "meeting" else [],
+        "ticket_type": D.EVENT_TICKET,
+        "title": record.get("title", ""),
+    }
+
+
+def booking_codes(snapshot, ticket):
+    """What booking work on ticket (a record, or a draft from work_ticket) needs: {"guess":
+    guess(), "missing": the code types its rules leave unset that the library could fill}."""
+    if not ticket.get("id"):
+        snapshot = {**snapshot, "ticket": list(snapshot.get("ticket", [])) + [ticket]}
+    filled = {"pj": bool(codes(snapshot, PROJECT)), "task": bool(codes(snapshot, TASK))}
+    return {
+        "guess": guess(snapshot, ticket),
+        "missing": [key for key in missing(snapshot, ticket) if filled[key]],
+    }
 
 
 def default_text(snapshot, code_type, ticket_id, pj=""):

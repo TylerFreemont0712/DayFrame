@@ -458,7 +458,17 @@ class WindowTests(unittest.TestCase):
             self.w, self.w.data, "event", defaults={"date": "2099-03-05", "event_type": "meeting"}
         )
         new.event_labels.setText("Client")
-        self.assertEqual(new.ticket_fields(), {"status": "inbox", "priority": "medium", "labels": ["Client"]})
+        self.assertEqual(
+            new.ticket_fields(),
+            {
+                "status": "inbox",
+                "priority": "medium",
+                "labels": ["Client"],
+                "pj_code": "",
+                "task_code": "",
+                "checklist": [],
+            },
+        )
         new.close()
         made = self.s.command("event.capture", {"event": meeting("Next"), "fields": {"labels": ["Client"]}})
         self.assertEqual(sorted(self.s.read("ticket", made["ticket_id"])["labels"]), ["Client", "Meeting"])

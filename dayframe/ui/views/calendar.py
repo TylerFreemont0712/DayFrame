@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate,
     QScrollArea,
     QFrame,
+    QMenu,
     QSizePolicy,
     QStyle,
 )
@@ -28,23 +29,67 @@ def readable(item):
     return span + " · " + times
 
 
+# Booked work events (D-112) take a check badge; those that ended without time on the
+# timesheet take an amber one, so they stand out until they are booked.
+BOOKED_TEXT = "Complete · on the timesheet"
+ENDED_TEXT = "Ended · not on the timesheet yet (right-click › Complete event)"
+ENDED_COLOR = "#dfae65"
+
+
+def state_text(item):
+    return {"booked": BOOKED_TEXT, "ended": ENDED_TEXT}.get(item.get("state", ""), "")
+
+
+def paint_badge(p, rect, state):
+    """A small round badge in the card's top-right corner: a check for booked, ! for ended.
+    Returns the width it takes."""
+    size = min(13.0, rect.height() - 4, rect.width() / 3)
+    if size < 7:
+        return 0
+    badge = QRectF(rect.right() - size - 3, rect.top() + 2, size, size)
+    color = QColor(C["accent"]) if state == "booked" else QColor(ENDED_COLOR)
+    p.save()
+    p.setPen(QPen(color, 1.2))
+    p.setBrush(color if state == "booked" else Qt.NoBrush)
+    p.drawEllipse(badge)
+    p.setPen(QPen(QColor(C["bg"]) if state == "booked" else color, 1.6))
+    x, y = badge.left(), badge.top()
+    if state == "booked":
+        a = QPointF(x + size * 0.27, y + size * 0.52)
+        b = QPointF(x + size * 0.44, y + size * 0.7)
+        c = QPointF(x + size * 0.75, y + size * 0.32)
+        p.drawLine(a, b)
+        p.drawLine(b, c)
+    else:
+        middle = badge.center().x()
+        p.drawLine(QPointF(middle, y + size * 0.25), QPointF(middle, y + size * 0.58))
+        p.drawPoint(QPointF(middle, y + size * 0.76))
+    p.restore()
+    return size + 4
+
+
 def paint_item(p, rect, item, compact=False):
+    state = item.get("state", "")
     color = QColor(P.event_color(item))
     fill = QColor(color)
-    fill.setAlpha(53 if C.get("dark", True) else 43)
-    p.setPen(QPen(color, 0.9))
+    fill.setAlpha((53 if C.get("dark", True) else 43) // (2 if state == "booked" else 1))
+    p.setPen(QPen(color, 0.9, Qt.DashLine if state == "ended" else Qt.SolidLine))
     p.setBrush(fill)
     radius = min(7, C.get("radius", 4))
     p.drawRoundedRect(rect, radius, radius)
-    p.fillRect(QRectF(rect.left() + 1, rect.top() + 3, 3, max(1, rect.height() - 6)), color)
+    p.fillRect(
+        QRectF(rect.left() + 1, rect.top() + 3, 3, max(1, rect.height() - 6)),
+        QColor(C["accent"]) if state == "booked" else color,
+    )
+    badge = paint_badge(p, rect, state) if state else 0
     p.save()
-    p.setClipRect(rect.adjusted(5, 2, -3, -2))
-    p.setPen(QColor(C["text"]))
+    p.setClipRect(rect.adjusted(5, 2, -3 - badge, -2))
+    p.setPen(QColor(C["muted"] if state == "booked" else C["text"]))
     font = QFont(p.font())
     font.setBold(True)
     p.setFont(font)
     line = p.fontMetrics().height()
-    title = p.fontMetrics().elidedText(item["title"], Qt.ElideRight, max(1, int(rect.width() - 13)))
+    title = p.fontMetrics().elidedText(item["title"], Qt.ElideRight, max(1, int(rect.width() - 13 - badge)))
     if compact:
         # One-line chips (all-day row, short events) center their title vertically.
         p.drawText(rect.adjusted(8, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft, title)
@@ -437,7 +482,9 @@ class WeekHeader(QWidget):
         if hidden:
             self.setToolTip("\n".join(x["title"] + " · " + readable(x) for x in hidden))
         elif item:
-            self.setToolTip(item["title"] + "\n" + readable(item))
+            self.setToolTip(
+                item["title"] + "\n" + readable(item) + ("\n" + state_text(item) if state_text(item) else "")
+            )
         else:
             self.setToolTip("")
 
@@ -627,9 +674,10 @@ class WeekCanvas(QWidget):
                     item["title"]
                     + "\n"
                     + readable(item)
+                    + ("\n" + state_text(item) if state_text(item) else "")
                     + "\n"
                     + item.get("location", "")
-                    + "\nDrag to move; drag the bottom edge to resize."
+                    + "\nDrag to move; drag the bottom edge to resize. Right-click to complete."
                 )
                 .replace("<", "‹")
                 .replace(">", "›")
@@ -655,6 +703,32 @@ class WeekCanvas(QWidget):
             )
         else:
             QTimer.singleShot(0, lambda: self.week.window.open_calendar_item(item))
+
+    def contextMenuEvent(self, event):
+        found = self.hit(QPointF(event.pos()))
+        if not found or found[1]["kind"] not in ("event", "block"):
+            return
+        item = found[1]
+        window = self.week.window
+        menu = QMenu(self)
+        menu.addAction("Open", lambda: QTimer.singleShot(0, lambda: window.open_calendar_item(item)))
+        work = item["kind"] == "block" or item.get("event_type") in D.TICKET_EVENT_TYPES
+        if work and hasattr(window, "complete_items"):
+            timed = not item["all_day"] and not item["record"].get("recurrence")
+            if item.get("state") == "booked":
+                menu.addAction(BOOKED_TEXT).setEnabled(False)
+            else:
+                complete = menu.addAction(
+                    "Complete event" if item["kind"] == "event" else "Complete work",
+                    lambda: QTimer.singleShot(0, lambda: window.complete_items([(item["kind"], item["id"])])),
+                )
+                complete.setEnabled(timed)
+        ticket = item["record"].get("ticket_id") if item["kind"] == "event" else item.get("ticket_id")
+        if ticket and hasattr(window, "open_ticket_details"):
+            menu.addAction(
+                "Open ticket page", lambda: QTimer.singleShot(0, lambda: window.open_ticket_details(ticket))
+            )
+        menu.exec(event.globalPos())
 
     def mouseDoubleClickEvent(self, event):
         if self.hit(event.position()):

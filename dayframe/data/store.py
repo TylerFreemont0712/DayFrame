@@ -184,7 +184,15 @@ SCHEMA17_COLUMNS = (("tickets", "refs", "TEXT NOT NULL DEFAULT '[]' CHECK(json_v
 SCHEMA18_COLUMNS = (("events", "ticket_id", "TEXT NOT NULL DEFAULT ''"),)
 TRASH_KINDS = ("project", "ticket", "event")
 # Ticket fields the event dialog edits on an event's ticket (D-112).
-TICKET_EVENT_FIELDS = ("project_id", "status", "priority", "labels")
+TICKET_EVENT_FIELDS = (
+    "project_id",
+    "status",
+    "priority",
+    "labels",
+    "pj_code",
+    "task_code",
+    "checklist",
+)
 # Kinds whose removed (archived) records the snapshot leaves out: nothing shows or counts them.
 # Removed work codes stay in it, so sessions booked to them keep their label.
 HIDDEN_WHEN_ARCHIVED = ("entry", "block")
@@ -881,13 +889,15 @@ class Store:
         )
         return split
 
-    def complete_work(self, kind, record_id, project_id="", now_ms=None):
+    def complete_work(self, kind, record_id, project_id="", now_ms=None, codes=None, ahead=False):
         """Put a timed work event or a work block on the timesheet as a session of its ticket
         (D-112): from its start to its end, or to now when it is still going. The session books
-        the ticket's codes like any other. A running timer gives up the overlapping time. A
-        completed event's ticket is Complete (a work event that is not a ticket yet becomes one,
-        in project_id or the Calendar project); a completed block leaves the calendar. Returns
-        what changed, for work.uncomplete."""
+        the ticket's codes like any other; codes ({"pj_code", "task_code"}), when given, become
+        the ticket's own first. A running timer gives up the overlapping time. A completed
+        event's ticket is Complete (a work event that is not a ticket yet becomes one, in
+        project_id or the Calendar project); a completed block leaves the calendar. ahead books
+        the whole planned time of work that has not started yet. Returns what changed, for
+        work.uncomplete."""
         now_ms, now, zone = self._local_now(now_ms)
         with self.atomic():
             record = self.read(kind, record_id) if kind in ("event", "block") else None
@@ -908,8 +918,9 @@ class Store:
                 last = datetime.combine(day, clock_time.fromisoformat(record["end_time"]))
             first = datetime.combine(day, clock_time.fromisoformat(record["start_time"]))
             start_ms = self._wall_ms(first, zone)
-            end_ms = min(self._wall_ms(last, zone), now_ms)
-            if start_ms >= now_ms:
+            early = ahead and start_ms >= now_ms
+            end_ms = self._wall_ms(last, zone) if early else min(self._wall_ms(last, zone), now_ms)
+            if start_ms >= now_ms and not early:
                 raise ValueError("It has not started yet.")
             made = ""
             ticket = self.read("ticket", record["ticket_id"]) if record["ticket_id"] else None
@@ -924,8 +935,17 @@ class Store:
                 for e in self.list("entry")
             ):
                 raise ValueError("That time is already on the timesheet.")
+            codes_before = {}
+            chosen = {k: v for k, v in (codes or {}).items() if k in ("pj_code", "task_code") and v}
+            if chosen:
+                library = {c["id"] for c in self.list("workcode")}
+                if any(v not in library for v in chosen.values()):
+                    raise ValueError("That work code is not in the library.")
+                codes_before = {k: ticket[k] for k in chosen}
+                ticket = self._save("ticket", {"id": ticket["id"], **chosen})
             timer = self.read("timer", "active")
-            split = self._yield_timer(start_ms, end_ms, now_ms)
+            # Work booked ahead lies after now, where the timer has not run.
+            split = None if early else self._yield_timer(start_ms, end_ms, now_ms)
             yielded = self.read("timer", "active")
             entry = self._save(
                 "entry",
@@ -948,6 +968,7 @@ class Store:
                 "status": ticket["status"],
                 "completed_at": ticket["completed_at"],
                 "details": record.get("details"),
+                "codes": codes_before,
             }
             if kind == "event":
                 details = {**record["details"], D.EVENT_ENDED: last.isoformat(timespec="minutes")}
@@ -981,6 +1002,8 @@ class Store:
                 )
             if done["kind"] == "block":
                 self._save("block", {"id": done["id"], "archived": 0})
+                if done.get("codes") and self.read("ticket", done["ticket_id"]):
+                    self._save("ticket", {"id": done["ticket_id"], **done["codes"]})
                 return done
             event = self.read("event", done["id"])
             if event and done.get("details") is not None:
@@ -992,9 +1015,64 @@ class Store:
             elif self.read("ticket", done["ticket_id"]):
                 self._save(
                     "ticket",
-                    {"id": done["ticket_id"], "status": done["status"], "completed_at": done["completed_at"]},
+                    {
+                        "id": done["ticket_id"],
+                        "status": done["status"],
+                        "completed_at": done["completed_at"],
+                        **(done.get("codes") or {}),
+                    },
                 )
             return done
+
+    def label_code(self, name, code_type, code_id=""):
+        """Make code_id the one code of code_type that tickets with the label name book (D-106),
+        or none with "": the label leaves every other code of the type. Returns [{"id",
+        "labels"}] with each changed code's labels as they were, for Undo."""
+        name = D.text(name, 100, True)
+        if code_type not in D.WORK_CODE_TYPES:
+            raise ValueError("Unknown kind of work code.")
+        key = name.casefold()
+        changed = []
+        with self.atomic():
+            codes = [c for c in self.list("workcode") if c["code_type"] == code_type]
+            if code_id and not any(c["id"] == code_id and not c["archived"] for c in codes):
+                raise ValueError("That work code is not in the library.")
+            for code in codes:
+                labels = list(code["labels"])
+                named = any(x.casefold() == key for x in labels)
+                if code["id"] == code_id:
+                    if not named:
+                        labels.append(name)
+                elif named:
+                    labels = [x for x in labels if x.casefold() != key]
+                if labels != code["labels"]:
+                    changed.append({"id": code["id"], "labels": list(code["labels"])})
+                    self._save("workcode", {"id": code["id"], "labels": labels})
+        return changed
+
+    def complete_many(self, items, now_ms=None):
+        """complete_work for several items ({"kind", "id", "codes", "ahead", "project_id"}) in one
+        transaction. An item that cannot be completed (already on the timesheet, removed, not
+        started) is left out and reported. Returns {"done": [work.uncomplete records],
+        "skipped": [{"kind", "id", "reason"}]}."""
+        done, skipped = [], []
+        with self.atomic():
+            for item in items:
+                try:
+                    with self.atomic():
+                        done.append(
+                            self.complete_work(
+                                item["kind"],
+                                item["id"],
+                                item.get("project_id", ""),
+                                now_ms,
+                                item.get("codes"),
+                                bool(item.get("ahead")),
+                            )
+                        )
+                except ValueError as exc:
+                    skipped.append({"kind": item["kind"], "id": item["id"], "reason": str(exc)})
+        return {"done": done, "skipped": skipped}
 
     def _local_now(self, now_ms=None):
         """(milliseconds, naive wall-clock time in the workspace zone, zone) for now_ms or now."""
@@ -1899,9 +1977,20 @@ class Store:
                         self.command("ticket.save", {"id": ticket["id"], **fields})
                 return self.read("event", event["id"])
             if method == "work.complete":
-                return self.complete_work(p["kind"], p["id"], p.get("project_id", ""), p.get("now"))
+                return self.complete_work(
+                    p["kind"], p["id"], p.get("project_id", ""), p.get("now"), p.get("codes"), p.get("ahead")
+                )
             if method == "work.uncomplete":
                 return self.uncomplete_work(p)
+            if method == "workcode.label":
+                return self.label_code(p["label"], p["code_type"], p.get("code_id", ""))
+            if method == "work.complete_many":
+                return self.complete_many(p["items"], p.get("now"))
+            if method == "work.uncomplete_many":
+                # Undo for work.complete_many, latest first.
+                for done in reversed(p["done"]):
+                    self.uncomplete_work(done)
+                return len(p["done"])
             if method == "event.make_tickets":
                 return self.make_event_tickets(p.get("ids"), p.get("project_id", ""))
             if method == "event.unmake_tickets":

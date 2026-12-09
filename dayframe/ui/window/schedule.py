@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QSplitter
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
-from ...core import domain as D, planning as P
+from ...core import domain as D, planning as P, workcodes as WC
 from ..code_dialogs import confirm
 from ..views.calendar import MiniMonth, UpcomingPanel, WeekCalendar
 from ..widgets import button, label, panel, row
@@ -50,6 +50,17 @@ class CalendarPage:
                 "Make the %s that are not tickets yet into tickets (D-110)" % plural(waiting, "work event")
             )
             self.page_header.layout().addWidget(tie)
+        past = len(self.bookable_events())
+        if past:
+            book = button(
+                "Book past events (%d)" % past, lambda: QTimer.singleShot(0, self.book_past_events), "check"
+            )
+            book.setObjectName("bookPastEvents")
+            book.setToolTip(
+                "Put the %s that ended without time on the timesheet there, with their codes"
+                % plural(past, "meeting or work event")
+            )
+            self.page_header.layout().addWidget(book)
         self.page_header.layout().addWidget(
             button("Add event", lambda: self.quick_add("event", day=day), "plus", True)
         )
@@ -187,31 +198,138 @@ class CalendarPage:
 
     def complete_work(self, kind, record_id):
         """Put a work event or a work block on the timesheet as a session of its ticket (D-112),
-        with Undo. A running timer gives up the overlapping time."""
-        done = self.execute("work.complete", {"kind": kind, "id": record_id}, refresh=False)
-        if not done:
-            return None
-        self.undo_action = lambda: self.execute("work.uncomplete", done)
-        entry = self.store.read("entry", done["entry"])
-        ticket = self.store.read("ticket", done["ticket_id"])
-        zone = self.data["settings"]["timezone"]
-        span = "%s–%s (%s)" % (
-            local_clock(entry["start_at"], zone),
-            local_clock(entry["end_at"], zone),
-            D.short_time(entry["end_at"] - entry["start_at"]),
+        with Undo. A running timer gives up the overlapping time. Codes its ticket's rules
+        leave unset are asked for first, starting on a best guess."""
+        done = self.complete_items([(kind, record_id)])
+        return done[0] if done else None
+
+    def bookable_events(self):
+        """Ended work events with no time on the timesheet yet (Book past events)."""
+        now = datetime.now(ZoneInfo(self.data["settings"]["timezone"])).replace(tzinfo=None)
+        return P.bookable_events(self.data, now)
+
+    def book_past_events(self):
+        """Offer every ended meeting and work event without time on the timesheet, to book them
+        together after checking their codes."""
+        if not self.leave_editor():
+            return []
+        events = self.bookable_events()
+        if not events:
+            self.toast.setText("Every ended meeting and work event is on the timesheet")
+            return []
+        return self.complete_items([("event", e["id"]) for e in events], review=True)
+
+    def work_row(self, kind, record):
+        """One row of the booking dialog: what it is, when, its ticket (or the ticket it will
+        become) and the codes its time would book."""
+        ticket = WC.work_ticket(self.data, kind, record) or {"id": "", "project_id": "", "labels": []}
+        if kind == "event":
+            when = self.event_when(record)
+            title = record["title"]
+            if record["event_type"] != "meeting":
+                title += " · " + P.TYPE_NAMES.get(record["event_type"], "Event")
+        else:
+            when = date.fromisoformat(record["date"]).strftime("%a ") + record["date"]
+            when += " · " + record["start_time"] + "–" + record["end_time"]
+            title = ticket.get("title", "Work block") + " · work block"
+        return {"key": (kind, record["id"]), "title": title, "when": when, "ticket": ticket} | (
+            WC.booking_codes(self.data, ticket)
         )
-        timer = done.get("timer")
-        gave = bool(timer and timer["start_at"] and timer["start_at"] < entry["end_at"])
-        self.toast.setText(
-            "Added "
-            + span
-            + " to the timesheet for "
-            + self.ticket_key(ticket)
-            + (" · the timer gave up the overlap" if gave else "")
-            + " · Ctrl+Z to undo"
-        )
+
+    def complete_items(self, items, review=False):
+        """Complete events and work blocks ([(kind, id)]) onto the timesheet in one step with
+        Undo (D-112). The booking dialog opens to review several items, or when one leaves a
+        code unset that the library could fill; work that has not started yet is booked ahead
+        only after asking. Returns the work.uncomplete records."""
+        if not self.leave_editor():
+            return []
+        zone = ZoneInfo(self.data["settings"]["timezone"])
+        now = datetime.now(zone).replace(tzinfo=None)
+        rows, ahead = [], set()
+        for kind, record_id in items:
+            record = self.store.read(kind, record_id)
+            if not record or record.get("archived") or record.get("deleted_at"):
+                continue
+            if record.get("start_time"):
+                start = datetime.combine(
+                    date.fromisoformat(record["date"]),
+                    datetime.strptime(record["start_time"], "%H:%M").time(),
+                )
+                if start > now:
+                    ahead.add((kind, record_id))
+            rows.append(self.work_row(kind, record))
+        if not rows:
+            self.toast.setText("Nothing to put on the timesheet")
+            return []
+        if ahead:
+            names = [r["title"] for r in rows if r["key"] in ahead]
+            if not confirm(
+                self,
+                "Book planned time",
+                (names[0] if len(names) == 1 else plural(len(names), "item")) + " has not started yet.",
+                warning="Book the whole planned time now, as if it went to plan? The timer is left "
+                "alone. Ctrl+Z undoes it.",
+                action="Book it anyway",
+            ):
+                rows = [r for r in rows if r["key"] not in ahead]
+                if not rows:
+                    return []
+        chosen = [(r["key"], {}) for r in rows]
+        if review or len(rows) > 1 or any(r["missing"] for r in rows):
+            from ..book_dialog import BookWorkDialog
+
+            dialog = BookWorkDialog(self, rows)
+            if dialog.exec() != BookWorkDialog.Accepted:
+                return []
+            chosen = dialog.chosen()
+            if not chosen:
+                return []
+        payload = {
+            "items": [
+                {"kind": key[0], "id": key[1], "codes": codes, "ahead": key in ahead} for key, codes in chosen
+            ]
+        }
+        result = self.execute("work.complete_many", payload, refresh=False)
+        if not result:
+            return []
+        done = result["done"]
+        if done:
+            self.undo_action = lambda: self.execute("work.uncomplete_many", {"done": done})
+        self.toast.setText(self.booked_text(done, result["skipped"]))
         QTimer.singleShot(0, self.refresh_page)
         return done
+
+    def booked_text(self, done, skipped):
+        zone = self.data["settings"]["timezone"]
+        parts = []
+        if len(done) == 1:
+            entry = self.store.read("entry", done[0]["entry"])
+            ticket = self.store.read("ticket", done[0]["ticket_id"])
+            timer = done[0].get("timer")
+            gave = bool(timer and timer["start_at"] and timer["start_at"] < entry["end_at"])
+            parts.append(
+                "Added %s–%s (%s) to the timesheet for %s"
+                % (
+                    local_clock(entry["start_at"], zone),
+                    local_clock(entry["end_at"], zone),
+                    D.short_time(entry["end_at"] - entry["start_at"]),
+                    self.ticket_key(ticket),
+                )
+                + (" · the timer gave up the overlap" if gave else "")
+            )
+        elif done:
+            total = sum(
+                (lambda e: e["end_at"] - e["start_at"] if e else 0)(self.store.read("entry", d["entry"]))
+                for d in done
+            )
+            parts.append("Added %s (%s) to the timesheet" % (plural(len(done), "item"), D.short_time(total)))
+        if skipped:
+            parts.append(
+                "skipped %d: %s" % (len(skipped), "; ".join(dict.fromkeys(s["reason"] for s in skipped)))
+            )
+        if done:
+            parts.append("Ctrl+Z to undo")
+        return " · ".join(parts) or "Nothing was put on the timesheet"
 
     def complete_ended_events(self, now_ms=None):
         """Complete event tickets whose event has ended; reminder checks call this."""
