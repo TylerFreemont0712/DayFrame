@@ -257,7 +257,7 @@ def validate(patch):
             raise ValueError("Invalid local AI switch.")
     if "aiSearchEngine" in patch and patch["aiSearchEngine"] not in AI_SEARCH_ENGINES:
         raise ValueError("Invalid search engine.")
-    if "aiSearchUrl" in patch and patch["aiSearchUrl"] != "" and not _web_address(patch["aiSearchUrl"]):
+    if "aiSearchUrl" in patch and patch["aiSearchUrl"] != "" and not _search_address(patch["aiSearchUrl"]):
         raise ValueError("The SearXNG address is a web address such as http://192.168.1.5:8888.")
     if "aiThinkingDays" in patch and patch["aiThinkingDays"] not in dict(AI_THINKING_DAYS):
         raise ValueError("Invalid thinking retention.")
@@ -330,7 +330,7 @@ def _web_address(value):
     )
 
 
-def _web_address(value):
+def _search_address(value):
     """An http(s) address without a user name or password."""
     if not isinstance(value, str) or len(value) > 300 or not value.isprintable():
         return False
