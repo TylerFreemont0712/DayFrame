@@ -9,7 +9,7 @@ if sys.platform=="win32":
     system=Path(os.environ["WINDIR"])
     os.environ["PATH"]=os.pathsep.join(str(p) for p in (Path(sys.executable).parent,Path(sys.base_prefix),system/"System32",system))
 datas=collect_data_files("qtawesome")+collect_data_files("tzdata")
-for distribution in ("PySide6-Essentials","shiboken6","QtAwesome","QtPy","keyring","cryptography","tzdata"):
+for distribution in ("PySide6-Essentials","shiboken6","QtAwesome","QtPy","keyring","cryptography","tzdata","pypdf"):
     datas+=copy_metadata(distribution)
 python_license=Path(sys.base_prefix)/"LICENSE.txt"
 if python_license.exists():datas.append((str(python_license),"licenses/python"))

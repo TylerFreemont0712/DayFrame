@@ -2,12 +2,15 @@
 conversations, the Assistant page and the weekly summary draft. A fake OpenAI-compatible
 server stands in for LLMLauncher's llama-server; no test talks to a real model."""
 
+import base64
 import json
 import sqlite3
+import struct
 import threading
 import time
 import unittest
 import uuid
+import zlib
 from contextlib import closing
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -295,6 +298,59 @@ def workspace(store):
 
 
 NOW = int(datetime(2026, 12, 7, 14, 0, tzinfo=TOKYO).timestamp() * 1000)
+
+
+def png(width=1, height=1):
+    """A plain grey PNG of the given size."""
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    rows = b"".join(b"\x00" + b"\x80\x80\x80" * width for _ in range(height))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+def screenshot_comment(store, ticket, image, name="screen.png"):
+    return store.command(
+        "post.capture",
+        {
+            "post": {
+                "ticket_id": ticket["id"],
+                "body": "See the screenshot",
+                "author": "owner",
+                "created_at": NOW,
+            },
+            "attachments": [
+                {
+                    "name": name,
+                    "media_type": "image/png",
+                    "data": base64.b64encode(image).decode("ascii"),
+                    "size": len(image),
+                    "created_at": NOW,
+                }
+            ],
+        },
+    )
+
+
+class StoreFiles:
+    """The window's TicketFiles without Qt: the stored bytes, and pictures as they are."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def read(self, kind, record_id):
+        if kind == "attachment":
+            return base64.b64decode(self.store.read("attachment", record_id)["data"])
+        return self.store.read_file(record_id)
+
+    def picture(self, kind, record_id):
+        return self.read(kind, record_id), "image/png"
 
 
 class ClientTests(unittest.TestCase):
@@ -789,6 +845,139 @@ class ToolTests(unittest.TestCase):
         plan = A.undo_plan(p, before, self.s.read("ticket", self.report["id"]))
         self.s.command("ticket.save", {"id": self.report["id"], "priority": "urgent"})
         self.assertIn("changed again", A.undo_blocker(plan, self.s.read("ticket", self.report["id"])))
+
+    def test_the_assistant_reads_ticket_files_in_pieces_and_finds_words(self):
+        guide = "\n".join("Line %d of the style guide." % i for i in range(1, 801))
+        self.s.command(
+            "file.add",
+            {
+                "owner_id": self.report["id"],
+                "name": "guide.txt",
+                "content": guide.encode(),
+                "role": "reference",
+            },
+        )
+        self.s.command("file.add", {"owner_id": self.report["id"], "name": "chart.png", "content": png()})
+        self.s.command("file.add", {"owner_id": self.report["id"], "name": "tool.exe", "content": b"MZ"})
+        screenshot_comment(self.s, self.report, png())
+        ctx = A.Context(self.s.snapshot(), NOW, files=StoreFiles(self.s))
+        ticket = A.run_tool(ctx, "get_ticket", {"ticket": self.key})
+        files = {f["name"]: f for f in ticket["files"]}
+        self.assertEqual((files["guide.txt"]["reads_as"], files["guide.txt"]["role"]), ("text", "reference"))
+        self.assertEqual(files["chart.png"]["reads_as"], "image")
+        self.assertEqual(files["tool.exe"]["reads_as"], "cannot be read")
+        self.assertNotIn("screen.png", files)
+        self.assertEqual(ticket["comments"][-1]["files"], ["screen.png"])
+
+        first = A.run_tool(ctx, "read_file", {"ticket": self.key, "file": "GUIDE"})
+        self.assertEqual((first["file"], first["characters"], first["offset"]), ("guide.txt", len(guide), 0))
+        self.assertTrue(first["text"].startswith("Line 1 of the style guide.\n"))
+        self.assertTrue(first["text"].endswith("\n"), "a piece ends at a line break")
+        self.assertLessEqual(len(json.dumps(first, ensure_ascii=False)), A.MAX_TOOL_TEXT)
+        second = A.run_tool(
+            ctx, "read_file", {"ticket": self.key, "file": "guide.txt", "offset": first["next_offset"]}
+        )
+        self.assertTrue(second["text"].startswith("Line "), second["text"][:40])
+        self.assertEqual(guide.index(second["text"]), first["next_offset"])
+        found = A.run_tool(ctx, "read_file", {"ticket": self.key, "file": "guide.txt", "find": "line 700 of"})
+        self.assertTrue(found["found"])
+        self.assertTrue(found["text"].startswith("Line 700 of"), found["text"][:30])
+        last = A.run_tool(
+            ctx, "read_file", {"ticket": self.key, "file": "guide.txt", "offset": len(guide) - 30}
+        )
+        self.assertTrue(last["end"])
+        self.assertFalse(
+            A.run_tool(
+                ctx, "read_file", {"ticket": self.key, "file": "guide.txt", "find": "nothing like it"}
+            )["found"]
+        )
+        self.assertTrue(A.activity_line("read_file", {}, first).startswith("Read guide.txt ("))
+
+        for name, reason in (
+            ("chart.png", "cannot read images"),
+            ("screen.png", "cannot read images"),
+            ("tool.exe", "cannot read .exe"),
+            ("missing.docx", "Its files: "),
+        ):
+            output = A.run_tool(ctx, "read_file", {"ticket": self.key, "file": name})
+            self.assertIn(reason, output.get("error", ""), name)
+        self.assertIn(
+            "cannot read images",
+            A.run_tool(ctx, "view_image", {"ticket": self.key, "image": "chart"})["error"],
+        )
+        nothing = A.Context(self.s.snapshot(), NOW)
+        self.assertIn(
+            "cannot be read here",
+            A.run_tool(nothing, "read_file", {"ticket": self.key, "file": "guide"})["error"],
+        )
+
+    def test_a_model_with_vision_looks_at_images_sent_with_this_answer_only(self):
+        screenshot_comment(self.s, self.report, png(2, 2), "error dialog.png")
+        self.s.command("file.add", {"owner_id": self.report["id"], "name": "notes.txt", "content": b"Notes"})
+
+        class Scripted:
+            def __init__(self, steps):
+                self.steps = steps
+                self.seen = []
+                self.tools = []
+
+            def chat(self, messages, tools=None, **_):
+                self.seen.append(json.loads(json.dumps(messages)))
+                self.tools.append([t["function"]["name"] for t in tools or []])
+                step = self.steps.pop(0)
+                calls = [
+                    {"id": "c%d" % i, "name": n, "arguments": a}
+                    for i, (n, a) in enumerate(step.get("tool_calls", []))
+                ]
+                return {"content": step.get("content", ""), "tool_calls": calls, "reasoning": ""}
+
+        blind = Scripted([{"content": "No pictures."}])
+        A.answer(blind, [{"role": "user", "content": "Hi"}], self.s.snapshot(), NOW, files=StoreFiles(self.s))
+        self.assertIn("read_file", blind.tools[0])
+        self.assertNotIn("view_image", blind.tools[0])
+        self.assertIn("read_file reads a file's text", blind.seen[0][0]["content"])
+        self.assertNotIn("view_image", blind.seen[0][0]["content"])
+
+        client = Scripted(
+            [
+                {
+                    "tool_calls": [
+                        ("view_image", {"ticket": self.key, "image": "error dialog"}),
+                        ("view_image", {"ticket": self.key, "image": "notes.txt"}),
+                    ]
+                },
+                {"content": "The dialog says the disk is full."},
+            ]
+        )
+        result = A.answer(
+            client,
+            [{"role": "user", "content": "What does the screenshot say?"}],
+            self.s.snapshot(),
+            NOW,
+            files=StoreFiles(self.s),
+            vision=True,
+        )
+        self.assertIn("view_image", client.tools[0])
+        sent = client.seen[1]
+        self.assertEqual([m["role"] for m in sent[-4:]], ["assistant", "tool", "tool", "user"])
+        self.assertIn("not an image", sent[-2]["content"])
+        text, picture = sent[-1]["content"]
+        self.assertEqual(text, {"type": "text", "text": "The picture you asked for: error dialog.png"})
+        self.assertEqual(
+            picture["image_url"]["url"], "data:image/png;base64," + base64.b64encode(png(2, 2)).decode()
+        )
+        # The picture is not kept in the conversation: only the tool calls, replies and answer are.
+        self.assertEqual([m["role"] for m in result["messages"]], ["assistant", "tool", "tool", "assistant"])
+        self.assertNotIn("base64", json.dumps(result["messages"]) + json.dumps(result["run"]))
+        self.assertEqual(result["activity"][0], "Looked at error dialog.png")
+
+        ctx = A.Context(self.s.snapshot(), NOW, files=StoreFiles(self.s), vision=True)
+        for _ in range(A.MAX_IMAGES):
+            A.run_tool(ctx, "view_image", {"ticket": self.key, "image": "error dialog.png"})
+        self.assertIn(
+            "the most one answer may",
+            A.run_tool(ctx, "view_image", {"ticket": self.key, "image": "error"})["error"],
+        )
 
     def test_answer_runs_tools_until_the_model_replies(self):
         class Scripted:
@@ -1380,6 +1569,48 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.s.chat(first)["use_model"], "test-model@long")
         # The model that answered is kept apart from the choice, for the note when it changes.
         self.assertEqual(self.s.chat(first)["model"], "test-model@long")
+
+    def test_a_vision_model_sees_a_shrunken_screenshot_from_the_window(self):
+        from dayframe.ui.window.assistant import PICTURE_SIDE, TicketFiles
+        from PySide6.QtGui import QImage
+
+        screenshot_comment(self.s, self.report, png(3000, 1000))
+        attachment = self.s.list("attachment")[0]
+        files = TicketFiles(self.s)
+        data, media_type = files.picture("attachment", attachment["id"])
+        image = QImage.fromData(data)
+        self.assertEqual(
+            (media_type, image.width(), image.height()), ("image/jpeg", PICTURE_SIDE, PICTURE_SIDE // 3)
+        )
+        stored = self.s.command(
+            "file.add", {"owner_id": self.report["id"], "name": "a.txt", "content": b"Agenda"}
+        )
+        self.assertEqual(files.read("file", stored["id"]), b"Agenda")
+
+        self.fake.vision = {"test-model"}
+        key = "WRK-" + self.report["id"][:6].upper()
+        self.fake.script = [
+            {"tool_calls": [("view_image", {"ticket": key, "image": "screen.png"})]},
+            {"content": "A grey picture."},
+        ]
+        self.w.navigate("Assistant")
+        self.wait(lambda: self.w.assistant_status is not None)
+        self.w.send_assistant("What is in the screenshot?")
+        self.wait(lambda: self.w.assistant_job is None)
+        last = self.fake.requests[-1]["messages"][-1]
+        self.assertEqual(last["role"], "user")
+        self.assertTrue(last["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
+        stored = self.s.chat(self.w.assistant_chat["id"])
+        self.assertNotIn("base64", json.dumps(stored))
+        self.assertEqual(stored["messages"][-1]["content"], "A grey picture.")
+
+        other = Store(self.root / "profile")
+        try:
+            files.store = other
+            with self.assertRaises(ValueError):
+                files.read("file", stored["id"])
+        finally:
+            other.close()
 
     def test_assistant_page_shows_the_connection_and_answers_with_proposals(self):
         from PySide6.QtWidgets import QLabel, QPushButton
@@ -2004,7 +2235,9 @@ class WindowTests(unittest.TestCase):
         sent = self.fake.requests[-1]
         names = [t["function"]["name"] for t in sent["tools"]]
         # Without a notes vault the notes tools are left out.
-        self.assertEqual(names, [n for n in A.mode_tools("translation") if n not in A.NOTE_TOOLS])
+        self.assertEqual(
+            names, [n for n in A.mode_tools("translation") if n not in A.NOTE_TOOLS and n != "view_image"]
+        )
         self.assertIn("Mode: translation", sent["messages"][0]["content"])
         # A new chat starts in the same mode.
         self.w.new_assistant_chat()

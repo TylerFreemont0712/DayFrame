@@ -3,22 +3,25 @@
 The model reads DayFrame through tools and proposes changes; nothing is written until the
 owner applies a proposal. Applied proposals keep an undo plan. Conversations are stored on
 this device only (Store.save_chat), and each answer's full run (thinking, tool calls, timings) in
-Store.save_run. Answers run in a worker that never touches the Store, so a slow model never keeps
-DayFrame from closing; Stop (or Esc) and closing abort the request, and Answer now cuts the
+Store.save_run. Answers run in a worker that never writes to the Store, so a slow model never keeps
+DayFrame from closing; it reads ticket files only through TicketFiles, under the Store's lock.
+Stop (or Esc) and closing abort the request, and Answer now cuts the
 thinking short. The live answer is followed through its run's changes() (integrations/trace.py)
 and shown by ui/views/thinking.py.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import re
+import sqlite3
 import time
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut, QTextCursor
+from PySide6.QtCore import QBuffer, QIODevice, Qt, QTimer
+from PySide6.QtGui import QDesktopServices, QImage, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -54,6 +57,47 @@ from ..views.thinking import (
     seconds_text,
 )
 from ..widgets import button, column, combo, error, fit_combo_width, label, panel, row, scroll
+
+# The longest side of an image shown to the model; larger pictures cost much more to read.
+PICTURE_SIDE = 1280
+
+
+class TicketFiles:
+    """Reads ticket files and comment screenshots for an answer's worker thread (D-109).
+
+    Store reads take its lock, so they are safe beside the window's own; a closed Store or a
+    changed account gives a ValueError the tool reports. QImage, unlike QPixmap, may be used off
+    the GUI thread."""
+
+    def __init__(self, store):
+        self.store = store
+        self.account = (store.account or {}).get("id")
+
+    def read(self, kind, record_id):
+        if (self.store.account or {}).get("id") != self.account:
+            raise ValueError("The account changed while answering.")
+        try:
+            if kind == "attachment":
+                record = self.store.read("attachment", record_id)
+                if not record:
+                    raise ValueError("That screenshot is gone.")
+                return base64.b64decode(record["data"])
+            return self.store.read_file(record_id)
+        except sqlite3.Error as exc:
+            raise ValueError("The file could not be read: " + str(exc)) from None
+
+    def picture(self, kind, record_id):
+        image = QImage.fromData(self.read(kind, record_id))
+        if image.isNull():
+            raise ValueError("This image could not be opened.")
+        if max(image.width(), image.height()) > PICTURE_SIDE:
+            image = image.scaled(PICTURE_SIDE, PICTURE_SIDE, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        alpha = image.hasAlphaChannel()
+        buffer = QBuffer()
+        buffer.open(QIODevice.WriteOnly)
+        image.save(buffer, "PNG" if alpha else "JPEG", -1 if alpha else 90)
+        return bytes(buffer.data()), "image/png" if alpha else "image/jpeg"
+
 
 STATUS_TEXT = {
     "pending": "Waiting for you",
@@ -663,7 +707,9 @@ class AssistantPage:
                 self.toast.setText(result["error"])
             self.check_assistant(force=True)
             # Loading takes a few seconds; look again so the header says when it is ready.
-            QTimer.singleShot(6000, self, lambda: self.page == "Assistant" and self.check_assistant(force=True))
+            QTimer.singleShot(
+                6000, self, lambda: self.page == "Assistant" and self.check_assistant(force=True)
+            )
 
         self.run_async(work, done, guard=False)
         QTimer.singleShot(0, self.refresh_page)
@@ -1652,6 +1698,7 @@ class AssistantPage:
         )
         inspect = settings["aiInspector"]
         vault = self.assistant_vault()
+        files = TicketFiles(self.store)
         kept = dict(settings.get("aiCapabilities") or {})
         where = (settings["aiUrl"], settings["aiLauncher"])
 
@@ -1672,6 +1719,10 @@ class AssistantPage:
                         client.llama = caps.get("server") == "llama.cpp"
                     trace.model = trace.model or client.model
                     trace.loading = not status.get("loaded", True)
+                    # The router says which models read images; a single model's /props does.
+                    found["vision"] = (status.get("vision") or {}).get(client.model)
+                    if found["vision"] is None and status.get("loaded", True):
+                        found["vision"] = bool((client.props().get("modalities") or {}).get("vision"))
                     if status.get("loaded", True) and not caps.get("server"):
                         found["caps"] = fresh = client.capabilities(probe=False)
                         trace.context = trace.context or fresh["context"]
@@ -1687,6 +1738,8 @@ class AssistantPage:
                     caps=caps,
                     inspect=inspect,
                     vault=vault,
+                    files=files,
+                    vision=bool(found.pop("vision", False)),
                 )
                 return {**result, **found}
             except (llm.Aborted, A.Cancelled):

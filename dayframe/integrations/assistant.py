@@ -3,11 +3,13 @@
 Read tools answer from a snapshot. Write tools never write: each returns a proposal (a
 Store command, its payload and a readable summary) that the owner applies or skips on the
 Assistant page (D-095). A record a proposal creates gets its id at once, so later proposals
-in the same answer can refer to it. No Qt and no SQLite here.
+in the same answer can refer to it. No Qt and no SQLite here: the files kept on tickets come
+through a reader the window passes in (D-109).
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import time
@@ -21,6 +23,7 @@ from ..core import templates as TP
 from ..core import translation as TR
 from ..core import workcodes as WC
 from ..core import workhours as WH
+from . import filetext as F
 from . import llm
 from . import notes as N
 from . import trace as T
@@ -99,12 +102,18 @@ UNREADABLE_REPLY = (
     "I could not use DayFrame's tools: my requests to them kept arriving in a form DayFrame could "
     "not read. Please ask again, perhaps in simpler words."
 )
+# A piece of a file read_file returns, in characters of JSON so it fits one tool reply.
+FILE_PIECE = 6500
+# Images one answer may look at: each one is a large request.
+MAX_IMAGES = 4
 ANSWER_NOW = "Answer now from what you have found and thought so far, without more thinking or tools."
 # What the live status line says while a tool runs.
 TOOL_VERBS = {
     "overview": "Reading today's overview",
     "find_tickets": "Looking up tickets",
     "get_ticket": "Reading a ticket",
+    "read_file": "Reading a file",
+    "view_image": "Looking at an image",
     "calendar": "Reading the calendar",
     "time_report": "Reading the weekly sheet",
     "translation_jobs": "Looking up translation jobs",
@@ -170,10 +179,19 @@ def preview(text, limit=PREVIEW):
 class Context:
     """What one answer reads, and the proposals it has made so far."""
 
-    def __init__(self, snapshot, now_ms=None, vault=None):
+    def __init__(self, snapshot, now_ms=None, vault=None, files=None, vision=False):
         self.data = snapshot
         # The owner's notes (notes.Vault), when a vault is set up and the assistant may read it.
         self.vault = vault
+        # Reads ticket files and comment screenshots: read(kind, id) gives the bytes and
+        # picture(kind, id) an image made small enough for the model, as (bytes, media type).
+        # kind is "file" or "attachment". None where nothing reads files (tests, the hub).
+        self.files = files
+        # Whether the model reads images, so view_image can show it one.
+        self.vision = vision
+        self.texts = {}
+        self.images = []
+        self.shown = 0
         self.zone_name = snapshot["settings"]["timezone"]
         self.zone = ZoneInfo(self.zone_name)
         self.now_ms = now_ms or int(time.time() * 1000)
@@ -639,14 +657,21 @@ def get_ticket(ctx, args):
         result["created"] = ctx.stamp(t["created_at"])
     if t.get("completed_at") and t["status"] == "done":
         result["completed"] = ctx.stamp(t["completed_at"])
+    kept = ticket_files(ctx, t)
+    files = [file_brief(ctx, kind, r) for kind, r in kept if not r.get("post_id")]
+    if files:
+        result["files"] = files
     posts = sorted(
         (p for p in ctx.records("post") if p["ticket_id"] == t["id"]), key=lambda p: p["created_at"]
     )
     if posts:
-        result["comments"] = [
-            {"by": p["author"], "at": ctx.stamp(p["created_at"]), "text": preview(p["body"], 1000)}
-            for p in posts[-20:]
-        ]
+        result["comments"] = []
+        for p in posts[-20:]:
+            comment = {"by": p["author"], "at": ctx.stamp(p["created_at"]), "text": preview(p["body"], 1000)}
+            added = [r["name"] for _, r in kept if r.get("post_id") == p["id"]]
+            if added:
+                comment["files"] = added
+            result["comments"].append(comment)
     entries = [e for e in weekly.entries_with_timer(ctx.data, ctx.now_ms) if e["ticket_id"] == t["id"]]
     if entries:
         result["time_tracked"] = weekly.hours(sum(e["end_at"] - e["start_at"] for e in entries))
@@ -664,6 +689,178 @@ def get_ticket(ctx, args):
     if blocks:
         result["planned_work"] = [b["date"] + " " + b["start_time"] + "–" + b["end_time"] for b in blocks]
     return result
+
+
+def ticket_files(ctx, t):
+    """[(kind, record)] for a ticket's files and its comments' screenshots, newest first."""
+    found = [
+        ("file", f) for f in ctx.records("file") if f["owner_kind"] == "ticket" and f["owner_id"] == t["id"]
+    ]
+    found += [("attachment", a) for a in ctx.records("attachment") if a["ticket_id"] == t["id"]]
+    return sorted(found, key=lambda item: -(item[1].get("created_at") or 0))
+
+
+def file_brief(ctx, kind, record):
+    brief = {"name": record["name"], "size": record.get("size") or record.get("data_size") or 0}
+    readable = F.kind_of(record["name"], record.get("media_type", ""))
+    if kind == "attachment":
+        readable = "image"
+        brief["screenshot"] = True
+    brief["reads_as"] = {"image": "image", "": "cannot be read"}.get(readable, "text")
+    if record.get("role") not in (None, "", "other"):
+        brief["role"] = record["role"]
+    if record.get("created_at"):
+        brief["added"] = ctx.stamp(record["created_at"])
+    return brief
+
+
+def find_file(ctx, args, field):
+    """(kind, record) for the file a tool names on a ticket: by id, exact name, then part of a
+    name; the newest wins among files of the same name."""
+    t = ctx.ticket(args.get("ticket"), archived=True)
+    reference = str(args.get(field) or "").strip()
+    if not reference:
+        raise ToolError("Say which file, by the name get_ticket lists.")
+    kept = ticket_files(ctx, t)
+    for test in (
+        lambda r: r["id"] == reference,
+        lambda r: r["name"].casefold() == reference.casefold(),
+        lambda r: reference.casefold() in r["name"].casefold(),
+    ):
+        found = [(kind, r) for kind, r in kept if test(r)]
+        if found:
+            return found[0]
+    names = ", ".join(r["name"] for _, r in kept[:15])
+    raise ToolError(
+        "%s has no file called %s. %s"
+        % (ctx.key(t), reference, "Its files: " + names if names else "It has no files.")
+    )
+
+
+def _file_bytes(ctx, kind, record):
+    if ctx.files is None:
+        raise ToolError("Files cannot be read here.")
+    try:
+        return ctx.files.read(kind, record["id"])
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+
+
+def _piece(text, offset):
+    """The part of text from offset that fits one reply, ending at a line break where one is near."""
+    piece = text[offset : offset + FILE_PIECE]
+    while len(json.dumps(piece, ensure_ascii=False)) > FILE_PIECE and len(piece) > 500:
+        piece = piece[: int(len(piece) * 0.85)]
+    if offset + len(piece) < len(text):
+        cut = piece.rfind("\n", len(piece) * 3 // 4)
+        if cut > 0:
+            piece = piece[: cut + 1]
+    return piece
+
+
+@tool(
+    "read_file",
+    "Read the text of a file kept on a ticket or added to one of its comments: Word, Excel, PowerPoint, "
+    "PDF, text, Markdown, CSV, subtitles, XLIFF and similar. Long files come in pieces: pass next_offset "
+    "to read on, or find to jump to a word.",
+    {
+        "ticket": TICKET,
+        "file": {"type": "string", "description": "The file's name as get_ticket lists it"},
+        "offset": {"type": "integer", "description": "Where to start, from next_offset; 0 for the start"},
+        "find": {"type": "string", "description": "Optional word or phrase to jump to, from offset on"},
+    },
+    ["ticket", "file"],
+)
+def read_file(ctx, args):
+    kind, record = find_file(ctx, args, "file")
+    if kind == "attachment" or F.kind_of(record["name"], record.get("media_type", "")) == "image":
+        raise ToolError(
+            record["name"]
+            + " is an image. "
+            + (
+                "Look at it with view_image."
+                if ctx.vision
+                else "This model cannot read images; a model with vision (an mmproj file) can."
+            )
+        )
+    if record["id"] not in ctx.texts:
+        try:
+            ctx.texts[record["id"]] = F.extract(
+                record["name"], _file_bytes(ctx, kind, record), record.get("media_type", "")
+            )
+        except F.Unreadable as exc:
+            raise ToolError(str(exc)) from None
+    text = ctx.texts[record["id"]]
+    try:
+        offset = min(max(0, int(args.get("offset") or 0)), len(text))
+    except (TypeError, ValueError):
+        offset = 0
+    result = {"file": record["name"], "characters": len(text)}
+    wanted = str(args.get("find") or "").strip()
+    if wanted:
+        at = text.casefold().find(wanted.casefold(), offset)
+        if at < 0:
+            result["found"] = False
+            result["note"] = "“%s” does not appear after character %d." % (wanted, offset)
+            return result
+        result["found"] = True
+        result["matches"] = text.casefold().count(wanted.casefold())
+        line = text.rfind("\n", max(0, at - 400), at)
+        offset = line + 1 if line >= 0 else max(0, at - 200)
+    piece = _piece(text, offset)
+    result.update({"offset": offset, "text": piece})
+    if offset + len(piece) < len(text):
+        result["next_offset"] = offset + len(piece)
+    else:
+        result["end"] = True
+    return result
+
+
+@tool(
+    "view_image",
+    "Look at an image kept on a ticket or a screenshot in its comments. The picture follows in the "
+    "next message.",
+    {"ticket": TICKET, "image": {"type": "string", "description": "The image's name as get_ticket lists it"}},
+    ["ticket", "image"],
+)
+def view_image(ctx, args):
+    if not ctx.vision:
+        raise ToolError("This model cannot read images; a model with vision (an mmproj file) can.")
+    kind, record = find_file(ctx, args, "image")
+    if kind == "file" and F.kind_of(record["name"], record.get("media_type", "")) != "image":
+        raise ToolError(record["name"] + " is not an image; read it with read_file.")
+    if ctx.shown >= MAX_IMAGES:
+        raise ToolError("You have looked at %d images in this answer, the most one answer may." % MAX_IMAGES)
+    if ctx.files is None:
+        raise ToolError("Files cannot be read here.")
+    try:
+        data, media_type = ctx.files.picture(kind, record["id"])
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    ctx.shown += 1
+    ctx.images.append(
+        {
+            "name": record["name"],
+            "url": "data:" + media_type + ";base64," + base64.b64encode(data).decode("ascii"),
+        }
+    )
+    return {"image": record["name"], "note": "The picture follows in the next message."}
+
+
+def image_message(images):
+    """The owner-side message that carries the pictures view_image asked for. It is sent with
+    this answer only, never kept in the conversation."""
+    names = ", ".join(i["name"] for i in images)
+    return {
+        "role": "user",
+        "content": [
+            {
+                "type": "text",
+                "text": "The picture" + ("s" if len(images) > 1 else "") + " you asked for: " + names,
+            }
+        ]
+        + [{"type": "image_url", "image_url": {"url": i["url"]}} for i in images],
+    }
 
 
 @tool(
@@ -2028,6 +2225,8 @@ MODES = {
             "overview",
             "find_tickets",
             "get_ticket",
+            "read_file",
+            "view_image",
             "calendar",
             "sections",
             "templates",
@@ -2064,6 +2263,8 @@ MODES = {
             "translation_jobs",
             "find_tickets",
             "get_ticket",
+            "read_file",
+            "view_image",
             "calendar",
             "templates",
             "create_ticket",
@@ -2094,6 +2295,8 @@ MODES = {
             "overview",
             "find_tickets",
             "get_ticket",
+            "read_file",
+            "view_image",
             "calendar",
             "templates",
             "create_ticket",
@@ -2156,6 +2359,8 @@ MODES = {
             "list_notes",
             "find_tickets",
             "get_ticket",
+            "read_file",
+            "view_image",
             "create_ticket",
             "add_comment",
             "overview",
@@ -2218,6 +2423,16 @@ def activity_line(name, arguments, output):
         return "Looked up tickets (%d found)" % output.get("count", 0)
     if name == "get_ticket":
         return "Read " + output.get("key", "a ticket")
+    if name == "read_file":
+        if output.get("found") is False:
+            return "Looked for “%s” in %s" % (arguments.get("find", ""), output.get("file", "a file"))
+        return "Read %s (%s of %s characters)" % (
+            output.get("file", "a file"),
+            "{:,}".format(output.get("offset", 0) + len(output.get("text", ""))),
+            "{:,}".format(output.get("characters", 0)),
+        )
+    if name == "view_image":
+        return "Looked at " + output.get("image", "an image")
     if name == "calendar":
         return "Read the calendar %s – %s" % (arguments.get("start", ""), arguments.get("end", ""))
     if name == "time_report":
@@ -2267,6 +2482,14 @@ def system_message(ctx, notes=""):
         "work); work_codes and timesheet show them, book_sessions books sessions.\n"
         "- Reply in the language the owner writes in. Keep replies short."
     ) % (ctx.now.strftime("%Y-%m-%d %H:%M"), ctx.now.strftime("%A"), ctx.zone_name)
+    if ctx.files is not None:
+        text += (
+            "\n- get_ticket lists a ticket's files and its comments' screenshots; read_file reads a file's text "
+            "in pieces"
+            + (" and view_image shows you an image" if ctx.vision else "")
+            + ". Read only what the "
+            "question needs."
+        )
     if ctx.vault is not None:
         text += (
             "\n- The owner's notes are an Obsidian vault: search_notes finds short snippets, read_note reads "
@@ -2322,9 +2545,12 @@ def answer(
     caps=None,
     inspect=False,
     vault=None,
+    files=None,
+    vision=False,
 ):
     """Run the model until it answers the latest owner message. vault (a notes.Vault) lets it
-    search and read the owner's notes.
+    search and read the owner's notes; files (see Context) lets it read the files on tickets,
+    and vision says the model reads the images view_image shows it.
 
     history ends with that message. Returns {"messages": the new assistant and tool messages,
     "proposals", "activity", "reply", "outcome", "run": the run's record}. The answer is
@@ -2334,8 +2560,12 @@ def answer(
     """
     trace = trace or Trace()
     trace.client = client
-    ctx = Context(snapshot, now_ms, vault)
-    names = [n for n in (tools or list(TOOLS)) if vault is not None or n not in NOTE_TOOLS]
+    ctx = Context(snapshot, now_ms, vault, files, vision)
+    names = [
+        n
+        for n in (tools or list(TOOLS))
+        if (vault is not None or n not in NOTE_TOOLS) and (vision or n != "view_image")
+    ]
     tool_list = schemas(names)
     system = system_message(ctx, notes)
     sent = fit_history(history)
@@ -2405,6 +2635,9 @@ def answer(
                 trace.tool_end(index, line, output, [p["id"] for p in ctx.proposals[made:]])
                 if "_unreadable" in call["arguments"]:
                     unreadable += 1
+            if ctx.images:
+                messages.append(image_message(ctx.images))
+                ctx.images = []
             if unreadable >= MAX_UNREADABLE:
                 trace.note(
                     "Stopped: %d tool requests could not be read, so the answer ends here." % unreadable,
