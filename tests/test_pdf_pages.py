@@ -26,7 +26,11 @@ PAGES = (["Quarterly checklist", "Invoice number 4821"], ["Delivery schedule", "
 
 def text_pdf(pages=PAGES):
     """A PDF with real text in Helvetica, one page per list of lines."""
-    objects = ["<< /Type /Catalog /Pages 2 0 R >>", None, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        None,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
     kids = []
     for lines in pages:
         stream = "BT /F1 28 Tf 72 720 Td " + " ".join("(%s) Tj 0 -40 Td" % line for line in lines) + " ET"
@@ -46,7 +50,9 @@ def text_pdf(pages=PAGES):
     out.write(("xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)).encode())
     for offset in offsets:
         out.write(("%010d 00000 n \n" % offset).encode())
-    out.write(("trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, start)).encode())
+    out.write(
+        ("trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, start)).encode()
+    )
     return out.getvalue()
 
 
@@ -109,7 +115,10 @@ class Files:
 class PageTests(unittest.TestCase):
     def test_scanned_pages_are_found_and_drawn(self):
         source = text_pdf()
-        self.assertEqual(F.pdf_pages(source), ["Quarterly checklist\nInvoice number 4821", "Delivery schedule\nSecond week of March"])
+        self.assertEqual(
+            F.pdf_pages(source),
+            ["Quarterly checklist\nInvoice number 4821", "Delivery schedule\nSecond week of March"],
+        )
         self.assertEqual(PP.scanned(F.pdf_pages(source)), [])
         scan = scanned_pdf(source)
         self.assertEqual(F.pdf_pages(scan), ["", ""])
@@ -118,7 +127,9 @@ class PageTests(unittest.TestCase):
             F.extract("scan.pdf", scan)
         self.assertEqual(PP.page_count(scan), 2)
         picture = QImage.fromData(PP.render(scan, 2))
-        self.assertEqual((picture.height(), picture.width()), (PP.MODEL_SIDE, round(PP.MODEL_SIDE * 595 / 842)))
+        self.assertEqual(
+            (picture.height(), picture.width()), (PP.MODEL_SIDE, round(PP.MODEL_SIDE * 595 / 842))
+        )
         with self.assertRaisesRegex(F.Unreadable, "has 2 pages"):
             PP.render(scan, 3)
         with self.assertRaises(F.Unreadable):
@@ -158,8 +169,13 @@ class AssistantTests(unittest.TestCase):
         self.key = "WRK-" + self.ticket["id"][:6].upper()
         # Page 1 keeps its text; page 2 is a scanned picture.
         self.mixed = scanned_pdf(text_pdf(), keep_text=(1,))
-        self.s.command("file.add", {"owner_id": self.ticket["id"], "name": "mixed.pdf", "content": self.mixed})
-        self.s.command("file.add", {"owner_id": self.ticket["id"], "name": "scan.pdf", "content": scanned_pdf(text_pdf())})
+        self.s.command(
+            "file.add", {"owner_id": self.ticket["id"], "name": "mixed.pdf", "content": self.mixed}
+        )
+        self.s.command(
+            "file.add",
+            {"owner_id": self.ticket["id"], "name": "scan.pdf", "content": scanned_pdf(text_pdf())},
+        )
 
     def tearDown(self):
         self.s.close()
@@ -173,7 +189,9 @@ class AssistantTests(unittest.TestCase):
         _, out = self.read("mixed.pdf", ocr=ocr)
         self.assertIn("--- Page 1 ---\nQuarterly checklist", out["text"])
         self.assertIn("--- Page 2 (read by OCR) ---\nText the OCR found on picture 1", out["text"])
-        self.assertEqual(out["pages_note"], "Page 2 is scanned; Test OCR read it, so names and numbers may be misread.")
+        self.assertEqual(
+            out["pages_note"], "Page 2 is scanned; Test OCR read it, so names and numbers may be misread."
+        )
         self.assertEqual(ocr.pictures, 1)
         _, out = self.read("scan.pdf", ocr=ocr, vision=True)
         self.assertIn("Pages 1–2 are scanned", out["pages_note"])
@@ -209,7 +227,10 @@ class AssistantTests(unittest.TestCase):
         ctx = A.Context(self.s.snapshot(), NOW, web=Web(), ocr=FakeOcr(), vision=True)
         out = A.run_tool(ctx, "read_web_page", {"url": "https://example.com/files/scan.pdf"})
         self.assertIn("--- Page 2 (read by OCR) ---", out["text"])
-        self.assertEqual(out["pages_note"], "Pages 1–2 are scanned; Test OCR read them, so names and numbers may be misread.")
+        self.assertEqual(
+            out["pages_note"],
+            "Pages 1–2 are scanned; Test OCR read them, so names and numbers may be misread.",
+        )
 
 
 if __name__ == "__main__":

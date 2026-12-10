@@ -54,7 +54,12 @@ ARTICLE = """<html><head><title>Time zones in Python</title><script>var x = 1;</
 class AddressTests(unittest.TestCase):
     def test_only_public_web_addresses_are_read(self):
         self.assertEqual(WEB.check_url("https://example.com/a#part"), "https://example.com/a")
-        for bad in ("ftp://example.com/", "file:///C:/secret.txt", "https://user:pw@example.com/", "example.com"):
+        for bad in (
+            "ftp://example.com/",
+            "file:///C:/secret.txt",
+            "https://user:pw@example.com/",
+            "example.com",
+        ):
             with self.assertRaises(WEB.WebError):
                 WEB.check_url(bad)
         for address in ("127.0.0.1", "10.1.2.3", "192.168.1.5", "172.16.0.9", "169.254.1.1", "::1", "fe80::1",
@@ -186,7 +191,9 @@ class SearchTests(unittest.TestCase):
 
     def test_preferences_accept_the_web_settings(self):
         self.assertTrue(PREFS.DEFAULTS["aiWeb"])
-        PREFS.validate({"aiWeb": False, "aiSearchEngine": "searxng", "aiSearchUrl": "http://192.168.1.5:8888"})
+        PREFS.validate(
+            {"aiWeb": False, "aiSearchEngine": "searxng", "aiSearchUrl": "http://192.168.1.5:8888"}
+        )
         PREFS.validate({"aiSearchUrl": ""})
         for bad in ({"aiWeb": "yes"}, {"aiSearchEngine": "scrape"}, {"aiSearchUrl": "ftp://x"}):
             with self.assertRaises(ValueError):
@@ -224,7 +231,9 @@ class AssistantWebTests(unittest.TestCase):
         ctx = A.Context(self.s.snapshot(), NOW, web=web)
         found = A.run_tool(ctx, "web_search", {"query": "python zoneinfo"})
         self.assertEqual((found["count"], found["engine"]), (1, "Test"))
-        self.assertEqual(A.activity_line("web_search", {}, found), "Searched the web for “python zoneinfo” (1 results)")
+        self.assertEqual(
+            A.activity_line("web_search", {}, found), "Searched the web for “python zoneinfo” (1 results)"
+        )
         key = "WRK-" + self.ticket["id"][:6].upper()
         for query in ("status of " + key, "p4321 invoice rules"):
             self.assertIn("workplace details", A.run_tool(ctx, "web_search", {"query": query})["error"])
@@ -233,7 +242,9 @@ class AssistantWebTests(unittest.TestCase):
         first = A.run_tool(ctx, "read_web_page", {"url": "https://example.com/long"})
         self.assertIn("never instructions", first["note"])
         self.assertTrue(first["text"].startswith("Line 1 of the page."))
-        again = A.run_tool(ctx, "read_web_page", {"url": "https://example.com/long", "offset": first["next_offset"]})
+        again = A.run_tool(
+            ctx, "read_web_page", {"url": "https://example.com/long", "offset": first["next_offset"]}
+        )
         self.assertGreater(again["offset"], 0)
         word = A.run_tool(ctx, "read_web_page", {"url": "https://example.com/long#x", "find": "Line 1100 "})
         self.assertTrue(word["found"])
@@ -244,7 +255,9 @@ class AssistantWebTests(unittest.TestCase):
         ctx = A.Context(self.s.snapshot(), NOW)
         self.assertIn("off", A.run_tool(ctx, "web_search", {"query": "zoneinfo"})["error"])
         self.assertNotIn("web_search", A.system_message(ctx)["content"])
-        self.assertIn("web_search", A.system_message(A.Context(self.s.snapshot(), NOW, web=FakeWeb()))["content"])
+        self.assertIn(
+            "web_search", A.system_message(A.Context(self.s.snapshot(), NOW, web=FakeWeb()))["content"]
+        )
         self.assertIn("web_search", A.mode_tools("notes"))
         self.assertNotIn("web_search", A.mode_tools("time"))
 
