@@ -38,19 +38,19 @@ An explicitly requested validation build stays in dist/build output and does not
 
 | Item | Value |
 |---|---|
-| Version | 0.9.1 |
+| Version | 0.9.2 |
 | Packaged date | 2026-12-10 |
-| Source commit | 117caf970ba2adfe2a02d11121883272e5aa7144 |
-| Windows artifacts | release/native-0.9.1/DayFrame/ (portable, 926 files) with SHA256SUMS.txt and verification.json, on the development machine |
-| Verification | 523 Windows source tests; 111-screen packaged UI smoke check with a fresh profile, Settings › Integrations (with Meetings from Outlook) seen at the small window size. No schema change since 0.8.0 (schema 18). The Outlook reader was run from source against the owner's classic Outlook; the packaged app's Outlook read has not been tried yet |
+| Source commit | 6cd5fbd28d0e488e33616611780c655b62eb7328 |
+| Windows artifacts | release/native-0.9.2/DayFrame/ (portable, 926 files) with SHA256SUMS.txt and verification.json, on the development machine |
+| Verification | 524 Windows source tests; 111-screen packaged UI smoke check with a fresh profile. Only change since 0.9.1: large linked Office files are read in place; checked from source on the owner's 107 MB and 142 MB decks (26 and 30 slides). No schema change (schema 18) |
 | Build tools | Python 3.14.10, PyInstaller 6.22.3 |
-| DayFrame.exe SHA-256 | 1752683b093790234c53f9417fcddcb82ce79b46ab4a322f050516ad3ffc62c7 |
-| Windows installer | Not built for 0.9.1: NSIS is not installed on this machine. The 0.5.2 installer remains the last one built |
+| DayFrame.exe SHA-256 | dd5522a1b981ec1d82d6910a9d8d3feb0061f10f0150ba88e021a7c2665cbd15 |
+| Windows installer | Not built for 0.9.2: NSIS is not installed on this machine. The 0.5.2 installer remains the last one built |
 | Source review and CI | Kept local on branch foundations: nothing was pushed and no CI ran |
-| Hub | No change from 0.8.0 (schema 18); a hub updated for 0.8.0 serves 0.9.1 |
-| Linux Mint | Not built or verified for 0.9.1 |
+| Hub | No change from 0.8.0 (schema 18); a hub updated for 0.8.0 serves 0.9.2 |
+| Linux Mint | Not built or verified for 0.9.2 |
 | GitHub publication | None: no GitHub Release or release tag |
 
 The build commit identifies the packaged source. Binaries and test profiles are excluded from Git. verification.json and SHA256SUMS.txt (one hash per bundle file) accompany the local release. Current packaged UI references are in [docs/screenshots/current/](../screenshots/current/).
 
-This package was built with Python 3.14, which the project supports (3.12–3.14). The 0.9.0 package stays in release/native-0.9.0 until the owner has used 0.9.1. The desktop shortcut on the development machine and Start DayFrame.cmd open release/native-0.9.1/DayFrame/DayFrame.exe; Start DayFrame.cmd falls back to dist/ and then to the source checkout when the package is missing.
+This package was built with Python 3.14, which the project supports (3.12–3.14). The 0.9.1 package stays in release/native-0.9.1 until the owner has used 0.9.2. The desktop shortcut on the development machine and Start DayFrame.cmd open release/native-0.9.2/DayFrame/DayFrame.exe; Start DayFrame.cmd falls back to dist/ and then to the source checkout when the package is missing.
