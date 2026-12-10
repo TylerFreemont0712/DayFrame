@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Coding space in safe mode: the local AI reads everything in its folder (build and tool folders included, files up to 20 MB, UTF-16 and Shift-JIS files kept in their encoding), moves and renames files and folders, and reads git blame. Commands still wait for Run: they now run one at a time without the environment's tokens and passwords, may take up to 30 minutes, show where they run before you start them, and Stop (or the time limit) ends everything they started.
 - Fill each worked day on the Timesheet to its hours: with General work's PJCD and 業務CD set, its row takes what is left of the day's scheduled hours (7.5 on a 09:30–18:00 day) after meetings, leave and other work, so a one-hour meeting leaves 6.5 h of General work. Overtime shows only on days marked Working late. Fill days to their hours on the Timesheet switches it off, and the assistant's timesheet shows the same.
 - Attach files up to 400 MB each (was 50 MB) to tickets, events, receipts and translation jobs. A file waiting to sync is no longer stored a second time in the sync queue, so a large file takes about a third more than its own size in the database instead of nearly three times, and the database's write log shrinks back after a big file is added.
 

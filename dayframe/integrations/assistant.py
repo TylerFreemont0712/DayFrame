@@ -2667,6 +2667,7 @@ CODE_TOOLS = (
     "git_info",
     "edit_file",
     "write_file",
+    "move_file",
     "delete_file",
     "run_shell",
 )
@@ -2702,7 +2703,9 @@ def _code_change(ctx, tool_name, payload, diff, summary):
 @tool(
     "list_files",
     "List a folder in the coding folder (path relative to it; empty for the top), or with pattern every "
-    "file below it whose path or name matches, such as *.py or tests/test_*.py.",
+    "file below it whose path or name matches, such as *.py or tests/test_*.py. Everything in the folder "
+    "can be listed and read; tool and build folders such as .venv and build are marked and only skipped by "
+    "pattern listings and searches unless you name them in path.",
     {"path": PATH, "pattern": TEXT},
 )
 def list_files(ctx, args):
@@ -2712,7 +2715,8 @@ def list_files(ctx, args):
 @tool(
     "read_code",
     "Read a file in the coding folder with line numbers, up to 400 lines at a time: start and end are line "
-    "numbers, and next_start goes on.",
+    "numbers, and next_start goes on. Text files up to 20 MB in UTF-8, UTF-16 or Shift-JIS are read, and "
+    "changes keep the file's encoding and line endings.",
     {"path": PATH, "start": LINE, "end": LINE},
     ["path"],
 )
@@ -2742,7 +2746,8 @@ def search_code(ctx, args):
 @tool(
     "git_info",
     "Read-only git in the coding folder: status, diff (unstaged changes, or against rev), staged, log, "
-    "show (a commit, or rev:path for a file at a commit) or branches.",
+    "show (a commit, or rev:path for a file at a commit), branches, or blame (path required: the commit "
+    "that last changed each line). Commits, branches and other git changes are commands for run_shell.",
     {"view": {"type": "string", "enum": list(CG.GIT_VIEWS)}, "path": PATH, "rev": TEXT},
     ["view"],
 )
@@ -2788,6 +2793,23 @@ def write_file(ctx, args):
 
 
 @tool(
+    "move_file",
+    "Propose moving or renaming a file or folder inside the coding folder (Undo moves it back). Folders "
+    "on the way are made.",
+    {"path": PATH, "to": PATH},
+    ["path", "to"],
+    True,
+)
+def move_file(ctx, args):
+    payload, description = _coding(ctx, lambda f: f.move(args.get("path"), args.get("to")))
+    result = ctx.propose(
+        "move_file", "code.change", payload, "Move " + payload["path"] + " to " + payload["to"]
+    )
+    ctx.proposals[-1]["diff"] = description
+    return result
+
+
+@tool(
     "delete_file",
     "Propose deleting a file in the coding folder (Undo brings it back).",
     {"path": PATH},
@@ -2802,11 +2824,15 @@ def delete_file(ctx, args):
 @tool(
     "run_shell",
     "Propose running a command in the coding folder (PowerShell on Windows, sh elsewhere), such as the "
-    "project's tests, linter or build. The owner runs it, and you see its output in the next message. "
-    "Use the project's own commands and avoid ones that change things outside the folder.",
+    "project's tests, linter, build, a script or a git commit. Safe mode: nothing runs until the owner "
+    "clicks Run, and you see its output in the next message. It runs in the folder, one at a time, without "
+    "the environment's tokens and passwords and without a console to answer prompts, and it ends with "
+    "everything it started at the timeout or when the owner stops it. Use the project's own commands, "
+    "give long test runs a longer timeout, and avoid commands that change things outside the folder, "
+    "install software or start servers that keep running.",
     {
         "command": TEXT,
-        "timeout": {"type": "integer", "description": "Seconds, 5 to 600 (default 120)"},
+        "timeout": {"type": "integer", "description": "Seconds, 5 to 1800 (default 120)"},
     },
     ["command"],
     True,
@@ -3165,8 +3191,8 @@ MODES = {
 MODES["code"] = {
     "name": "Coding",
     "glyph": "code",
-    "about": "Read, search and change code in a folder on this computer. Edits and commands wait for "
-    "you to apply them.",
+    "about": "Read, search and change code in a folder on this computer. Safe mode: edits, moves, "
+    "deletions and commands wait for you to apply or run them.",
     "tools": (
         *CODE_TOOLS,
         "web_search",
@@ -3181,8 +3207,9 @@ MODES["code"] = {
     "change anything: list_files, search_code and read_code the parts that matter, and git_info status "
     "and diff for work in progress. Follow the project's own instructions and style. Make the smallest "
     "change that solves the problem with edit_file (old_text copied exactly from read_code, without the "
-    "line numbers); use write_file for new files. After changing code, propose the project's tests or "
-    "linter with run_shell. Never claim a change is made or a test passed before the owner applied it "
+    "line numbers); use write_file for new files and move_file to move or rename. You may read anything "
+    "in the folder. After changing code, propose the project's tests or linter with run_shell; commits "
+    "and other git changes are run_shell commands too, proposed only when the owner asks. Never claim a change is made or a test passed before the owner applied it "
     "and you saw the output. Check names, functions and APIs in the code instead of guessing them. "
     "End with a short account of what you changed and why.",
     "suggestions": (

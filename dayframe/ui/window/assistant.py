@@ -269,6 +269,13 @@ class DiffHighlighter(QSyntaxHighlighter):
             self.setFormat(0, len(text), self.removed)
 
 
+def run_end(run):
+    """How a command ended, for its card: Stopped, Timed out or Exit code N."""
+    if run.get("stopped"):
+        return "Stopped"
+    return "Timed out" if run.get("timed_out") else "Exit code %s" % run.get("exit")
+
+
 def code_box(text, diff=False):
     """A read-only, monospaced box for a proposed change or a command's output."""
     box = QPlainTextEdit(text)
@@ -766,9 +773,17 @@ class AssistantPage:
         choose = button("Change folder…" if folder else "Choose folder…", None, "folder-open")
         choose.setObjectName("codingFolderButton")
         choose.clicked.connect(lambda: self.choose_code_folder(choose))
+        safe = label("Safe mode", "muted")
+        safe.setObjectName("codingSafeMode")
+        safe.setToolTip(
+            "The local AI reads anything in the folder. Edits, moves, deletions and commands wait for "
+            "your Apply or Run; a command runs in the folder without the environment's tokens and "
+            "passwords, one at a time, and Stop or its time limit ends everything it started."
+        )
         for widget in (mark, title, where):
             layout.addWidget(widget)
         layout.addStretch()
+        layout.addWidget(safe)
         layout.addWidget(choose)
         return banner
 
@@ -818,6 +833,9 @@ class AssistantPage:
     def run_code_proposal(self, p):
         """Run a proposed command in the background; its output joins the card and the next
         answer."""
+        if CG.running():
+            self.toast.setText("Another command is still running. Wait for it or stop it first.")
+            return
         chat = self.current_chat()
         chat_id, proposal_id = chat["id"], p["id"]
         p["status"], p["error"] = "running", ""
@@ -841,16 +859,26 @@ class AssistantPage:
             self.store.save_chat(owner, touch=False)
             if current is not None and self.page == "Assistant":
                 self.refresh_page()
-                end = "timed out" if result.get("timed_out") else "exit code %s" % result.get("exit")
-                self.toast.setText("Command finished · " + end if "exit" in result else "Command failed")
+                self.toast.setText(
+                    "Command " + run_end(result).lower() if "exit" in result else "Command failed"
+                )
 
         def work():
             try:
-                return CG.run(payload)
+                return CG.run(payload, proposal_id)
             except (CG.CodeError, OSError) as exc:
                 return {"error": str(exc)}
 
         self.run_async(work, done, guard=False)
+
+    def stop_code_run(self, p):
+        """Stop a running command, or free a card left running when DayFrame closed during it."""
+        if CG.stop(p["id"]):
+            self.toast.setText("Stopping the command…")
+            return
+        p["status"], p["error"] = "failed", "It was no longer running (DayFrame closed while it ran?)."
+        self.save_chat(self.current_chat())
+        QTimer.singleShot(0, self.refresh_page)
 
     def continue_after_run(self):
         self.send_assistant("I ran it; the output is with the command. Continue.")
@@ -1288,8 +1316,17 @@ class AssistantPage:
         if p["status"] == "pending":
             actions += [
                 button("Skip", lambda: self.skip_proposals([pid]), "times"),
-                button("Apply", lambda: self.apply_proposal(pid), "check", True),
+                button(
+                    "Run" if p["method"] == "code.run" else "Apply",
+                    lambda: self.apply_proposal(pid),
+                    "play" if p["method"] == "code.run" else "check",
+                    True,
+                ),
             ]
+        elif p["status"] == "running" and p["method"] == "code.run":
+            stop = button("Stop", lambda: self.stop_code_run(p), "stop")
+            stop.setToolTip("End the command and everything it started")
+            actions.append(stop)
         elif p["status"] == "applied" and p.get("undo"):
             actions.append(button("Undo", lambda: self.undo_proposal(pid), "undo"))
         elif p["status"] in ("failed", "skipped"):
@@ -1299,16 +1336,23 @@ class AssistantPage:
             go.setToolTip("Tell the local AI the command finished, so it reads the output and goes on")
             actions.append(go)
         layout.addWidget(row(*actions))
+        if p["method"] == "code.run" and p["status"] == "pending":
+            where = label(
+                "Runs in %s, stops after %s s, without the environment's tokens and passwords."
+                % (p["payload"].get("folder", ""), p["payload"].get("timeout", CG.RUN_TIMEOUT)),
+                "muted",
+            )
+            where.setWordWrap(True)
+            layout.addWidget(where)
         if p.get("diff"):
             layout.addWidget(
                 self.foldable("Changes", code_box(p["diff"], diff=True), p["status"] == "pending")
             )
         run = p.get("run")
         if run:
-            end = "Timed out" if run.get("timed_out") else "Exit code %s" % run.get("exit")
             layout.addWidget(
                 self.foldable(
-                    "%s · %ss" % (end, run.get("seconds", 0)),
+                    "%s · %ss" % (run_end(run), run.get("seconds", 0)),
                     code_box(run.get("output") or "(no output)"),
                     True,
                 )

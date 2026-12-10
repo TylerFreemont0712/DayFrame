@@ -2,14 +2,17 @@
 that wait for the owner, undo that refuses to overwrite later work, and the Coding space on
 the Assistant page. Every folder is made under build/test-data."""
 
+import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import unittest
 import uuid
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from dayframe.data.store import Store
@@ -58,7 +61,10 @@ class FolderTests(unittest.TestCase):
         listing = self.folder.listing()
         self.assertIn("pkg/", listing["entries"])
         self.assertTrue(any(e.startswith("calc.py (") for e in listing["entries"]))
-        self.assertNotIn("node_modules/", listing["entries"])
+        # Tool and build folders are listed, marked, and skipped by searches unless named.
+        self.assertIn("node_modules/ (tools or build output; searches skip it)", listing["entries"])
+        self.assertEqual(self.folder.read("node_modules/left/index.js")["text"], "1| add")
+        self.assertEqual(self.folder.search("add", relative="node_modules")["count"], 1)
         self.assertEqual(self.folder.listing("", "*.py")["matches"], ["calc.py", "pkg/__init__.py"])
 
         read = self.folder.read("calc.py", 2, 2)
@@ -129,6 +135,89 @@ class FolderTests(unittest.TestCase):
         with self.assertRaisesRegex(CG.CodeError, "already has that content"):
             CG.Folder(self.root).write("calc.py", CALC)
 
+    def test_shift_jis_and_utf16_files_keep_their_encoding(self):
+        sjis = "設定 = 1\r\n名前 = '日本'\r\n".encode("cp932")
+        (self.root / "settings.ini").write_bytes(sjis)
+        utf16 = "\ufeffkey=value\r\n".encode("utf-16-le")
+        (self.root / "list.txt").write_bytes(utf16)
+        self.assertIn("名前", self.folder.read("settings.ini")["text"])
+        plan = CG.apply_change(self.folder.edit("settings.ini", "設定 = 1", "設定 = 2")[0])
+        self.assertEqual(
+            (self.root / "settings.ini").read_bytes(), "設定 = 2\r\n名前 = '日本'\r\n".encode("cp932")
+        )
+        CG.restore(plan)
+        self.assertEqual((self.root / "settings.ini").read_bytes(), sjis)
+        plan = CG.apply_change(CG.Folder(self.root).edit("list.txt", "value", "changed")[0])
+        self.assertEqual((self.root / "list.txt").read_bytes(), "\ufeffkey=changed\r\n".encode("utf-16-le"))
+        CG.restore(plan)
+        self.assertEqual((self.root / "list.txt").read_bytes(), utf16)
+        with self.assertRaisesRegex(CG.CodeError, "cannot hold"):
+            CG.Folder(self.root).edit("settings.ini", "日本", "\U0001f600")
+        (self.root / "image.bin").write_bytes(b"\x89PNG\0\0\0")
+        with self.assertRaisesRegex(CG.CodeError, "not text"):
+            CG.Folder(self.root).read("image.bin")
+
+    def test_files_and_folders_move_with_undo(self):
+        payload, description = self.folder.move("calc.py", "src/calc.py")
+        self.assertIn("rename calc.py", description)
+        self.assertIsNone(self.folder.current("calc.py"))
+        self.assertEqual(self.folder.current("src/calc.py"), CALC)
+        plan = CG.apply_change(payload)
+        self.assertTrue((self.root / "src" / "calc.py").is_file())
+        self.assertFalse((self.root / "calc.py").exists())
+        CG.restore(plan)
+        self.assertEqual((self.root / "calc.py").read_text(encoding="utf-8"), CALC)
+        plan = CG.apply_change(CG.Folder(self.root).move("pkg", "lib/pkg")[0])
+        self.assertTrue((self.root / "lib" / "pkg" / "notes.txt").is_file())
+        CG.restore(plan)
+        self.assertTrue((self.root / "pkg" / "notes.txt").is_file())
+        for source, target, problem in (
+            ("calc.py", "AGENTS.md", "already exists"),
+            ("pkg", "pkg/inner", "into itself"),
+            ("calc.py", ".git/calc.py", "Git's own"),
+        ):
+            with self.assertRaisesRegex(CG.CodeError, problem):
+                CG.Folder(self.root).move(source, target)
+        edited = CG.Folder(self.root)
+        edited.edit("calc.py", "a - b", "a + b")
+        with self.assertRaisesRegex(CG.CodeError, "already proposed"):
+            edited.move("calc.py", "other.py")
+
+    def test_commands_get_a_clean_environment_and_end_with_what_they_started(self):
+        secrets = {"SAMPLE_API_KEY": "x", "TM_HUB_PASSWORD": "x", "MY_TOKEN": "x", "SAMPLE_PLAIN": "kept"}
+        with patch.dict(os.environ, secrets):
+            env = CG.environment()
+        self.assertEqual([k for k in secrets if k in env], ["SAMPLE_PLAIN"])
+        self.assertEqual((env["GIT_TERMINAL_PROMPT"], env["DAYFRAME_ASSISTANT"]), ("0", "1"))
+        # A program the shell starts would keep the output open; the time limit ends it too.
+        sleep = "'%s' -c 'import time; time.sleep(60)'" % sys.executable
+        command = ("& " + sleep) if sys.platform == "win32" else sleep
+        started = time.monotonic()
+        done = CG.run({"folder": str(self.root), "command": command, "timeout": 5})
+        self.assertTrue(done["timed_out"])
+        self.assertIsNone(done["exit"])
+        self.assertLess(time.monotonic() - started, 30)
+        # One command at a time, and Stop ends it.
+        results = {}
+        worker = threading.Thread(
+            target=lambda: results.update(
+                CG.run({"folder": str(self.root), "command": command, "timeout": 120}, "job")
+            )
+        )
+        worker.start()
+        for _ in range(200):
+            if CG.running():
+                break
+            time.sleep(0.05)
+        with self.assertRaisesRegex(CG.CodeError, "still running"):
+            CG.run({"folder": str(self.root), "command": "echo hi"})
+        self.assertTrue(CG.stop("job"))
+        worker.join(30)
+        self.assertTrue(results["stopped"])
+        self.assertFalse(results["timed_out"])
+        self.assertFalse(CG.stop("job"))
+        self.assertFalse(CG.running())
+
     def test_commands_run_in_the_folder(self):
         done = CG.run({"folder": str(self.root), "command": "echo hello", "timeout": 60})
         self.assertEqual((done["exit"], done["timed_out"]), (0, False))
@@ -149,6 +238,9 @@ class FolderTests(unittest.TestCase):
         self.assertIn("+    return a + b", self.folder.git("diff")["text"])
         self.assertIn("Start", self.folder.git("log")["text"])
         self.assertIn("return a - b", self.folder.git("show", rev="HEAD:calc.py")["text"])
+        self.assertIn("Test", self.folder.git("blame", "calc.py")["text"])
+        with self.assertRaisesRegex(CG.CodeError, "needs the path"):
+            self.folder.git("blame")
         for rev in ("--output=x", "-p", "a b"):
             with self.assertRaisesRegex(CG.CodeError, "revision"):
                 self.folder.git("diff", rev=rev)
@@ -190,6 +282,10 @@ class AssistantCodingTests(unittest.TestCase):
         A.run_tool(ctx, "write_file", {"path": "calc.py", "content": "x = 1\n"})
         command = A.run_tool(ctx, "run_shell", {"command": "python -m unittest", "timeout": 9999})
         self.assertIn("waiting", command["status"])
+        A.run_tool(ctx, "move_file", {"path": "pkg", "to": "lib/pkg"})
+        self.assertIn(
+            "already proposed", A.run_tool(ctx, "move_file", {"path": "calc.py", "to": "x.py"})["error"]
+        )
         summaries = [p["summary"] for p in ctx.proposals]
         self.assertEqual(
             summaries,
@@ -198,10 +294,13 @@ class AssistantCodingTests(unittest.TestCase):
                 "Create test_calc.py (+1 −0)",
                 "Rewrite calc.py (+1 −6)",
                 "Run in " + self.root.resolve().name + ": python -m unittest",
+                "Move pkg to lib/pkg",
             ],
         )
-        self.assertEqual([p["method"] for p in ctx.proposals], ["code.change"] * 3 + ["code.run"])
-        self.assertEqual(ctx.proposals[-1]["payload"]["timeout"], CG.MAX_RUN_TIMEOUT)
+        self.assertEqual(
+            [p["method"] for p in ctx.proposals], ["code.change"] * 3 + ["code.run", "code.change"]
+        )
+        self.assertEqual(ctx.proposals[3]["payload"]["timeout"], CG.MAX_RUN_TIMEOUT)
         self.assertTrue(ctx.proposals[0]["diff"].startswith("--- a/calc.py"))
         # Nothing on disk changed: every change waits for the owner.
         self.assertEqual((self.root / "calc.py").read_text(), CALC)
@@ -314,6 +413,10 @@ class CodingWindowTests(unittest.TestCase):
         self.assertEqual(edit["status"], "applied")
         self.assertEqual(command["status"], "pending")
         self.assertIn("a + b", (self.project / "calc.py").read_text())
+        # Safe mode: the banner says so, and the command's card shows where and how it runs.
+        self.assertIsNotNone(self.w.findChild(QLabel, "codingSafeMode"))
+        texts = [w.text() for w in self.w.findChildren(QLabel) if w.isVisible()]
+        self.assertTrue([t for t in texts if t.startswith("Runs in ") and "tokens and passwords" in t])
         self.w.apply_proposal(command["id"])
         self.wait(lambda: self.w.current_chat()["proposals"][-1]["status"] != "running")
         ran = self.w.current_chat()["proposals"][-1]
@@ -321,6 +424,12 @@ class CodingWindowTests(unittest.TestCase):
         self.assertEqual(ran["run"]["exit"], 0)
         self.assertIn("checked", ran["run"]["output"])
         self.assertIn("checked", A.proposal_notes(A.shown_proposals(self.w.current_chat())))
+        # A card left running (DayFrame closed during the command) can be cleared with Stop.
+        ran["status"] = "running"
+        self.w.stop_code_run(ran)
+        self.settle()
+        self.assertEqual(ran["status"], "failed")
+        ran["status"] = "applied"
 
         self.w.undo_proposal(edit["id"])
         self.settle()
