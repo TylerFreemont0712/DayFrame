@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.1 — 2026-12-10
+
 - Meetings from Outlook: with Settings › Integrations › Meetings from Outlook on, DayFrame reads classic Outlook's calendar on this computer every 15 minutes (or now, with Import from Outlook on the Calendar page) and keeps this week's and the next four weeks' meetings in the calendar as Meeting tickets. Meetings you already entered are matched instead of doubled, reschedules and cancellations follow, and labels named in a meeting's title or Outlook categories join its ticket, with the codes earlier meetings of the same title had. A meeting that ended goes on the timesheet by itself when those rules decide its PJCD and 業務CD (Ctrl+Z undoes it); the rest wait in Book past events or for the local AI's suggestions. Only titles, times, places and categories are read.
 - Coding space in safe mode: the local AI reads everything in its folder (build and tool folders included, files up to 20 MB, UTF-16 and Shift-JIS files kept in their encoding), moves and renames files and folders, and reads git blame. Commands still wait for Run: they now run one at a time without the environment's tokens and passwords, may take up to 30 minutes, show where they run before you start them, and Stop (or the time limit) ends everything they started.
 - Fill each worked day on the Timesheet to its hours: with General work's PJCD and 業務CD set, its row takes what is left of the day's scheduled hours (7.5 on a 09:30–18:00 day) after meetings, leave and other work, so a one-hour meeting leaves 6.5 h of General work. Overtime shows only on days marked Working late. Fill days to their hours on the Timesheet switches it off, and the assistant's timesheet shows the same.
