@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPalette
 from PySide6.QtWidgets import QApplication
 import qtawesome as qta
 from ..core.palettes import (
+    contrast,
     CUSTOM,
     LEGACY_THEMES,
     THEMES,
@@ -121,6 +122,21 @@ def mix(a, b, share):
         round(first.green() + (second.green() - first.green()) * share),
         round(first.blue() + (second.blue() - first.blue()) * share),
     ).name()
+
+
+def glow(accent, bg):
+    """A second hue for accents that shade from one color into another (Aurora): the accent
+    turned about 50 degrees round the color wheel, kept as readable on the background."""
+    color = QColor(accent)
+    hue, saturation, value, _ = color.getHsvF()
+    if hue < 0:  # grey has no hue to turn
+        return accent
+    turned = QColor.fromHsvF((hue - 0.14) % 1.0, saturation, value).name()
+    for share in (0.0, 0.25, 0.5, 0.75, 1.0):
+        candidate = mix(turned, accent, share)
+        if contrast(candidate, bg) >= 4.0:
+            return candidate
+    return accent
 
 
 # Small marks drawn by the style sheet: (width, height, SVG body with {color}).
@@ -254,6 +270,8 @@ def apply_theme(settings):
     c["strong_line"] = mix(c["line"], c["text"], 0.3)
     c["hover_fill"] = mix(c["button"], c["text"], 0.08)
     c["accent_hover"] = mix(c["accent"], c["text"], 0.2)
+    c["glow"] = glow(c["accent"], c["bg"])
+    c["rail_glow"] = mix(c["rail"], c["glow"], 0.14)
     pad = DENSITY_PADDING.get(settings.get("density", "compact"), 3)
     # The Assistant's coding mode has a colour of its own, apart from the accent (D-116).
     c["code"] = "#b794f6" if c["dark"] else "#6f42c1"
@@ -473,6 +491,35 @@ PROFILE_RULES = {
     QFrame#focusPanel { border:2px solid %(accent)s; }
     QTabBar::tab { border-radius:9px; margin-right:3px; padding:5px 12px; }
     QLabel#badge,QLabel#count { padding:1px 7px; }
+    """,
+    # Washi: calm paper. Rows are ruled by hairlines instead of boxed, tabs are underlined
+    # and the focus bar carries the accent like a seal at its edge.
+    "washi": """
+    QFrame#masthead { background:%(panel)s; }
+    QFrame#taskRow { border:0; border-bottom:1px solid %(soft_line)s; border-radius:0; background:transparent; }
+    QFrame#taskRow:hover { background:%(panel)s; }
+    QFrame#focusPanel { background:%(panel)s; border:1px solid %(soft_line)s; border-left:3px solid %(accent)s; }
+    QTabBar::tab { background:transparent; border:0; border-bottom:2px solid transparent; padding:5px 12px; }
+    QTabBar::tab:selected { border-bottom:2px solid %(accent)s; }
+    QLabel#heading { letter-spacing:1px; }
+    QLabel#badge,QLabel#count { border-radius:8px; padding:1px 6px; }
+    QHeaderView::section { background:%(panel)s; }
+    """,
+    # Aurora: accents shade from the accent into a second hue; the rail and the focus bar
+    # glow faintly, rows float flat until the pointer is over them.
+    "aurora": """
+    QWidget#navigationRail { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 %(rail)s, stop:1 %(rail_glow)s); }
+    QFrame#masthead { background:%(bg)s; }
+    QPushButton#accent { background:qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 %(accent)s, stop:1 %(glow)s); border:0; }
+    QPushButton#accent:hover { background:qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 %(accent_hover)s, stop:1 %(glow)s); }
+    QFrame#focusPanel { background:qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 %(raised)s, stop:1 %(panel)s); border:1px solid %(accent)s; }
+    QFrame#homeStat,QFrame#statTile { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 %(raised)s, stop:1 %(panel)s); }
+    QFrame#taskRow { border:1px solid transparent; background:%(panel)s; }
+    QFrame#taskRow:hover { border-color:%(line)s; }
+    QPushButton:checked,QToolButton:checked { background:%(raised)s; }
+    QTabBar::tab { background:transparent; border:0; border-bottom:2px solid transparent; padding:5px 12px; }
+    QTabBar::tab:selected { border-bottom:2px solid %(glow)s; }
+    QScrollBar::handle:hover { background:%(accent)s; }
     """,
     # Editor: monospace identifiers, editor-style tabs and a gutter line on rows.
     "editor": """

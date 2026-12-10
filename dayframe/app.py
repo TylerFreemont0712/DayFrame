@@ -173,7 +173,7 @@ def main():
                 window.build_shell()
                 window.navigate("Today")
                 grab("native-light")
-                for theme in ("terminal", "studio", "nord", "catppuccin", "editor"):
+                for theme in ("terminal", "studio", "nord", "catppuccin", "editor", "washi", "aurora"):
                     window.store.settings({"theme": theme})
                     apply_theme(window.store.settings())
                     window.build_shell()

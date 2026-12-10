@@ -64,6 +64,20 @@ class PaletteTests(unittest.TestCase):
                     self.assertGreaterEqual(contrast(c["bg"], c["accent"]), 4.0)
                     self.assertGreaterEqual(contrast(c["danger"], c["panel"]), 4.0)
 
+    def test_aurora_shades_its_accent_into_a_readable_second_hue(self):
+        from PySide6.QtWidgets import QApplication
+
+        from dayframe.ui.theme import glow
+
+        QApplication.instance() or QApplication([])
+        for key, _ in schemes("aurora"):
+            c = scheme_colors("aurora", key)
+            with self.subTest(scheme=key):
+                second = glow(c["accent"], c["bg"])
+                self.assertNotEqual(second, c["accent"])
+                self.assertGreaterEqual(contrast(c["bg"], second), 4.0)
+        self.assertEqual(glow("#808080", "#000000"), "#808080")
+
     def test_theme_color_validation(self):
         self.assertTrue(valid_theme_colors({}))
         self.assertTrue(valid_theme_colors({"terminal": "green", "light": "clay"}))

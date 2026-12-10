@@ -501,8 +501,135 @@ THEMES = {
             ),
         ),
     },
+    # Washi: rice paper, sumi ink and a vermilion seal; hairline rows and Yu Gothic, which
+    # sets Japanese and English text alike.
+    "washi": {
+        "label": "Washi",
+        "base": {
+            "bg": "#f4f0e8",
+            "panel": "#fbf9f4",
+            "raised": "#ebe5d9",
+            "line": "#cfc6b5",
+            "text": "#2a2724",
+            "muted": "#6b6358",
+            "accent": "#b8432f",
+            "danger": "#8f2d56",
+            "rail": "#e9e2d4",
+            "radius": 6,
+            "mode": "washi",
+            "font_win": "Yu Gothic UI",
+            "font_linux": "Noto Sans CJK JP",
+            "heading": "Yu Gothic UI",
+            "weight": 700,
+        },
+        "schemes": (
+            ("shu", "Shu (vermilion)", {}),
+            ("ai", "Ai (indigo)", {"accent": "#2f5a8c", "danger": "#a3333d"}),
+            ("matcha", "Matcha", {"accent": "#4f6b2a", "danger": "#a8322a"}),
+            (
+                "sakura",
+                "Sakura",
+                {
+                    "bg": "#f7f0f0",
+                    "panel": "#fdf9f9",
+                    "raised": "#efe3e4",
+                    "line": "#d9c4c7",
+                    "text": "#2d2427",
+                    "muted": "#735f65",
+                    "accent": "#b4446c",
+                    "danger": "#a33a2a",
+                    "rail": "#efe4e5",
+                },
+            ),
+            (
+                "sumi",
+                "Sumi (ink, dark)",
+                {
+                    "bg": "#1b1a18",
+                    "panel": "#24221f",
+                    "raised": "#302d29",
+                    "line": "#4a4540",
+                    "text": "#efe9df",
+                    "muted": "#b5ab9c",
+                    "accent": "#e2694f",
+                    "danger": "#e88aa6",
+                    "rail": "#141311",
+                },
+            ),
+        ),
+    },
+    # Aurora: night-blue depths with accents that shade into a second hue (derived from the
+    # accent, so every scheme and custom color gets one), on buttons, the focus bar and the rail.
+    "aurora": {
+        "label": "Aurora",
+        "base": {
+            "bg": "#0d1120",
+            "panel": "#141a2e",
+            "raised": "#1d2540",
+            "line": "#2e3a5f",
+            "text": "#e9edff",
+            "muted": "#a3acd0",
+            "accent": "#8fa2ff",
+            "danger": "#ff95a8",
+            "rail": "#090c18",
+            "radius": 9,
+            "mode": "aurora",
+            "font_win": "Segoe UI Variable Text",
+            "font_linux": "Noto Sans",
+            "heading": "Segoe UI Variable Display",
+            "weight": 650,
+        },
+        "schemes": (
+            ("borealis", "Borealis", {}),
+            (
+                "nebula",
+                "Nebula",
+                {
+                    "bg": "#120e22",
+                    "panel": "#1a1430",
+                    "raised": "#251d44",
+                    "line": "#3d3166",
+                    "text": "#f0eaff",
+                    "muted": "#b2a6d6",
+                    "accent": "#c39bff",
+                    "danger": "#ff97b8",
+                    "rail": "#0b0817",
+                },
+            ),
+            (
+                "lagoon",
+                "Lagoon",
+                {
+                    "bg": "#08161a",
+                    "panel": "#0e2026",
+                    "raised": "#163039",
+                    "line": "#285059",
+                    "text": "#e3fbf7",
+                    "muted": "#98c4bf",
+                    "accent": "#4fe0c8",
+                    "danger": "#ff9a9a",
+                    "rail": "#050f12",
+                },
+            ),
+            (
+                "sunset",
+                "Sunset",
+                {
+                    "bg": "#170f19",
+                    "panel": "#21152a",
+                    "raised": "#2e1f3a",
+                    "line": "#4a3358",
+                    "text": "#fbeef3",
+                    "muted": "#cdb0c4",
+                    "accent": "#ffa27a",
+                    "danger": "#ff8fb0",
+                    "rail": "#100a12",
+                },
+            ),
+        ),
+    },
 }
-THEME_ORDER = ("graphite", "terminal", "light", "studio", "nord", "catppuccin", "editor")
+THEME_ORDER = ("graphite", "terminal", "light", "studio", "nord", "catppuccin", "editor", "washi", "aurora")
 THEME_IDS = THEME_ORDER + ("system",)
 # Theme ids saved by earlier versions.
 LEGACY_THEMES = {"amber": "terminal"}
