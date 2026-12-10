@@ -406,13 +406,21 @@ class TextView(QTextBrowser):
         self.cursor_mark = False
 
     def fit(self, size=None):
+        # A view as tall as its text never needs its own scroll bar; one that came and went
+        # would change the width the text wraps at, and with it the height.
+        bar = Qt.ScrollBarAsNeeded if self.max_height else Qt.ScrollBarAlwaysOff
+        if self.verticalScrollBarPolicy() != bar:
+            self.setVerticalScrollBarPolicy(bar)
         document = self.document()
         width = self.viewport().width()
         # Setting the width lays the whole text out again, so only when it changed.
         if width > 20 and abs(document.textWidth() - width) > 0.5:
             document.setTextWidth(width)
-            size = None
-        height = int((size if size is not None else document.size()).height()) + 4
+        # Not the size documentSizeChanged passes in: Qt lays a long text out in stages and
+        # reports the height of the part done so far. Going by it the view shrank, its scroll
+        # bar came, the text wrapped again and the view grew back, over and over, and the
+        # window stopped responding. document.size() finishes the layout first.
+        height = int(document.size().height()) + 4
         if self.max_height:
             height = min(height, self.max_height)
         if height != self.height():

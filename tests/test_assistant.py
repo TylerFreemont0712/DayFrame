@@ -1626,6 +1626,60 @@ class ThinkingViewTests(unittest.TestCase):
 
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_a_long_answer_settles_at_its_full_height(self):
+        # Qt lays a long answer out in stages. The view used to follow the partial heights it
+        # reported, so its scroll bar came and went and the text wrapped again, without end:
+        # the window stopped responding whenever the chat was opened.
+        from PySide6.QtCore import QEvent, QObject, QSizeF
+        from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
+
+        from dayframe.ui.views.thinking import TextView
+
+        class Resizes(QObject):
+            count = 0
+
+            def eventFilter(self, watched, event):
+                if event.type() == QEvent.Resize:
+                    Resizes.count += 1
+                return False
+
+        text = "A made-up glossary.\n\n" + "\n\n".join(
+            "## Part %d\n\n" % part
+            + "\n".join(
+                "- **Term %d.%d** — an explanation long enough to wrap onto a second line in a "
+                "narrow view, with a little more after it." % (part, n)
+                for n in range(14)
+            )
+            for part in range(12)
+        )
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        holder = QWidget()
+        layout = QVBoxLayout(holder)
+        view = TextView(text, markdown=True, name="answerText")
+        layout.addWidget(view)
+        layout.addStretch()
+        area.setWidget(holder)
+        area.resize(880, 600)
+        area.show()
+        counter = Resizes()
+        view.installEventFilter(counter)
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline:
+            self.app.processEvents()
+        Resizes.count = 0
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline:
+            self.app.processEvents()
+        self.assertEqual(Resizes.count, 0)
+        full = int(view.document().size().height()) + 4
+        self.assertEqual(view.height(), full)
+        self.assertFalse(view.verticalScrollBar().isVisible())
+        # A height reported part way through a layout is not followed.
+        view.fit(QSizeF(view.width(), 40))
+        self.assertEqual(view.height(), full)
+        area.close()
+
     def test_long_thinking_streams_without_growing_or_slowing(self):
         from PySide6.QtWidgets import QWidget
 
