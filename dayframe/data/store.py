@@ -19,6 +19,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 from ..core import domain as D
 from ..core import map_layout as ML
+from ..core import meeting_import as MI
 from ..core import planning as P
 from ..core import preferences
 from ..core import workhours as WH
@@ -1139,6 +1140,96 @@ class Store:
                     completed.append(ticket["id"])
         return completed
 
+    # Meetings from Outlook (D-119) -----------------------------------------------------------
+
+    def _rule_snapshot(self):
+        """The records the import and the code rules read, shaped like snapshot()'s lists but
+        with Trash records as stored (deleted_at set, not marked archived)."""
+        return {
+            "settings": self.settings(),
+            **{kind: self.list(kind) for kind in ("event", "ticket", "project", "workcode")},
+            "entry": [e for e in self.list("entry") if not e["archived"]],
+        }
+
+    def import_meetings(self, meetings, first, last, now_ms=None):
+        """Bring meetings read for the dates first..last (ISO, last exclusive) into the calendar
+        as core.meeting_import plans it, in one transaction. A new meeting becomes an event and
+        the ticket it is, in the Calendar project, with the labels and codes the rules give.
+        Returns the event ids under "created", "linked", "updated", "restored" and "removed",
+        and under "skipped" {"title", "reason"} for meetings that could not be applied."""
+        now_ms, now, _zone = self._local_now(now_ms)
+        result = {key: [] for key in ("created", "linked", "updated", "restored", "removed", "skipped")}
+        names = {"create": "created", "link": "linked", "update": "updated", "restore": "restored"}
+        with self.atomic():
+            rules = self._rule_snapshot()
+            for op in MI.plan(rules, meetings, first, last, now):
+                try:
+                    # One meeting that cannot be applied leaves the others to go ahead.
+                    with self.atomic():
+                        result[names.get(op["op"], "removed")].append(self._apply_meeting(rules, op))
+                except ValueError as exc:
+                    title = (op.get("meeting") or {}).get("title", "")
+                    result["skipped"].append({"title": title, "reason": str(exc)})
+                rules["ticket"] = self.list("ticket")
+        return result
+
+    def _apply_meeting(self, rules, op):
+        """Apply one step of an import plan; returns the event's id."""
+        if op["op"] == "remove":
+            event = self.read("event", op["event"])
+            link = {**MI.link_of(event), "removed": True}
+            self._save("event", {"id": event["id"], "details": {**event["details"], MI.LINK: link}})
+            self.delete_record("event", event["id"])
+            return event["id"]
+        meeting = op["meeting"]
+        if op["op"] == "create":
+            event = MI.new_event(meeting)
+            event["ticket_id"] = self._new_meeting_ticket(rules, event, meeting)["id"]
+            return self._save("event", event)["id"]
+        if op["op"] == "restore":
+            self.restore_record("event", op["event"])
+        before = self.read("event", op["event"])
+        patch = op.get("patch") or {}
+        if op["op"] == "link":
+            patch = {"details": {**before["details"], MI.LINK: MI.snapshot_of(meeting)}}
+        event = self._save("event", {"id": before["id"], **patch}) if patch else before
+        self._event_ticket_follows(before, event)
+        self._meeting_ticket(rules, event, meeting)
+        return event["id"]
+
+    def _new_meeting_ticket(self, rules, event, meeting):
+        draft = WC.work_ticket(rules, "event", event)
+        fields = MI.ticket_patch(rules, draft, meeting)
+        # _event_ticket_for adds the Meeting label as the owner's tickets spell it.
+        key = D.MEETING_LABEL.casefold()
+        fields["labels"] = [x for x in fields.get("labels", []) if x.casefold() != key]
+        return self._event_ticket_for(event, "", fields)
+
+    def _meeting_ticket(self, rules, event, meeting):
+        """Give an imported event's ticket the labels and codes the rules find; a work event
+        that is not a ticket yet becomes one."""
+        if event["event_type"] not in D.TICKET_EVENT_TYPES:
+            return
+        ticket = self.read("ticket", event["ticket_id"]) if event["ticket_id"] else None
+        if ticket and not ticket["deleted_at"]:
+            patch = MI.ticket_patch(rules, ticket, meeting)
+            if patch:
+                self.command("ticket.save", {"id": ticket["id"], **patch})
+            return
+        made = self._new_meeting_ticket(rules, event, meeting)
+        self._save("event", {"id": event["id"], "ticket_id": made["id"]})
+
+    def book_imported_meetings(self, now_ms=None):
+        """Put imported meetings that ended this week on the timesheet when the rules decide
+        both their codes (D-119), as work.complete_many does; the rest wait in Book past
+        events. Returns complete_many's {"done", "skipped"}."""
+        now_ms, now, _zone = self._local_now(now_ms)
+        with self.atomic():
+            events = MI.to_book(self._rule_snapshot(), now, MI.book_from(now.date()))
+            if not events:
+                return {"done": [], "skipped": []}
+            return self.complete_many([{"kind": "event", "id": e["id"]} for e in events], now_ms)
+
     def make_event_tickets(self, ids=None, project_id=""):
         """Turn work events that are not tickets yet into tickets (all of them, or those in
         ids). Events that have already ended become Complete tickets, finished when they ended.
@@ -2015,6 +2106,22 @@ class Store:
                 return len(p["made"])
             if method == "event.complete_ended":
                 return self.complete_ended_events(p.get("now"))
+            if method == "event.import":
+                return self.import_meetings(p["meetings"], p["first"], p["last"], p.get("now"))
+            if method == "event.book_imported":
+                return self.book_imported_meetings(p.get("now"))
+            if method == "event.unbook_imported":
+                # Undo for event.book_imported. The meetings are held, so the next check does
+                # not book them again; Book past events still can.
+                for done in reversed(p["done"]):
+                    self.uncomplete_work(done)
+                for done in p["done"]:
+                    event = self.read("event", done["id"])
+                    link = MI.link_of(event) if event else None
+                    if link:
+                        details = {**event["details"], MI.LINK: {**link, "hold": True}}
+                        self._save("event", {"id": event["id"], "details": details})
+                return len(p["done"])
             if method == "file.add":
                 return self._add_file(p)
             if method == "file.add_many":

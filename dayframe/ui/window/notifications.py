@@ -86,6 +86,8 @@ class NotificationsMixin:
             r for r in found if self.store.add_notice(r["id"], "reminder", r["title"], r["body"], r["target"])
         ]
         self.complete_ended_events(now_ms)
+        self.book_imported_meetings(now_ms)
+        self.auto_import_meetings()
         # The check time is a device preference: it never syncs and writes no outbox row.
         self.store.settings({"remindersCheckedAt": now_ms})
         settings["remindersCheckedAt"] = now_ms

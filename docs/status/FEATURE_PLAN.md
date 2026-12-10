@@ -348,7 +348,7 @@ MSAL for Python as a public client, using the Windows account broker where avail
 
 ### If IT says no
 
-- Calendar: read classic Outlook's calendar through COM on Windows (not available with the new Outlook), or subscribe to a published ICS link if the tenant allows publishing.
+- Calendar: read classic Outlook's calendar through COM on Windows (not available with the new Outlook), or subscribe to a published ICS link if the tenant allows publishing. Delivered for the calendar as D-119 (meetings from classic Outlook), without waiting for IT's answer; the Graph route stays open.
 - Pings: there is no supported way to read Teams messages without Graph. Leave pings to Teams' own notifications.
 - Not used under any answer: scraping the Teams web client, or borrowing Microsoft's own app ids to avoid consent.
 

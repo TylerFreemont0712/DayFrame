@@ -50,6 +50,11 @@ class CalendarPage:
                 "Make the %s that are not tickets yet into tickets (D-110)" % plural(waiting, "work event")
             )
             self.page_header.layout().addWidget(tie)
+        if self.outlook_on():
+            outlook = button("Import from Outlook", lambda: self.import_meetings(), "sync-alt")
+            outlook.setObjectName("importOutlook")
+            outlook.setToolTip("Read classic Outlook's calendar now; it is also read every 15 minutes")
+            self.page_header.layout().addWidget(outlook)
         past = len(self.bookable_events())
         if past:
             book = button(

@@ -98,6 +98,10 @@ DEFAULTS = {
     "generalTaskCode": "",
     # With General work's codes set, its timesheet row fills each worked day to its hours (D-117).
     "timesheetFill": True,
+    # Meetings from classic Outlook on this computer (D-119), and booking the ended ones whose
+    # codes the rules decide.
+    "outlookImport": False,
+    "outlookAutoBook": True,
     # Map view per project on this device: collapsed and hidden section ids.
     "mapCollapsed": {},
     "mapHidden": {},
@@ -218,6 +222,9 @@ def validate(patch):
             raise ValueError("Invalid work code.")
     if "timesheetFill" in patch and not isinstance(patch["timesheetFill"], bool):
         raise ValueError("Invalid timesheet switch.")
+    for key in ("outlookImport", "outlookAutoBook"):
+        if key in patch and not isinstance(patch[key], bool):
+            raise ValueError("Invalid Outlook switch.")
     if "receiptsEnabled" in patch and not isinstance(patch["receiptsEnabled"], bool):
         raise ValueError("Invalid receipts switch.")
     if "rakurakuUrl" in patch and not _web_address(patch["rakurakuUrl"]):

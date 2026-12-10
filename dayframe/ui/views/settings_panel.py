@@ -30,6 +30,7 @@ from ...integrations import assistant as AI
 from ...integrations import llm
 from ...integrations import trace as T
 from ...integrations import locforge as LF
+from ...integrations import outlook as OL
 from ...integrations import web as WEB
 from ...core import preferences as PREFS
 from ...core import receipts as RC
@@ -148,7 +149,8 @@ class SettingsPanel(QWidget):
             "integrations",
             "Integrations",
             "plug",
-            "Notifications and reminders, receipts, translation with LocForge and the local AI.",
+            "Notifications and reminders, meetings from Outlook, receipts, translation with LocForge and the "
+            "local AI.",
         ),
         ("account", "Account", "user", "Manage your local password and sign-in."),
     )
@@ -820,10 +822,71 @@ class SettingsPanel(QWidget):
             )
         )
 
+        if OL.available():
+            self.build_outlook(body)
         self.build_receipts(body)
         self.build_translation(body)
         self.build_notes(body)
         self.build_local_ai(body)
+
+    def build_outlook(self, body):
+        """Meetings from classic Outlook (D-119): on or off, booking ended meetings, and how
+        the last read went."""
+        settings = self.window.data["settings"]
+        layout, form = self.form(body, "Meetings from Outlook")
+        enabled = self.field(form, "", "outlookImport", QCheckBox("Import meetings from classic Outlook"))
+        enabled.setChecked(settings["outlookImport"])
+        book = self.field(
+            form,
+            "",
+            "outlookAutoBook",
+            QCheckBox("Book ended meetings whose codes the rules decide"),
+        )
+        book.setChecked(settings["outlookAutoBook"])
+        state = label(self.window.outlook_state or "Not read yet since DayFrame opened.", "muted")
+        state.setObjectName("outlookState")
+        state.setWordWrap(True)
+        layout.addWidget(state)
+        for text in (
+            "While DayFrame is open it reads classic Outlook's calendar every 15 minutes, from this "
+            "week's Sunday to four weeks ahead. It reads each meeting's title, times, place and "
+            "categories only, never its message, attendees or join link, and signs in nowhere. A "
+            "closed Outlook is started in the background and closed again. The new Outlook cannot be "
+            "read this way.",
+            "Each meeting becomes a Meeting ticket in the Calendar project, or joins an event you "
+            "already entered for it. Labels that book work codes join it when the title names them "
+            "(ACME in “[ACME] Review”) or they are among its Outlook categories, and a meeting "
+            "with the same title as earlier ones gets their codes. Outlook's changes follow unless "
+            "you changed that field yourself; a cancelled meeting still to come goes to the Trash.",
+            "A meeting that ended this week goes on the timesheet by itself when its labels, "
+            "project or earlier meetings decide both codes; the others wait in Book past events, "
+            "or the local AI can propose their codes as cards you apply. Booked meetings come out "
+            "of General work's fill.",
+        ):
+            layout.addWidget(label(text, "muted"))
+        body.addWidget(
+            row(
+                button("Apply Outlook settings", self.apply_outlook, "check", True),
+                button("Import now", lambda: self.window.import_meetings(), "sync-alt"),
+                None,
+            )
+        )
+        body.addWidget(
+            row(button("Ask the local AI about the rest", self.window.ask_about_meetings, "robot"), None)
+        )
+
+    def apply_outlook(self):
+        turned_on = (
+            self.fields["outlookImport"].isChecked() and not self.window.data["settings"]["outlookImport"]
+        )
+        self.save_preferences(
+            {
+                "outlookImport": self.fields["outlookImport"].isChecked(),
+                "outlookAutoBook": self.fields["outlookAutoBook"].isChecked(),
+            }
+        )
+        if turned_on:
+            self.window.import_meetings()
 
     def build_receipts(self, body):
         settings = self.window.data["settings"]

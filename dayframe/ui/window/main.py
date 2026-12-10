@@ -35,6 +35,7 @@ from .assistant import AssistantPage
 from .translate import TranslatePage
 from .workcodes import WorkCodesMixin
 from .trash import TrashMixin
+from .meetings import MeetingsMixin
 from .notes import NotesPage
 
 
@@ -65,6 +66,7 @@ class DayFrame(
     NotificationsMixin,
     WorkClockMixin,
     TrashMixin,
+    MeetingsMixin,
     QMainWindow,
 ):
     def __init__(self, store):

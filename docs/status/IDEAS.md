@@ -44,7 +44,7 @@ Why: recurring kinds of work (release checklists, bug triage, weekly chores) cur
 - **proposed** Attachments of any file type stored in the database and synced in chunks.
 - **proposed** Ticket templates (idea 3 above) with a Translation ticket kind.
 - **proposed** A Translate page below Code that drives LocForge through its JSON CLI.
-- **proposed** Microsoft Teams calendar layer, ping notifications and local-AI summaries, subject to the company allowing a Graph app.
+- **proposed** Microsoft Teams calendar layer, ping notifications and local-AI summaries, subject to the company allowing a Graph app. Meetings themselves already come in from classic Outlook (D-119); Graph would add attendees, join links and pings.
 - **proposed** A device-only Receipts section: store receipt files and details, copy fields and drag files into the 楽楽精算 web page by hand. DayFrame never talks to 楽楽精算.
 - **proposed** Desktop notifications and the planned reminders (D-028) as one mechanism.
 
