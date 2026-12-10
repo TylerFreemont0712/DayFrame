@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.2 — 2026-12-10
+
 - The assistant reads PowerPoint, Word and Excel files a ticket links on disk at any size: it opens them in place and reads only their text, so a 150 MB deck full of pictures or video no longer stops at the 64 MB limit (which stays for other linked files).
 
 ## 0.9.1 — 2026-12-10
