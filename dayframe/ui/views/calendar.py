@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QStyle,
 )
+from ..scenery import ground, veil
 from ..theme import CURRENT as C
 from ..widgets import label, button, row, combo
 from ...core import planning as P, domain as D
@@ -143,6 +144,7 @@ class MonthGrid(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        veil(p, self.rect())
         self.regions = []
         weeks = self.weeks()
         items = P.items_between(self.window.data, weeks[0][0], weeks[-1][-1])
@@ -428,7 +430,7 @@ class WeekHeader(QWidget):
         left = self.week.gutter
         width = (self.width() - left) / 7
         today = D.day_key(self.week.window.data["settings"]["timezone"])
-        p.fillRect(self.rect(), QColor(C["panel"]))
+        p.fillRect(self.rect(), ground("panel"))
         for n in range(7):
             day = self.week.start + timedelta(days=n)
             x = left + n * width
@@ -563,7 +565,7 @@ class WeekCanvas(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         self.regions = []
-        p.fillRect(self.rect(), QColor(C["bg"]))
+        p.fillRect(self.rect(), ground("bg", 150))
         gutter = self.week.gutter
         width = (self.width() - gutter) / 7
         today = D.day_key(self.week.window.data["settings"]["timezone"])

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A new Ukiyo-e theme that goes all out: the window becomes a woodblock print, all drawn by DayFrame itself in the theme's colors. Aged washi paper, a sky shaded from the top, a red sun, plovers, a distant Fuji and a great breaking wave with clawed foam stand behind the pages; the navigation rail is indigo seigaiha with a vermilion seal; the top bar carries a title slip naming the page in Japanese with today's date in kanji. Pages keep their content on near-opaque paper so everything stays readable. Schemes: Ai-zuri (Prussian blue), Matsu (pine and jade), Sumi-e (ink wash) and Yoru, a night print.
+
 ## 0.9.3 — 2026-12-10
 
 - Fixed the Assistant page freezing DayFrame after some long answers, and again each time that chat was opened: the answer's height kept following Qt's half-finished layout, so it never stopped resizing.

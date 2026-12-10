@@ -124,6 +124,12 @@ def mix(a, b, share):
     ).name()
 
 
+def rgba(color, alpha):
+    """A style sheet rgba() of a #rrggbb color with alpha from 0 to 255."""
+    q = QColor(color)
+    return "rgba(%d,%d,%d,%d)" % (q.red(), q.green(), q.blue(), alpha)
+
+
 def glow(accent, bg):
     """A second hue for accents that shade from one color into another (Aurora): the accent
     turned about 50 degrees round the color wheel, kept as readable on the background."""
@@ -203,6 +209,8 @@ def _fonts(c, settings):
     ui = pick_font(settings.get("fontFamily"), *own, *UI_FALLBACKS)
     if c["mode"] == "paper" and not windows:
         heading_own = ("DejaVu Serif", c["heading"])
+    elif c["mode"] == "ukiyoe" and not windows:
+        heading_own = ("Noto Serif CJK JP", c["heading"]) + own
     elif c["mode"] in ("terminal", "editor"):
         heading_own = (c["heading"],) + MONO_FALLBACKS
     else:
@@ -272,6 +280,11 @@ def apply_theme(settings):
     c["accent_hover"] = mix(c["accent"], c["text"], 0.2)
     c["glow"] = glow(c["accent"], c["bg"])
     c["rail_glow"] = mix(c["rail"], c["glow"], 0.14)
+    # See-through surfaces for themes that paint art behind the pages (Ukiyo-e).
+    c["veil"] = rgba(c["panel"], 218)
+    c["veil_soft"] = rgba(c["panel"], 175)
+    c["veil_raised"] = rgba(c["raised"], 210)
+    c["wash"] = rgba(c["bg"], 105)
     pad = DENSITY_PADDING.get(settings.get("density", "compact"), 3)
     # The Assistant's coding mode has a colour of its own, apart from the accent (D-116).
     c["code"] = "#b794f6" if c["dark"] else "#6f42c1"
@@ -520,6 +533,38 @@ PROFILE_RULES = {
     QTabBar::tab { background:transparent; border:0; border-bottom:2px solid transparent; padding:5px 12px; }
     QTabBar::tab:selected { border-bottom:2px solid %(glow)s; }
     QScrollBar::handle:hover { background:%(accent)s; }
+    """,
+    # Ukiyo-e: a woodblock print painted behind the window (ui/scenery.py). Surfaces are
+    # see-through paper so the print shows, the rail and bands are painted, tabs are underlined
+    # in vermilion and headings are set in Mincho with wide spacing.
+    "ukiyoe": """
+    QWidget#navigationRail { background:transparent; border-right:2px solid %(text)s; }
+    QWidget#navigationRail QPushButton { background:transparent; border:1px solid transparent; }
+    QWidget#navigationRail QPushButton:hover { background:rgba(255,255,255,30); border-color:rgba(255,255,255,70); }
+    QWidget#navigationRail QPushButton:checked { background:rgba(255,255,255,40); border:1px solid %(danger)s; }
+    QFrame#masthead,QFrame#utilityBar { background:transparent; border:0; }
+    QWidget#workspace { background:%(wash)s; }
+    QScrollArea,QScrollArea > QWidget#qt_scrollarea_viewport,QScrollArea > QWidget#qt_scrollarea_viewport > QWidget { background:transparent; }
+    QWidget#contextPane { background:%(veil_soft)s; border-right:1px solid %(line)s; }
+    QWidget#ticketInspector { background:%(veil_soft)s; border-left:1px solid %(line)s; }
+    QFrame#panel,QFrame#postCard,QFrame#statTile,QFrame#homeStat { background:%(veil)s; border:1px solid %(line)s; }
+    QFrame#taskRow { background:%(veil)s; border:0; border-bottom:1px solid %(soft_line)s; border-radius:0; }
+    QFrame#taskRow:hover { background:%(panel)s; }
+    QFrame#focusPanel { background:%(veil)s; border:1px solid %(line)s; border-left:4px solid %(danger)s; }
+    QListWidget,QTreeWidget,QTableWidget { background:%(veil)s; border:1px solid %(line)s; }
+    QListWidget#ticketLane { background:%(veil_soft)s; }
+    QTreeWidget#projectTree { background:transparent; border:0; }
+    QListWidget#settingsNavigation { background:%(veil_soft)s; border:0; }
+    QScrollArea#assistantScroll { background:%(veil_soft)s; }
+    QLabel#heading,QLabel#ticketHeading { letter-spacing:2px; }
+    QLabel#section { letter-spacing:1px; }
+    QPushButton#accent { border:1px solid %(text)s; }
+    QTabBar::tab { background:transparent; border:0; border-bottom:2px solid transparent; padding:5px 12px; }
+    QTabBar::tab:selected { border-bottom:2px solid %(danger)s; color:%(accent)s; }
+    QHeaderView::section { background:%(veil_raised)s; }
+    QFrame#composer { background:%(veil)s; }
+    QFrame#userMessage { background:%(veil_raised)s; border-left:3px solid %(danger)s; }
+    QStatusBar { background:%(bg)s; }
     """,
     # Editor: monospace identifiers, editor-style tabs and a gutter line on rows.
     "editor": """

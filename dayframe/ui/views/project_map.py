@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QLineEdit,
 )
+from .. import scenery
 from ..theme import CURRENT as C
 from ...core import domain as D
 from ...core import map_layout as ML
@@ -769,7 +770,8 @@ class ProjectMap(QGraphicsView):
         self.scene().setSceneRect(self.scene().itemsBoundingRect().adjusted(-12, -12, 12, 12))
 
     def drawBackground(self, p, rect):
-        p.fillRect(rect, QColor(C["bg"]))
+        # Under Ukiyo-e the map is laid out on washi paper.
+        p.fillRect(rect, scenery.paper_brush("bg") if scenery.active() else QColor(C["bg"]))
         spacing = 20 if self.transform().m11() >= 0.6 else 40
         pen = QPen(QColor(C["line"]))
         pen.setCosmetic(True)

@@ -628,8 +628,75 @@ THEMES = {
             ),
         ),
     },
+    # Ukiyo-e: a woodblock print. The window's background is painted art (ui/scenery.py) in
+    # these inks: aged paper, Prussian blue waves, a vermilion sun and seal, an indigo rail.
+    "ukiyoe": {
+        "label": "Ukiyo-e",
+        "base": {
+            "bg": "#efe5cf",
+            "panel": "#f8f2e4",
+            "raised": "#e7dbc0",
+            "line": "#c7b48c",
+            "text": "#1d2433",
+            "muted": "#5c5546",
+            "accent": "#1f4f7a",
+            "danger": "#b03a26",
+            "rail": "#1b2c47",
+            "radius": 3,
+            "mode": "ukiyoe",
+            "font_win": "Yu Gothic UI",
+            "font_linux": "Noto Sans CJK JP",
+            "heading": "Yu Mincho",
+            "weight": 700,
+        },
+        "schemes": (
+            ("aizuri", "Ai-zuri (Prussian blue)", {}),
+            ("matsu", "Matsu (pine and jade)", {"accent": "#2d5c4a", "danger": "#a8352a", "rail": "#1c3a30"}),
+            (
+                "sumie",
+                "Sumi-e (ink wash)",
+                {
+                    "bg": "#ecebe6",
+                    "panel": "#f7f6f2",
+                    "raised": "#e0ded6",
+                    "line": "#bdb9ae",
+                    "text": "#1c1c1c",
+                    "muted": "#55534d",
+                    "accent": "#3b3b3b",
+                    "danger": "#a8322a",
+                    "rail": "#262626",
+                },
+            ),
+            (
+                "yoru",
+                "Yoru (night print)",
+                {
+                    "bg": "#141a29",
+                    "panel": "#1c2437",
+                    "raised": "#26304a",
+                    "line": "#3a4766",
+                    "text": "#efe6d2",
+                    "muted": "#b9b09b",
+                    "accent": "#8fb3e8",
+                    "danger": "#f08a72",
+                    "rail": "#0c111d",
+                },
+            ),
+        ),
+    },
 }
-THEME_ORDER = ("graphite", "terminal", "light", "studio", "nord", "catppuccin", "editor", "washi", "aurora")
+THEME_ORDER = (
+    "graphite",
+    "terminal",
+    "light",
+    "studio",
+    "nord",
+    "catppuccin",
+    "editor",
+    "washi",
+    "aurora",
+    "ukiyoe",
+)
 THEME_IDS = THEME_ORDER + ("system",)
 # Theme ids saved by earlier versions.
 LEGACY_THEMES = {"amber": "terminal"}

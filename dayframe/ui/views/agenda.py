@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from datetime import datetime
 from ...core import domain as D, planning as P
 from .calendar import paint_item, readable
+from ..scenery import veil
 from ..theme import CURRENT as C
 
 
@@ -23,6 +24,7 @@ class Agenda(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setFont(QApplication.font())
+        veil(p, self.rect())
         self.regions = []
         items = [x for x in P.day_items(self.window.data, self.day) if not x["all_day"]]
         first = min([9] + [x["start_min"] // 60 for x in items])

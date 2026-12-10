@@ -10,6 +10,7 @@ from ...core.preferences import valid_zone
 from ..views.agenda import Agenda
 from ..views.home import WeekStrip
 from ..views.calendar import WeekCalendar
+from .. import scenery
 from ..theme import app_icon, icon
 from ..widgets import Toast, button, column, combo, fit_combo_width, fit_text_width, label
 
@@ -50,6 +51,7 @@ class ShellMixin:
             b.setIconSize(QSize(17, 17))
             b.setToolTip(page)
             b.setAccessibleName(page)
+            b.setProperty("glyph", glyph)
             self.nav[page] = b
             rl.addWidget(b)
         rl.addStretch()
@@ -58,6 +60,7 @@ class ShellMixin:
         b.setCheckable(True)
         b.setToolTip("Settings")
         b.setAccessibleName("Settings")
+        b.setProperty("glyph", "cog")
         self.nav["Settings"] = b
         rl.addWidget(b)
         layout.addWidget(rail)
@@ -115,6 +118,7 @@ class ShellMixin:
         self.context.setMinimumWidth(140)
         self.context.setMaximumWidth(280)
         self.workspace, self.work_layout = column(margins=9, spacing=6)
+        self.workspace.setObjectName("workspace")
         self.workspace.setMinimumWidth(410)
         self.inspector, self.inspect_layout = column()
         self.inspector.setObjectName("ticketInspector")
@@ -184,6 +188,10 @@ class ShellMixin:
         self.statusBar().addWidget(self.toast, 1)
         self.statusBar().show()
         self.setCentralWidget(outer)
+        # Themes with painted art (Ukiyo-e) dress the new shell; others leave it as it is.
+        self.scenery = scenery.dress(
+            self, outer, rail, top, footer, (team, self.search), mark, self.nav, washed=(self.workspace,)
+        )
 
     def scope_changed(self):
         if self.scope.currentData() == "team":
