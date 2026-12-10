@@ -542,11 +542,11 @@ class WeekCanvas(QWidget):
         lightly hatched, so blocks and events still read on top."""
         fill, stripe = QColor(C["accent"]), QColor(C["accent"])
         fill.setAlpha(22)
-        stripe.setAlpha(150)
+        stripe.setAlpha(95)
         scale = self.hour_height / 60
         for start, end in WH.work_spans(plan):
             p.fillRect(QRectF(x + 1, start * scale, width - 1, (end - start) * scale), fill)
-            p.fillRect(QRectF(x + 1, start * scale, 3, (end - start) * scale), stripe)
+            p.fillRect(QRectF(x + 1, start * scale, 2, (end - start) * scale), stripe)
         hatch = QColor(C["muted"])
         hatch.setAlpha(45)
         for a, b in plan.get("breaks", []):

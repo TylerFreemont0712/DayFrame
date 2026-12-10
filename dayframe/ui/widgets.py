@@ -109,6 +109,26 @@ def label(text="", kind=None):
     return w
 
 
+class Toast(QLabel):
+    """The status line at the bottom of the window. A message stays for a while and then the
+    line clears, so an old message does not read as news."""
+
+    SHOWN_MS = 12000
+
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.setTextFormat(Qt.PlainText)
+        self.setObjectName("muted")
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.clear)
+
+    def setText(self, text):
+        super().setText(text)
+        if text:
+            self.timer.start(self.SHOWN_MS)
+
+
 class ElidingLabel(QLabel):
     """Keep full text accessible while fitting styled badges/identifiers."""
 

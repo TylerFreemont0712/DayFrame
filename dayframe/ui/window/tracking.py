@@ -55,7 +55,9 @@ def read_only_table(headers, rows):
     for r, values in enumerate(rows):
         for c, value in enumerate(values):
             item = QTableWidgetItem(str(value))
-            if c and isinstance(value, str) and value[:1].isdigit() and ":" in value[:4]:
+            # Times and durations line up on the right; longer text such as a day's hours
+            # ("09:30–18:00 (breaks …)") reads from the left.
+            if c and isinstance(value, str) and len(value) <= 6 and value[:1].isdigit() and ":" in value[:4]:
                 item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             table.setItem(r, c, item)
     table.resizeColumnsToContents()

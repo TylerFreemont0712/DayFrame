@@ -17,6 +17,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QStyledItemDelegate,
+    QListView,
     QListWidget,
     QListWidgetItem,
     QAbstractItemView,
@@ -158,14 +159,15 @@ def card_font():
     return font
 
 
-def card_rows(ticket, metrics):
+def card_rows(ticket, metrics, title_lines=2):
     """Top offsets of a card's rows (key, title, project, labels, figures, due) and its height,
-    from the card font, so larger text sizes and fonts push rows down instead of overlapping."""
+    from the card font, so larger text sizes and fonts push rows down instead of overlapping.
+    The title takes one line or two."""
     line = metrics.height()
     rows = {"key": 5}
     y = 5 + line + 4
     rows["title"] = y
-    y += 2 * (line + 3) + 2
+    y += title_lines * (line + 3) + 2
     rows["project"] = y
     y += line + 6
     if ticket["labels"]:
@@ -180,9 +182,34 @@ def card_rows(ticket, metrics):
     return rows
 
 
-def card_size(ticket, metrics=None):
+def title_lines(title, width):
+    """How many lines, one or two, a card's title takes at this width in the card's bold font."""
+    if width <= 0:
+        return 2
+    font = card_font()
+    font.setBold(True)
+    layout = QTextLayout(title or "", font)
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+    layout.setTextOption(option)
+    count = 0
+    layout.beginLayout()
+    while count < 2:
+        line = layout.createLine()
+        if not line.isValid():
+            break
+        line.setLineWidth(width)
+        count += 1
+    layout.endLayout()
+    return max(1, count)
+
+
+def card_size(ticket, metrics=None, width=0):
+    """A card's size; with the card's width, a short title takes one line instead of leaving an
+    empty second one."""
     metrics = metrics or QFontMetrics(card_font())
-    return QSize(100, card_rows(ticket, metrics)["height"] + 4)
+    lines = title_lines(ticket["title"], width - 20) if width else 2
+    return QSize(100, card_rows(ticket, metrics, lines)["height"] + 4)
 
 
 def paint_title(p, rect, title):
@@ -224,7 +251,11 @@ class BoardDelegate(QStyledItemDelegate):
 
     def sizeHint(self, option, index):
         ticket = index.data(Qt.UserRole + 1)
-        return card_size(ticket) if ticket else super().sizeHint(option, index)
+        if not ticket:
+            return super().sizeHint(option, index)
+        lane = self.parent()
+        width = lane.viewport().width() - 2 * lane.spacing() if isinstance(lane, QListWidget) else 0
+        return card_size(ticket, width=width)
 
     def paint(self, p, option, index):
         ticket = index.data(Qt.UserRole + 1)
@@ -252,7 +283,11 @@ class BoardDelegate(QStyledItemDelegate):
             p.drawRoundedRect(QRectF(rect.left() + 1, rect.top() + 4, 3, rect.height() - 8), 1.5, 1.5)
         font = card_font()
         p.setFont(font)
+        # The title gets the lines its card was sized for.
         rows = card_rows(ticket, p.fontMetrics())
+        if option.rect.height() < rows["height"] + 4:
+            rows = card_rows(ticket, p.fontMetrics(), 1)
+        lines = 2 if rows["project"] - rows["title"] > 2 * p.fontMetrics().height() else 1
         line = p.fontMetrics().height()
         project = next((x for x in self.window.data["project"] if x["id"] == ticket["project_id"]), {})
         code = bool(self.window.code_repo(ticket["project_id"])) and not ghost
@@ -287,7 +322,7 @@ class BoardDelegate(QStyledItemDelegate):
         p.setPen(QColor(C["text"]))
         paint_title(
             p,
-            QRectF(rect.left() + 8, rect.top() + rows["title"], rect.width() - 16, 2 * line + 4),
+            QRectF(rect.left() + 8, rect.top() + rows["title"], rect.width() - 16, lines * (line + 3) - 2),
             ticket["title"],
         )
         font.setBold(False)
@@ -358,6 +393,9 @@ class TicketList(QListWidget):
         self.setDropIndicatorShown(False)
         self.setSpacing(3)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # Cards are sized for their titles at the lane's width, so they are laid out again
+        # when it changes.
+        self.setResizeMode(QListView.Adjust)
         # One click shows the ticket in the inspector; a double click opens its full page.
         self.itemClicked.connect(
             lambda item: window.select_ticket(item.data(Qt.UserRole)) if item.data(Qt.UserRole) else None

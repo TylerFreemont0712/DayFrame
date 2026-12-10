@@ -11,7 +11,7 @@ from ..views.agenda import Agenda
 from ..views.home import WeekStrip
 from ..views.calendar import WeekCalendar
 from ..theme import app_icon, icon
-from ..widgets import button, column, combo, fit_combo_width, fit_text_width, label
+from ..widgets import Toast, button, column, combo, fit_combo_width, fit_text_width, label
 
 
 class ShellMixin:
@@ -179,7 +179,7 @@ class ShellMixin:
                 self.toast.deleteLater()
             except RuntimeError:
                 pass
-        self.toast = label("Ready", "muted")
+        self.toast = Toast()
         self.statusBar().setSizeGripEnabled(True)
         self.statusBar().addWidget(self.toast, 1)
         self.statusBar().show()

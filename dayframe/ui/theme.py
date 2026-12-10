@@ -113,19 +113,63 @@ def resolve_palette(settings):
     return palette(name, scheme, custom.get(name) if isinstance(custom, dict) else None)
 
 
+def mix(a, b, share):
+    """#rrggbb of color a moved share (0 to 1) of the way towards color b."""
+    first, second = QColor(a), QColor(b)
+    return QColor(
+        round(first.red() + (second.red() - first.red()) * share),
+        round(first.green() + (second.green() - first.green()) * share),
+        round(first.blue() + (second.blue() - first.blue()) * share),
+    ).name()
+
+
+# Small marks drawn by the style sheet: (width, height, SVG body with {color}).
+MARKS = {
+    "down": (
+        12,
+        10,
+        '<path d="M2 3 L6 7 L10 3" fill="none" stroke="{color}" stroke-width="1.5" '
+        'stroke-linecap="round" stroke-linejoin="round"/>',
+    ),
+    "up": (
+        12,
+        10,
+        '<path d="M2 7 L6 3 L10 7" fill="none" stroke="{color}" stroke-width="1.5" '
+        'stroke-linecap="round" stroke-linejoin="round"/>',
+    ),
+    "check": (
+        12,
+        12,
+        '<path d="M2.6 6.3 L5 8.6 L9.6 3.6" fill="none" stroke="{color}" stroke-width="1.8" '
+        'stroke-linecap="round" stroke-linejoin="round"/>',
+    ),
+    "dash": (12, 12, '<path d="M3 6 L9 6" stroke="{color}" stroke-width="1.8" stroke-linecap="round"/>'),
+    "dot": (12, 12, '<circle cx="6" cy="6" r="3" fill="{color}"/>'),
+}
+
+
 def chevron(direction, color):
     """Path of a chevron SVG in the given color, written on first use outside the checkout."""
-    path = (
-        Path(tempfile.gettempdir())
-        / "dayframe-theme"
-        / ("chevron-%s-%s.svg" % (direction, color.lstrip("#")))
-    )
+    return mark(direction, color)
+
+
+def mark(name, color):
+    """Path of one of MARKS as an SVG in the given color, written on first use outside the checkout."""
+    path = Path(tempfile.gettempdir()) / "dayframe-theme" / ("%s-%s.svg" % (name, color.lstrip("#")))
+    if name in ("down", "up"):
+        path = path.with_name("chevron-" + path.name)
     if not path.exists():
-        points = "M2 3 L6 7 L10 3" if direction == "down" else "M2 7 L6 3 L10 7"
+        width, height, body = MARKS[name]
         svg = (
-            '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="10" viewBox="0 0 12 10"><path d="%s" fill="none" '
-            'stroke="%s" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-        ) % (points, color)
+            '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">%s</svg>'
+            % (
+                width,
+                height,
+                width,
+                height,
+                body.format(color=color),
+            )
+        )
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             # Another instance may be writing the same file, so publish it with an atomic rename.
@@ -201,6 +245,15 @@ def apply_theme(settings):
     app.setFont(font)
     c["down"] = chevron("down", c["muted"])
     c["up"] = chevron("up", c["muted"])
+    c["check"] = mark("check", c["accent_text"])
+    c["dash"] = mark("dash", c["accent_text"])
+    c["dot"] = mark("dot", c["accent"])
+    # Quieter edges for surfaces, a firmer one for controls under the pointer, and the fills
+    # that show what the pointer is over.
+    c["soft_line"] = mix(c["line"], c["panel"], 0.45)
+    c["strong_line"] = mix(c["line"], c["text"], 0.3)
+    c["hover_fill"] = mix(c["button"], c["text"], 0.08)
+    c["accent_hover"] = mix(c["accent"], c["text"], 0.2)
     pad = DENSITY_PADDING.get(settings.get("density", "compact"), 3)
     # The Assistant's coding mode has a colour of its own, apart from the accent (D-116).
     c["code"] = "#b794f6" if c["dark"] else "#6f42c1"
@@ -210,6 +263,8 @@ def apply_theme(settings):
 
     values = {
         **c,
+        "small_radius": min(c["radius"], 6),
+        "check_radius": min(c["radius"], 3),
         "pad": pad,
         "item_pad": pad + 1,
         "heading_px": px(23 if c["mode"] == "paper" else 20, heading_scale),
@@ -229,9 +284,10 @@ def apply_theme(settings):
     QFrame#utilityBar { border-top:1px solid %(line)s; border-bottom:0; }
     QWidget#contextPane { background:%(rail)s; border-right:1px solid %(line)s; }
     QWidget#ticketInspector { border-left:1px solid %(line)s; }
-    QFrame#panel { background:%(panel)s; border:1px solid %(line)s; border-radius:%(radius)spx; }
+    QFrame#panel { background:%(panel)s; border:1px solid %(soft_line)s; border-radius:%(radius)spx; }
     QFrame#focusPanel { background:%(raised)s; border:1px solid %(accent)s; border-radius:%(radius)spx; }
-    QFrame#taskRow { background:%(panel)s; border:1px solid %(line)s; border-radius:%(radius)spx; }
+    QFrame#taskRow { background:%(panel)s; border:1px solid %(soft_line)s; border-radius:%(radius)spx; }
+    QFrame#taskRow:hover { border-top-color:%(strong_line)s; border-right-color:%(strong_line)s; border-bottom-color:%(strong_line)s; }
     QFrame#overdueRow { background:%(raised)s; border:1px solid %(warning)s; border-radius:%(radius)spx; }
     QLabel#captureError { color:%(danger)s; }
     QLabel#muted { color:%(muted)s; }
@@ -245,9 +301,10 @@ def apply_theme(settings):
     QLabel#clock { font-family:"%(mono)s",monospace; font-size:%(clock_px)spx; font-weight:650; color:%(clock)s; }
     QLabel#worldClock { font-family:"%(mono)s",monospace; color:%(muted)s; }
     QPushButton,QToolButton { background:%(button)s; color:%(button_text)s; border:1px solid transparent; border-radius:%(radius)spx; padding:%(pad)spx 7px; }
-    QPushButton:hover,QToolButton:hover { border-color:%(button_hover)s; }
+    QPushButton:hover,QToolButton:hover { background:%(hover_fill)s; border-color:%(button_hover)s; }
     QPushButton:checked,QToolButton:checked { color:%(accent)s; border-color:%(accent)s; }
     QPushButton#accent { background:%(accent)s; color:%(accent_text)s; font-weight:650; }
+    QPushButton#accent:hover { background:%(accent_hover)s; border-color:%(accent_hover)s; }
     QPushButton#rowTitle { background:transparent; color:%(text)s; border:0; text-align:left; padding:1px 2px; }
     QPushButton#rowTitle:hover { color:%(accent)s; }
     QPushButton#iconOnly { background:transparent; padding:1px; border:0; }
@@ -261,11 +318,23 @@ def apply_theme(settings):
     QComboBox::down-arrow { image:url("%(down)s"); width:10px; height:8px; }
     QComboBox QAbstractItemView { background:%(panel)s; color:%(text)s; border:1px solid %(line)s; outline:0; selection-background-color:%(raised)s; selection-color:%(accent)s; }
     QToolButton::menu-indicator,QPushButton::menu-indicator { image:url("%(down)s"); width:9px; height:7px; }
-    QLineEdit:focus,QPlainTextEdit:focus { border-color:%(accent)s; }
+    QLineEdit:hover,QPlainTextEdit:hover,QComboBox:hover,QAbstractSpinBox:hover { border-color:%(strong_line)s; }
+    QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QAbstractSpinBox:focus { border-color:%(accent)s; }
+    QComboBox QAbstractItemView::item { padding:%(item_pad)spx 6px; }
+    QCheckBox { spacing:6px; }
+    QCheckBox::indicator,QAbstractItemView::indicator { width:13px; height:13px; border:1px solid %(strong_line)s; border-radius:%(check_radius)spx; background:%(input)s; }
+    QCheckBox::indicator:hover,QAbstractItemView::indicator:hover { border-color:%(accent)s; }
+    QCheckBox::indicator:checked,QAbstractItemView::indicator:checked { background:%(accent)s; border-color:%(accent)s; image:url("%(check)s"); }
+    QCheckBox::indicator:indeterminate,QAbstractItemView::indicator:indeterminate { background:%(accent)s; border-color:%(accent)s; image:url("%(dash)s"); }
+    QCheckBox::indicator:disabled { background:%(raised)s; border-color:%(soft_line)s; }
+    QRadioButton { spacing:6px; }
+    QRadioButton::indicator { width:13px; height:13px; border:1px solid %(strong_line)s; border-radius:7px; background:%(input)s; }
+    QRadioButton::indicator:hover { border-color:%(accent)s; }
+    QRadioButton::indicator:checked { border-color:%(accent)s; image:url("%(dot)s"); }
     QLineEdit#ticketTitle { font-size:%(title_px)spx; font-weight:650; }
     QLabel#inspectorTitle { font-size:%(title_px)spx; font-weight:650; color:%(heading_text)s; }
     QLabel#ticketHeading { font-size:%(heading_px)spx; font-weight:700; font-family:"%(heading)s"; color:%(heading_text)s; }
-    QFrame#postCard { background:%(panel)s; border:1px solid %(line)s; border-radius:%(radius)spx; }
+    QFrame#postCard { background:%(panel)s; border:1px solid %(soft_line)s; border-radius:%(radius)spx; }
     QFrame#stepRow { background:transparent; border:1px solid transparent; border-radius:%(radius)spx; }
     QFrame#stepRow:hover { background:%(raised)s; }
     QFrame#stepRow:focus { border-color:%(accent)s; }
@@ -291,45 +360,54 @@ def apply_theme(settings):
     QTabBar#assistantSpaces::tab { padding:5px 14px; }
     QTabBar#assistantSpaces::tab:selected { color:%(accent)s; border-color:%(accent)s; }
     QTextBrowser#thinkingData { background:%(input)s; border:1px solid %(line)s; border-radius:%(radius)spx; font-family:"%(mono)s",monospace; }
-    QFrame#statTile { background:%(panel)s; border:1px solid %(line)s; border-radius:%(radius)spx; }
+    QFrame#statTile { background:%(panel)s; border:1px solid %(soft_line)s; border-radius:%(radius)spx; }
     QLabel#statValue { font-size:%(heading_px)spx; font-weight:650; color:%(heading_text)s; }
-    QFrame#homeStat { background:%(panel)s; border:1px solid %(line)s; border-radius:%(radius)spx; }
+    QFrame#homeStat { background:%(panel)s; border:1px solid %(soft_line)s; border-radius:%(radius)spx; }
     QFrame#homeStat:hover { border-color:%(button_hover)s; }
     QLabel#homeStatValue,QLabel#homeStatWarn { font-family:"%(mono)s",monospace; font-size:%(capture_px)spx; font-weight:700; color:%(heading_text)s; }
     QLabel#homeStatWarn { color:%(warning)s; }
-    QListWidget,QTreeWidget,QTableWidget,QScrollArea { background:%(panel)s; border:1px solid %(line)s; border-radius:%(radius)spx; }
+    QListWidget,QTreeWidget,QTableWidget,QScrollArea { background:%(panel)s; border:1px solid %(soft_line)s; border-radius:%(radius)spx; }
     QScrollArea { border:0; background:transparent; }
     QScrollArea#dialogContent { background:transparent; }
     QListWidget::item,QTreeWidget::item { padding:%(item_pad)spx 4px; }
+    QListWidget::item:hover,QTreeWidget::item:hover { background:%(hover_fill)s; }
     QListWidget::item:selected,QTreeWidget::item:selected { background:%(raised)s; color:%(accent)s; }
     QListWidget#settingsNavigation { background:transparent; border:0; }
     QListWidget#settingsNavigation::item { padding:10px 8px; margin-bottom:4px; border:1px solid transparent; border-radius:%(radius)spx; }
     QListWidget#settingsNavigation::item:hover { background:%(panel)s; }
     QListWidget#settingsNavigation::item:selected { background:%(raised)s; color:%(accent)s; border-color:%(line)s; }
-    QListWidget#ticketLane { background:%(panel)s; border:1px solid %(line)s; }
+    QListWidget#ticketLane { background:%(panel)s; border:1px solid %(soft_line)s; }
     QListWidget#ticketLane::item { padding:0; margin:0; border:0; background:transparent; }
     QTreeWidget#projectTree { border:0; background:transparent; }
     QListWidget#checklist::item { padding:2px; }
-    QHeaderView::section { background:%(raised)s; color:%(muted)s; border:0; padding:4px; }
+    QHeaderView::section { background:%(raised)s; color:%(muted)s; border:0; border-bottom:1px solid %(soft_line)s; padding:4px 6px; }
     QTabWidget::pane { border:0; background:transparent; }
     QTabBar { qproperty-drawBase:0; border:0; background:transparent; }
     QTabBar::tear { border:0; background:transparent; }
     QTabBar::tab { background:%(panel)s; padding:5px 10px; border:1px solid %(line)s; }
     QTabBar::tab:selected { color:%(accent)s; border-color:%(accent)s; }
-    QSplitter::handle { background:%(line)s; }
-    QScrollBar:vertical { background:%(panel)s; width:7px; }
-    QScrollBar::handle:vertical { background:%(line)s; min-height:22px; border-radius:2px; }
-    QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }
+    QTabBar::tab:!selected:hover { color:%(heading_text)s; }
+    QSplitter::handle { background:%(soft_line)s; }
+    QSplitter::handle:hover { background:%(accent)s; }
+    QScrollBar:vertical { background:transparent; width:8px; margin:1px; }
+    QScrollBar:horizontal { background:transparent; height:8px; margin:1px; }
+    QScrollBar::handle:vertical { background:%(line)s; min-height:28px; border-radius:3px; }
+    QScrollBar::handle:horizontal { background:%(line)s; min-width:28px; border-radius:3px; }
+    QScrollBar::handle:hover { background:%(muted)s; }
+    QScrollBar::add-line,QScrollBar::sub-line { width:0; height:0; border:0; }
+    QScrollBar::add-page,QScrollBar::sub-page { background:transparent; }
     QSlider::groove:horizontal { height:6px; background:%(raised)s; border:1px solid %(line)s; border-radius:3px; }
     QSlider::handle:horizontal { width:12px; margin:-5px 0; background:%(accent)s; border-radius:6px; }
-    QGroupBox { border:1px solid %(line)s; border-radius:%(radius)spx; margin-top:10px; padding-top:10px; }
+    QGroupBox { border:1px solid %(soft_line)s; border-radius:%(radius)spx; margin-top:10px; padding-top:10px; }
     QGroupBox::title { subcontrol-origin:margin; left:8px; padding:0 4px; }
-    QMenu { background:%(panel)s; border:1px solid %(line)s; }
-    QMenu::item { padding:5px 18px; }
+    QMenu { background:%(panel)s; border:1px solid %(line)s; padding:4px; }
+    QMenu::item { padding:5px 18px; margin:1px 0; border-radius:%(small_radius)spx; }
+    QMenu::item:disabled { color:%(muted)s; }
+    QMenu::separator { height:1px; background:%(soft_line)s; margin:4px 8px; }
     QMenu#optionsMenu::icon { left:6px; }
     QMenu::item:selected { background:%(raised)s; color:%(accent)s; }
     QStatusBar { color:%(muted)s; font-size:%(status_px)spx; border-top:1px solid %(line)s; }
-    QToolTip { background:%(panel)s; color:%(text)s; border:1px solid %(line)s; padding:4px; }
+    QToolTip { background:%(panel)s; color:%(text)s; border:1px solid %(line)s; padding:4px 6px; }
     """
     ]
     sheet.append(PROFILE_RULES.get(c["mode"], ""))

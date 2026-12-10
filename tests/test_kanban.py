@@ -1,5 +1,6 @@
 """Kanban interactions keep previews separate from persisted ticket changes."""
 
+import time
 import unittest
 from datetime import date, timedelta
 import uuid
@@ -362,6 +363,35 @@ class KanbanTests(unittest.TestCase):
             self.assertGreater(heights[1], heights[0])
         finally:
             apply_theme({"theme": "graphite"})
+
+
+class CardSizeTests(unittest.TestCase):
+    def test_a_short_title_takes_one_line_and_a_long_one_two(self):
+        from dayframe.ui.views.kanban import card_size, title_lines
+
+        apply_theme({"theme": "graphite"})
+        short = {"title": "Fix login", "labels": [], "due_date": ""}
+        long = {**short, "title": "Review the navigation and every screen that links to the settings page"}
+        self.assertEqual(title_lines(short["title"], 220), 1)
+        self.assertEqual(title_lines(long["title"], 220), 2)
+        # Without a known width a card keeps room for two lines.
+        self.assertEqual(title_lines(short["title"], 0), 2)
+        self.assertLess(card_size(short, width=240).height(), card_size(long, width=240).height())
+        self.assertEqual(card_size(long, width=240).height(), card_size(long).height())
+
+
+class StatusLineTests(unittest.TestCase):
+    def test_a_message_clears_itself_after_a_while(self):
+        from dayframe.ui.widgets import Toast
+
+        toast = Toast()
+        toast.SHOWN_MS = 50
+        toast.setText("Saved")
+        self.assertEqual(toast.text(), "Saved")
+        deadline = time.monotonic() + 2
+        while toast.text() and time.monotonic() < deadline:
+            APP.processEvents()
+        self.assertEqual(toast.text(), "")
 
 
 class DueMarkTests(unittest.TestCase):
