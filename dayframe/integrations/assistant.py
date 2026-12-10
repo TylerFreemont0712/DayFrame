@@ -892,7 +892,11 @@ def read_file(ctx, args):
             )
         )
     if record["id"] not in ctx.texts:
-        data = _file_bytes(ctx, kind, record)
+        if kind == "path" and F.kind_of(record["name"]) == "office":
+            # Read in place: a deck full of pictures can be hundreds of MB, its text a few KB.
+            data = Path(record["id"])
+        else:
+            data = _file_bytes(ctx, kind, record)
         try:
             if F.kind_of(record["name"], record.get("media_type", "")) == "pdf":
                 ctx.texts[record["id"]], ctx.text_notes[record["id"]] = _pdf_reading(ctx, data)

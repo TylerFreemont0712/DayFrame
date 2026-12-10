@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The assistant reads PowerPoint, Word and Excel files a ticket links on disk at any size: it opens them in place and reads only their text, so a 150 MB deck full of pictures or video no longer stops at the 64 MB limit (which stays for other linked files).
+
 ## 0.9.1 — 2026-12-10
 
 - Meetings from Outlook: with Settings › Integrations › Meetings from Outlook on, DayFrame reads classic Outlook's calendar on this computer every 15 minutes (or now, with Import from Outlook on the Calendar page) and keeps this week's and the next four weeks' meetings in the calendar as Meeting tickets. Meetings you already entered are matched instead of doubled, reschedules and cancellations follow, and labels named in a meeting's title or Outlook categories join its ticket, with the codes earlier meetings of the same title had. A meeting that ended goes on the timesheet by itself when those rules decide its PJCD and 業務CD (Ctrl+Z undoes it); the rest wait in Book past events or for the local AI's suggestions. Only titles, times, places and categories are read.

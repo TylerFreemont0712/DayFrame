@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 import uuid
+import zipfile
 import zlib
 from contextlib import closing
 from datetime import datetime
@@ -1079,6 +1080,20 @@ class ToolTests(unittest.TestCase):
         refused = A.run_tool(ctx, "read_file", {"ticket": self.key, "file": str(outside.resolve())})
         self.assertIn("has no file called", refused["error"])
         self.assertIn("error", A.run_tool(ctx, "read_file", {"ticket": self.key, "file": "gone.docx"}))
+
+    def test_a_linked_deck_heavy_with_media_is_read_without_loading_it(self):
+        deck = (BASE / uuid.uuid4().hex / "Pitch deck.pptx").resolve()
+        deck.parent.mkdir(parents=True)
+        slide = "<p:sld><a:p><a:t>Story mode overview</a:t></a:p></p:sld>"
+        with zipfile.ZipFile(deck, "w") as archive:
+            archive.writestr("ppt/slides/slide1.xml", slide)
+            # 80 MB of video, more than the 64 MB limit for files read whole.
+            archive.writestr("ppt/media/media1.mp4", bytes(80 << 20), zipfile.ZIP_STORED)
+        self.assertGreater(deck.stat().st_size, 64 << 20)
+        self.s.command("ticket.save", {"id": self.report["id"], "refs": [{"kind": "path", "target": str(deck), "title": ""}]})  # fmt: skip
+        ctx = A.Context(self.s.snapshot(), NOW, files=StoreFiles(self.s))
+        read = A.run_tool(ctx, "read_file", {"ticket": self.key, "file": "Pitch deck.pptx"})
+        self.assertEqual(read["text"], "--- Slide 1 ---\nStory mode overview")
 
     def test_a_model_with_vision_looks_at_images_sent_with_this_answer_only(self):
         screenshot_comment(self.s, self.report, png(2, 2), "error dialog.png")

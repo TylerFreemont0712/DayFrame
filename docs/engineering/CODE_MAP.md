@@ -40,7 +40,7 @@ dayframe/
 │   ├── locforge.py      LocForge through its JSON command line: projects, documents, import, Translate, QA, export, queue, packets; file text samples
 │   ├── drafts.py        the local model drafting a LocForge document's lines into its proposals inbox, packet by packet
 │   ├── trace.py         one answer as a run record: rounds, thoughts, tool calls, timings and the live phase; changes() for the page, summary, headlines, size limit, Markdown
-│   ├── filetext.py      readable text from files kept on tickets: Word, Excel, PowerPoint, OpenDocument, PDF (pypdf, page by page), text in the usual encodings and markup; why a file cannot be read
+│   ├── filetext.py      readable text from files kept on tickets: Word, Excel, PowerPoint, OpenDocument (from bytes, or read in place from a path at any size), PDF (pypdf, page by page), text in the usual encodings and markup; why a file cannot be read
 │   ├── pdfpages.py      scanned PDF pages: which pages have no text, a page rendered to a PNG with PDFium (pypdfium2) for OCR or a model with vision (D-115)
 │   ├── ocr.py           text from page pictures with an OCR engine already on the computer: Tesseract (jpn+eng) or Windows OCR through PowerShell (D-115)
 │   ├── web.py           the assistant's web access (D-114): search through published APIs (Brave Search, SearXNG, Wikipedia and DuckDuckGo instant answers), public-address-only fetching with robots.txt, readable page text, the Brave key in the keyring

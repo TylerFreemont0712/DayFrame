@@ -1,7 +1,8 @@
 """Readable text from the files kept on tickets, for the Assistant (D-109).
 
-Callers pass the file's name and bytes; nothing here touches Qt or the Store. Office files are
-read straight from their XML, PDFs with pypdf, and plain text in the usual encodings. Images
+Callers pass the file's name and bytes, or for an Office file a path: its text parts are read
+from the archive on disk, so slides heavy with pictures and video can be any size. Nothing here
+touches Qt or the Store. Office files are read straight from their XML, PDFs with pypdf, and plain text in the usual encodings. Images
 are not text: the Assistant shows them to a model that reads images instead.
 """
 
@@ -12,7 +13,7 @@ import io
 import re
 import zipfile
 import xml.etree.ElementTree as ET
-from pathlib import PurePath
+from pathlib import Path, PurePath
 
 IMAGE_TYPES = {
     ".png": "image/png",
@@ -46,6 +47,8 @@ REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 PACKAGE_NS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 CELL_REF = re.compile(r"([A-Z]+)")
 MAX_COLUMNS = 60
+# The largest text part (a slide, sheet or document body, unpacked) taken from an Office file.
+MAX_PART = 64 << 20
 
 
 class Unreadable(ValueError):
@@ -157,9 +160,13 @@ def join_pages(pages, labels=None):
 
 
 def office_text(suffix, data):
+    """The text of an Office file given as bytes or as a path. Only its XML parts are read, so
+    pictures and media inside it are never unpacked."""
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        with zipfile.ZipFile(data if isinstance(data, Path) else io.BytesIO(data)) as archive:
             names = archive.namelist()
+            if any(i.file_size > MAX_PART for i in archive.infolist() if i.filename.endswith(".xml")):
+                raise Unreadable("A text part of this file is too large to read (over 64 MB unpacked).")
 
             def read(part):
                 return archive.read(part).decode("utf-8", "replace")
@@ -174,7 +181,7 @@ def office_text(suffix, data):
                 )
                 return "\n\n".join(markup_text(read(p), WORD_BREAKS) for p in parts if p in names)
             return markup_text(read("content.xml"), OPEN_BREAKS) if "content.xml" in names else ""
-    except (zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, OSError) as exc:
         raise Unreadable("This file could not be opened: " + str(exc)) from None
 
 
