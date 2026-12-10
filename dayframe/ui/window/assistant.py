@@ -2329,6 +2329,14 @@ class AssistantPage:
                     "continue": True,
                 }
             )
+        elif result.get("outcome") == "repeating":
+            items.append(
+                {
+                    "type": "note",
+                    "text": "The local AI began repeating itself, so the answer was stopped there. "
+                    "Ask again or Think harder may go better.",
+                }
+            )
         return items
 
     def keep_unfinished_answer(self, ended):

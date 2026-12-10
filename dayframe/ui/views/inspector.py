@@ -42,6 +42,7 @@ FINISH_NAMES = {
     "length": "length limit",
     "tool_calls": "tool calls",
     "cut": "Answer now",
+    "repeat": "stopped repeating",
     "": "",
 }
 

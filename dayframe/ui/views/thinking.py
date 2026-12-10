@@ -198,7 +198,12 @@ def footer_details(s):
             bits.append("%s tok/s" % count_text(round(r["speed"])))
         if r.get("finish"):
             bits.append(
-                {"tool_calls": "used tools", "stop": "done", "cut": "cut short"}.get(r["finish"], r["finish"])
+                {
+                    "tool_calls": "used tools",
+                    "stop": "done",
+                    "cut": "cut short",
+                    "repeat": "stopped repeating",
+                }.get(r["finish"], r["finish"])
             )
         lines.append(" · ".join(bits))
     if s.get("left_out"):
@@ -225,6 +230,8 @@ def step_meta(step):
         bits.append("cut short: Answer now")
     elif step.get("cut") == "budget":
         bits.append("ended at Quick's budget")
+    elif step.get("cut") == "repeat":
+        bits.append("cut: it began repeating itself")
     if step.get("error"):
         bits.append("failed")
     return " · ".join(bits)

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Fixed the Assistant page freezing DayFrame after some long answers, and again each time that chat was opened: the answer's height kept following Qt's half-finished layout, so it never stopped resizing.
+- When the local AI gets caught in a loop and writes the same words over and over, the assistant stops it there instead of letting it run until the model's context is full. A looping answer keeps what came before the loop, with a note; looping thinking is cut and the answer asked for from it.
 
 ## 0.9.2 — 2026-12-10
 

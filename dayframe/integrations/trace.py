@@ -41,6 +41,7 @@ OUTCOMES = {
     "failed": "Failed",
     "interrupted": "Interrupted",
     "length": "Reached the answer length limit",
+    "repeating": "Stopped when it began repeating itself",
     "closed": "Closed",
 }
 OPEN, CLOSE = "<think>", "</think>"
@@ -67,6 +68,56 @@ def split_inline(raw):
         if body.endswith(CLOSE[:n]):
             return body[:-n], "", True
     return body, "", True
+
+
+# A small model can get caught in a loop and write the same piece again and again until its
+# context is full. A thought or answer whose end repeats one piece of LOOP_PIECE to LOOP_LONGEST
+# characters at least four times, over LOOP_CHARS characters or more, is stopped there. Checked
+# every LOOP_CHECK characters.
+LOOP_PIECE = 16
+LOOP_LONGEST = 2000
+LOOP_CHARS = 800
+LOOP_CHECK = 300
+
+
+def repeated_end(text):
+    """(piece length, times) when text ends in one piece written over and over, else (0, 0)."""
+    n = len(text)
+    for size in range(LOOP_PIECE, min(LOOP_LONGEST, n // 4) + 1):
+        piece = text[n - size :]
+        if text[n - 2 * size : n - size] != piece:
+            continue
+        times = 2
+        while (times + 1) * size <= n and text[n - (times + 1) * size : n - times * size] == piece:
+            times += 1
+        if times >= 4 and times * size >= LOOP_CHARS:
+            return size, times
+    return 0, 0
+
+
+def without_loop(text):
+    """text with a piece repeated at its end written once, ending where a word or sentence does."""
+    size, times = repeated_end(text)
+    if not size:
+        return text
+    # A short piece is found as two or more copies of itself.
+    piece = text[len(text) - size :]
+    for part in range(1, size):
+        if size % part == 0 and piece == piece[:part] * (size // part):
+            times, size = times * (size // part), part
+            break
+    # The loop may have been caught part way through its piece: find where it began.
+    start = len(text) - times * size
+    while start > 0 and text[start - 1] == text[start - 1 + size]:
+        start -= 1
+    end = start + size
+    limit = min(len(text), end + size)
+    stop = end
+    while stop < limit and not text[stop].isspace():
+        stop += 1
+        if text[stop - 1] in "。！？":
+            break
+    return text[: stop if stop < limit else end]
 
 
 def headline(text, limit=80):
@@ -128,7 +179,12 @@ class Run:
         self.reasoned = False
         self.inline = None
         self.pieces = {"reasoning": 0, "content": 0}
-        # Why the answer was asked for early: "owner" (Answer now) or "budget" (Quick).
+        # Where each text of this round was last checked for a loop, and whether the answer was
+        # stopped in one.
+        self.looked = {}
+        self.looped = False
+        # Why the answer was asked for early: "owner" (Answer now), "budget" (Quick) or "repeat"
+        # (the thinking was caught in a loop).
         self.answer_now = ""
         self.client = None
         self.outcome, self.error = "", ""
@@ -176,6 +232,20 @@ class Run:
         step["tokens"] += 1
         step["end"] = at
         step["v"] = self.version + 1
+        return step
+
+    def _looping(self, key, text):
+        """Whether text (this round's thought or answer, by key) has ended up in a loop."""
+        if len(text) - self.looked.get(key, 0) < LOOP_CHECK:
+            return False
+        self.looked[key] = len(text)
+        return repeated_end(text)[0] > 0
+
+    def _stop_thinking_loop(self, key, text):
+        if not self.answer_now and self._looping(key, text):
+            self.answer_now = "repeat"
+            if self.client is not None:
+                self.client.cut()
 
     # The worker -----------------------------------------------------------------------------
 
@@ -229,6 +299,7 @@ class Run:
             )
             self.raw, self.reply, self.reasoned, self.inline = "", "", False, None
             self.pieces = {"reasoning": 0, "content": 0}
+            self.looked, self.looped = {}, False
             self._phase("loading" if self.loading and n == 1 else "reading")
             self.version += 1
 
@@ -256,8 +327,9 @@ class Run:
                 self.loading = False
                 r["first_thought"] = r["first_thought"] if r["first_thought"] is not None else at
                 self.pieces["reasoning"] += 1
-                self._think(data, at)
+                step = self._think(data, at)
                 self._phase("thinking")
+                self._stop_thinking_loop(id(step), step["text"])
                 if self.cut_at and not self.answer_now and self.pieces["reasoning"] >= self.cut_at:
                     self.answer_now = "budget"
                     if self.client is not None:
@@ -274,6 +346,7 @@ class Run:
                     step = self.steps[self.inline]
                     if step["text"] != thought:
                         step.update(text=thought, end=at, v=self.version + 1)
+                        self._stop_thinking_loop(id(step), thought)
                 if reply.strip() or not (thought or thinking) or self.reasoned:
                     self.pieces["content"] += 1
                 else:
@@ -287,6 +360,10 @@ class Run:
                         self._close_thought(at)
                     self.reply = reply
                     self._phase("answering")
+                    if not self.looped and self._looping("reply", reply):
+                        self.looped = True
+                        if self.client is not None:
+                            self.client.cut()
             elif kind == "tool_call":
                 name = str((data or {}).get("name") or "")
                 if not r["calling"]:
@@ -495,7 +572,13 @@ class Run:
             text = "\n\n".join(
                 s["text"].strip() for s in self.steps if s["kind"] == "think" and s["round"] == n
             )
-        return text[-limit:]
+        return without_loop(text)[-limit:]
+
+    def looped_reply(self):
+        """The answer written before it was stopped in a loop, with the loop once; "" when it was
+        not."""
+        with self.lock:
+            return without_loop(self.reply).strip() if self.looped else ""
 
     def elapsed(self):
         """Seconds since the answer began (until it ended), without waiting for the worker."""
@@ -510,7 +593,7 @@ class Run:
         was asking for tools rather than answering."""
         with self.lock:
             r = self._round()
-            if r is None or r["calling"] or self.outcome in ("answered", "length"):
+            if r is None or r["calling"] or self.outcome in ("answered", "length", "repeating"):
                 return ""
             return self.reply.strip()
 

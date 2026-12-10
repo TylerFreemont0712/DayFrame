@@ -3563,6 +3563,12 @@ def _ask(client, trace, messages, tools, extra, final=False):
     try:
         result = client.chat(messages, tools=tools, on_event=trace.event, extra=extra)
     except llm.Cut:
+        looped = trace.looped_reply()
+        if looped:
+            # Stopped in a loop: the answer is what came before it.
+            result = {"content": looped, "tool_calls": [], "finish_reason": "repeat"}
+            trace.end_round(result)
+            return result
         trace.end_round(cut=True)
         return None
     finally:
@@ -3578,11 +3584,14 @@ def _answer_now(client, trace, messages, added, ctx, activity, off):
     note = ANSWER_NOW
     if thought:
         note = "Your thinking so far, cut short:\n<thinking>\n" + thought + "\n</thinking>\n" + note
-    trace.note(
-        "Thinking was cut at the Quick level's budget; answering from it now."
-        if trace.answer_now == "budget"
-        else "You asked for the answer now" + (", so it answers without more thinking." if off else ".")
-    )
+    if trace.answer_now == "budget":
+        trace.note("Thinking was cut at the Quick level's budget; answering from it now.")
+    elif trace.answer_now == "repeat":
+        trace.note("The thinking began repeating itself, so it was cut; answering from it now.", "warning")
+    else:
+        trace.note(
+            "You asked for the answer now" + (", so it answers without more thinking." if off else ".")
+        )
     trace.phase_now("answering")
     result = _ask(client, trace, messages + [{"role": "user", "content": note}], None, off, final=True)
     return _finish(result or {"content": ""}, added, ctx, activity, trace)
@@ -3591,7 +3600,7 @@ def _answer_now(client, trace, messages, added, ctx, activity, off):
 def _finish(result, added, ctx, activity, trace):
     content = (result.get("content") or "").strip()
     reply = content or ("I proposed the changes below." if ctx.proposals else "I have no answer to that.")
-    outcome = "length" if result.get("finish_reason") == "length" else "answered"
+    outcome = {"length": "length", "repeat": "repeating"}.get(result.get("finish_reason"), "answered")
     trace.finish(outcome)
     added.append({"role": "assistant", "content": reply})
     return {

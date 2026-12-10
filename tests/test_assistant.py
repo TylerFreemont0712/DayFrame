@@ -624,6 +624,51 @@ class ToolTests(unittest.TestCase):
     def context(self):
         return A.Context(self.s.snapshot(), NOW)
 
+    def test_an_answer_caught_in_a_loop_is_stopped_there(self):
+        loop = "Then the report is checked again. "
+        self.assertEqual(T.repeated_end("Intro. " + loop * 30), (len(loop), 30))
+        self.assertEqual(T.without_loop("Intro. " + loop * 30), "Intro. " + loop.strip())
+        # Kept up to the end of the first copy, even when caught part way through one.
+        self.assertEqual(T.without_loop("Intro. " + loop * 30 + "Then the"), "Intro. " + loop.strip())
+        jp = "報告書を確認します。"
+        self.assertEqual(T.without_loop("はじめに。" + jp * 120 + "報告"), "はじめに。" + jp)
+        self.assertEqual(T.repeated_end(loop * 3), (0, 0))
+        # Long answers that only look alike are left alone.
+        glossary = "\n".join("- **Term %d** — a made-up explanation of it." % n for n in range(300))
+        self.assertEqual(T.repeated_end(glossary), (0, 0))
+        table = "| Day | Hours |\n|---|---|\n" + "".join("| %d | 7.5 |\n" % n for n in range(300))
+        self.assertEqual(T.repeated_end(table), (0, 0))
+        fake = FakeModel()
+        try:
+            fake.script = [{"content": "Here is the plan. " + loop * 400, "words": True}]
+            result = A.answer(
+                llm.Client(fake.url), [{"role": "user", "content": "Plan"}], self.s.snapshot(), NOW
+            )
+            self.assertEqual(result["reply"], "Here is the plan. " + loop.strip())
+            self.assertEqual((result["outcome"], result["run"]["outcome"]), ("repeating", "repeating"))
+            answer = [s for s in result["run"]["steps"] if s["kind"] == "answer"][0]
+            self.assertEqual(answer["finish"], "repeat")
+            # Stopped soon after the loop began, not after all 400 repeats.
+            self.assertLess(result["run"]["rounds"][0]["answer_tokens"], 400)
+            # A thought caught in a loop is cut, and the answer asked for from it once.
+            fake.script = [
+                {"reasoning": "It is about the report. " + "I should check the date. " * 300, "words": True},
+                {"content": "It is due Friday."},
+            ]
+            result = A.answer(
+                llm.Client(fake.url), [{"role": "user", "content": "When?"}], self.s.snapshot(), NOW
+            )
+            self.assertEqual((result["reply"], result["outcome"]), ("It is due Friday.", "answered"))
+            event = [s for s in result["run"]["steps"] if s["kind"] == "event"][0]
+            self.assertIn("began repeating itself", event["text"])
+            asked = fake.requests[-1]["messages"][-1]["content"]
+            self.assertIn("It is about the report.", asked)
+            self.assertEqual(asked.count("I should check the date."), 1)
+            think = [s for s in result["run"]["steps"] if s["kind"] == "think"][0]
+            self.assertEqual(think["cut"], "repeat")
+        finally:
+            fake.close()
+
     def test_read_tools_answer_from_the_snapshot(self):
         ctx = self.context()
         overview = A.run_tool(ctx, "overview", {})
