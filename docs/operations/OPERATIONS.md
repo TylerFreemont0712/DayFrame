@@ -120,6 +120,7 @@ Import-copy is supported into an unconfigured native profile. Do not restore an 
 - Schema newer than app: install a compatible version; do not delete the database.
 - Outdated backup: preserve it and reconcile account/cursor/outbox state before reconnecting.
 - Diagnostics should omit passwords, tokens, private keys and personal ticket/note content.
+- DayFrame stopped responding or closed by itself: crash.log in the profile folder has Python's tracebacks of every thread from that moment (file and function names only, no data), under a line saying when DayFrame started. It is written when DayFrame crashes or its window does not respond for 20 seconds, and starts over as crash.old.log past 500 KB.
 
 
 ## Source interpreter selection

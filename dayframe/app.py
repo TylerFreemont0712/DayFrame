@@ -1,9 +1,11 @@
 """Desktop entry point and isolated packaging smoke check."""
 
 import argparse
+import faulthandler
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from PySide6.QtCore import QTimer, QLockFile, QEventLoop
 from PySide6.QtGui import QFontDatabase
@@ -21,6 +23,39 @@ def data_directory():
     if sys.platform == "win32":
         return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "TimeManager"
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "TimeManager"
+
+
+# When the window has not responded for this long, where each thread was is written down.
+HANG_SECONDS = 20
+BEAT_MS = 2000
+CRASH_LOG_BYTES = 512_000
+
+
+def watch_for_hangs(app, data_dir):
+    """Keep crash.log in the profile folder: Python's tracebacks of every thread when DayFrame
+    crashes, or when the window stops responding for HANG_SECONDS. They hold file and function
+    names only, never data. Returns what must stay alive while the app runs, or None."""
+    path = data_dir / "crash.log"
+    try:
+        if path.exists() and path.stat().st_size > CRASH_LOG_BYTES:
+            path.replace(data_dir / "crash.old.log")
+        log = open(path, "a", encoding="utf-8")
+        log.write("\n=== DayFrame %s started %s ===\n" % (__version__, time.strftime("%Y-%m-%d %H:%M:%S")))
+        log.flush()
+    except OSError:
+        return None
+    faulthandler.enable(log)
+
+    # Faulthandler's own thread waits without Python, so it writes even when the window is stuck
+    # inside Qt. Every beat starts the wait again.
+    def beat():
+        faulthandler.dump_traceback_later(HANG_SECONDS, file=log)
+
+    timer = QTimer(app)
+    timer.timeout.connect(beat)
+    timer.start(BEAT_MS)
+    beat()
+    return log, timer
 
 
 def main():
@@ -63,6 +98,7 @@ def main():
             None, "DayFrame", "This workspace is already open in another DayFrame window."
         )
         return 1
+    watch = None if args.smoke_test else watch_for_hangs(app, args.data_dir)
     store = Store(args.data_dir)
     if args.smoke_test and store.status()["configured"]:
         parser.error("--smoke-test must use an empty data directory")
@@ -279,6 +315,10 @@ def main():
         QTimer.singleShot(600, capture)
     window.show()
     result = app.exec()
+    if watch:
+        faulthandler.cancel_dump_traceback_later()
+        faulthandler.disable()
+        watch[0].close()
     store.close()
     lock.unlock()
     return result
