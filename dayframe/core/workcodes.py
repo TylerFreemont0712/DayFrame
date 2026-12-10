@@ -8,7 +8,8 @@ development code (開発) and an other code (なし); the variant follows the PJ
 classification, and so does the choice between a label's codes.
 
 `timesheet()` lays a Sunday-first week out as a timesheet: one row per PJCD + 業務CD
-pair, each day's time rounded to the nearest half hour, and the totals. Pure Python.
+pair, each day's time rounded to the nearest half hour, and the totals. When General work
+has codes, its row fills each worked day up to the day's hours (D-117). Pure Python.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from datetime import timedelta
 
 from . import domain as D
 from . import weekly
+from . import workhours as WH
 
 PROJECT, TASK = D.WORK_CODE_TYPES
 VARIANTS = (("dev", "開発 · development"), ("other", "なし · other"), ("", "Either"))
@@ -330,18 +332,54 @@ def hours_text(value):
     return ("%.1f" % value) if value else ""
 
 
+def fill_codes(snapshot):
+    """(PJCD id, 業務CD id) that fill worked days on the timesheet (D-117): General work's
+    codes, when both are set and filling is on. None otherwise."""
+    settings = snapshot.get("settings", {})
+    library = all_codes(snapshot)
+    pj, task = settings.get("generalPjCode", ""), settings.get("generalTaskCode", "")
+    if settings.get("timesheetFill", True) and pj in library and task in library:
+        return pj, task
+    return None
+
+
+def day_target(snapshot, day, now_ms, tracked_ms):
+    """Hours a day books in all when General work fills it (D-117), or 0 when it is not filled.
+
+    A day counts once it has begun and has clocked or tracked time. It books its scheduled
+    hours (7.5 for 09:30-18:00 with an hour's break); a day marked as worked late (残業) books
+    its clocked hours when they are longer, and a day without scheduled hours books its clocked
+    hours. Leave, meetings and other work are rows of their own and take their time from it.
+    """
+    zone = snapshot["settings"]["timezone"]
+    if WH.local_day(now_ms, zone) < day:
+        return 0
+    schedule = WH.schedule_of(snapshot)
+    workday = WH.workday_of(snapshot, day)
+    worked = WH.worked_ms(schedule, workday, zone, now_ms)
+    if not worked and not tracked_ms:
+        return 0
+    scheduled = WH.scheduled_ms(WH.day_plan(schedule, day))
+    if not scheduled or (workday and workday.get("late") and worked > scheduled):
+        return round_half(worked)
+    return round_half(scheduled)
+
+
 def timesheet(snapshot, sunday, now_ms):
     """The week as a timesheet.
 
     {"week_start", "days": [{"date", "weekday"}], "rows": [{"pj", "task", "hours": [7 numbers],
-    "total", "ms", "entries": [session ids]}], "day_totals", "total", "ms", "missing"}. pj and
-    task are code records or None; rows missing a code come last and are counted in missing.
+    "total", "ms", "entries": [session ids], "fill"}], "day_totals", "total", "ms", "missing",
+    "fill": [hours per day the fill row brought the day to, 0 where it did not]}. pj and task
+    are code records or None; rows missing a code come last and are counted in missing. ms
+    stays the time actually tracked.
     """
     zone = snapshot["settings"]["timezone"]
     library = all_codes(snapshot)
     days = [sunday + timedelta(days=n) for n in range(7)]
     bounds = [D.day_bounds(d.isoformat(), zone) for d in days]
     entries = weekly.entries_with_timer(snapshot, now_ms)
+    fill = fill_codes(snapshot)
     rows = {}
     for entry in entries:
         if entry["end_at"] <= bounds[0][0] or entry["start_at"] >= bounds[-1][1]:
@@ -363,9 +401,27 @@ def timesheet(snapshot, sunday, now_ms):
             row["ms_days"][index] += end - start
             if entry["id"] not in row["entries"]:
                 row["entries"].append(entry["id"])
-    result = []
     for row in rows.values():
         row["hours"] = [round_half(ms) for ms in row["ms_days"]]
+        row["fill"] = False
+    targets = [0] * 7
+    if fill:
+        # Time tracked on General work's own codes is part of the fill, not added to it.
+        row = rows.setdefault(
+            fill, {"pj": library[fill[0]], "task": library[fill[1]], "ms_days": [0] * 7, "entries": []}
+        )
+        row["fill"] = True
+        row.setdefault("hours", [0] * 7)
+        for index, day in enumerate(days):
+            tracked = sum(r["ms_days"][index] for r in rows.values())
+            targets[index] = day_target(snapshot, day, now_ms, tracked)
+            if targets[index]:
+                others = sum(r["hours"][index] for key, r in rows.items() if key != fill)
+                row["hours"][index] = max(0, targets[index] - others)
+        if not any(row["hours"]) and not row["entries"]:
+            del rows[fill]
+    result = []
+    for row in rows.values():
         row["total"] = sum(row["hours"])
         row["ms"] = sum(row["ms_days"])
         result.append(row)
@@ -388,6 +444,7 @@ def timesheet(snapshot, sunday, now_ms):
         "total": sum(day_totals),
         "ms": sum(r["ms"] for r in result),
         "missing": sum(1 for r in result if r["pj"] is None or r["task"] is None),
+        "fill": targets,
     }
 
 

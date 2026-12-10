@@ -96,6 +96,8 @@ DEFAULTS = {
     # Work codes (D-098) that General work (the timer with no ticket) books on this device.
     "generalPjCode": "",
     "generalTaskCode": "",
+    # With General work's codes set, its timesheet row fills each worked day to its hours (D-117).
+    "timesheetFill": True,
     # Map view per project on this device: collapsed and hidden section ids.
     "mapCollapsed": {},
     "mapHidden": {},
@@ -214,6 +216,8 @@ def validate(patch):
     for key in ("generalPjCode", "generalTaskCode"):
         if key in patch and (not isinstance(patch[key], str) or len(patch[key]) > 120):
             raise ValueError("Invalid work code.")
+    if "timesheetFill" in patch and not isinstance(patch["timesheetFill"], bool):
+        raise ValueError("Invalid timesheet switch.")
     if "receiptsEnabled" in patch and not isinstance(patch["receiptsEnabled"], bool):
         raise ValueError("Invalid receipts switch.")
     if "rakurakuUrl" in patch and not _web_address(patch["rakurakuUrl"]):

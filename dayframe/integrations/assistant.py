@@ -1203,7 +1203,9 @@ def work_codes(ctx, args):
 @tool(
     "timesheet",
     "The week's company timesheet: one row per PJCD + 業務CD with hours per day rounded to half hours, "
-    "the totals, rows still missing a code, and the session ids behind each row.",
+    "the totals, rows still missing a code, and the session ids behind each row. When General work has "
+    "codes, its row (filled: true) takes what is left of each worked day's hours (day_hours), so booking a "
+    "meeting or other work moves that time out of it.",
     {"week_of": DATE},
 )
 def timesheet(ctx, args):
@@ -1219,14 +1221,18 @@ def timesheet(ctx, args):
                 "hours": {d["date"]: h for d, h in zip(sheet["days"], row["hours"]) if h},
                 "total": row["total"],
                 "sessions": [i for i in row["entries"] if i != "running"][:40],
+                **({"filled": True} if row.get("fill") else {}),
             }
         )
-    return {
+    result = {
         "week_start": sheet["week_start"],
         "total_hours": sheet["total"],
         "rows_missing_codes": sheet["missing"],
         "rows": rows,
     }
+    if any(sheet["fill"]):
+        result["day_hours"] = {d["date"]: h for d, h in zip(sheet["days"], sheet["fill"]) if h}
+    return result
 
 
 # Write tools: proposals ---------------------------------------------------------------------

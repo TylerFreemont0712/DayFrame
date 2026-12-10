@@ -298,6 +298,64 @@ class StoreTests(LibraryMixin, unittest.TestCase):
             self.assertIn("<v>4.0</v>", content)
             self.assertIn("工数 2026-11-29", archive.read("xl/workbook.xml").decode())
 
+    def test_general_work_fills_each_worked_day_to_its_hours(self):
+        # 09:30-18:00 with an hour's break is 7.5 h, Monday to Friday.
+        day = {"start": "09:30", "end": "18:00", "breaks": [["11:30", "12:30"]]}
+        self.s.command("schedule.save", {"enabled": 1, "days": [None] + [day] * 5 + [None]})
+        meeting = self.s.command(
+            "ticket.save",
+            {
+                "project_id": self.project["id"],
+                "title": "Weekly meeting",
+                "pj_code": self.code("project", "P200"),
+                "task_code": self.code("task", "T20D"),
+            },
+        )
+
+        def clocked(day, start, end, late=0):
+            self.s.command(
+                "workday.save",
+                {"id": day.isoformat(), "date": day.isoformat(), "spans": [[start, end]], "late": late},
+            )
+
+        # Monday: clocked in, nothing tracked.
+        clocked(date(2026, 11, 30), at(2026, 11, 30, 9, 30), at(2026, 11, 30, 18))
+        # Tuesday: General work tracked 10:00-18:00 straight through a one-hour meeting.
+        self.add("", at(2026, 12, 1, 10), at(2026, 12, 1, 18))
+        self.add(meeting["id"], at(2026, 12, 1, 11), at(2026, 12, 1, 12))
+        # Wednesday: worked late (残業) to 20:00, 9.5 h after the break.
+        clocked(date(2026, 12, 2), at(2026, 12, 2, 9, 30), at(2026, 12, 2, 20), late=1)
+        # Thursday: 8.5 h of meetings, more than the day. Friday: nothing at all.
+        self.add(meeting["id"], at(2026, 12, 3, 9), at(2026, 12, 3, 17, 30))
+        # Saturday, a day off: clocked in for two hours.
+        clocked(date(2026, 12, 5), at(2026, 12, 5, 10), at(2026, 12, 5, 12))
+        after = at(2026, 12, 6, 12)
+        # Without General work codes nothing is filled.
+        sheet = WC.timesheet(self.s.snapshot(), SUNDAY, after)
+        self.assertFalse([r for r in sheet["rows"] if r["fill"]])
+        self.assertEqual(sheet["day_totals"], [0, 0, 9.0, 0, 8.5, 0, 0])
+        self.s.settings(
+            {"generalPjCode": self.code("project", "P100"), "generalTaskCode": self.code("task", "T60O")}
+        )
+        sheet = WC.timesheet(self.s.snapshot(), SUNDAY, after)
+        filled = [r for r in sheet["rows"] if r["fill"]]
+        self.assertEqual(len(filled), 1)
+        self.assertEqual((filled[0]["pj"]["code"], filled[0]["task"]["code"]), ("P100", "T60O"))
+        self.assertEqual(filled[0]["hours"], [0, 7.5, 6.5, 9.5, 0, 0, 2.0])
+        self.assertEqual(sheet["fill"], [0, 7.5, 7.5, 9.5, 7.5, 0, 2.0])
+        self.assertEqual(sheet["day_totals"], [0, 7.5, 7.5, 9.5, 8.5, 0, 2.0])
+        # Tracked time stays what was tracked.
+        self.assertEqual(sheet["ms"], (8 + 1 + 8.5) * 3600_000)
+        # Days still to come are not filled; the day under way is.
+        sheet = WC.timesheet(self.s.snapshot(), SUNDAY, at(2026, 12, 1, 12))
+        self.assertEqual(sheet["fill"], [0, 7.5, 7.5, 0, 0, 0, 0])
+        # Switched off, the row shows the General work tracked.
+        self.s.settings({"timesheetFill": False})
+        sheet = WC.timesheet(self.s.snapshot(), SUNDAY, after)
+        self.assertEqual(sheet["day_totals"], [0, 0, 9.0, 0, 8.5, 0, 0])
+        with self.assertRaisesRegex(ValueError, "timesheet switch"):
+            self.s.settings({"timesheetFill": "yes"})
+
     def test_the_running_timer_counts_on_the_sheet(self):
         with patch("dayframe.data.store.time.time", return_value=at(2026, 12, 1, 9) / 1000):
             self.s.command("timer.action", {"action": "start", "ticket_id": self.ticket["id"]})
@@ -570,6 +628,25 @@ class WindowTests(LibraryMixin, unittest.TestCase):
             window.deleteLater()
             self.app.processEvents()
             store.close()
+
+    def test_the_timesheet_says_how_days_are_filled(self):
+        from PySide6.QtWidgets import QCheckBox, QLabel
+
+        self.w.open_time_view("Timesheet")
+        self.settle()
+        (switch,) = self.visible(QCheckBox, "timesheetFill")
+        self.assertTrue(switch.isChecked())
+        self.assertFalse(self.visible(QLabel, "timesheetFillNote"))
+        self.w.set_general_codes(self.code("project", "P100"), self.code("task", "T60O"))
+        self.w.refresh()
+        self.settle()
+        (note,) = self.visible(QLabel, "timesheetFillNote")
+        self.assertIn("P100 · T60O fills each worked day", note.text())
+        (switch,) = self.visible(QCheckBox, "timesheetFill")
+        switch.setChecked(False)
+        self.settle()
+        self.assertFalse(self.s.settings()["timesheetFill"])
+        self.assertFalse(self.visible(QLabel, "timesheetFillNote"))
 
     def test_the_timesheet_view_sets_codes_with_undo(self):
         from PySide6.QtWidgets import QTableWidget

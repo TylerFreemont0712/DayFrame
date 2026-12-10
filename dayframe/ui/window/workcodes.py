@@ -10,7 +10,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QFormLayout, QHeaderView
+from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QFileDialog, QFormLayout, QHeaderView
 
 from ...core import domain as D
 from ...core import weekly as W
@@ -241,6 +241,14 @@ class WorkCodesMixin:
             + " – "
             + (sunday + timedelta(days=6)).strftime("%b %d, %Y").replace(" 0", " ")
         )
+        filling = QCheckBox("Fill days to their hours")
+        filling.setObjectName("timesheetFill")
+        filling.setChecked(bool(self.data["settings"].get("timesheetFill", True)))
+        filling.setToolTip(
+            "General work's row takes what is left of each worked day's hours (7.5 h on a "
+            "09:30-18:00 day with an hour's break), so meetings and other work come out of it."
+        )
+        filling.toggled.connect(self.set_timesheet_fill)
         self.work_layout.addWidget(
             row(
                 button("", lambda: self.move_time_week(-1), "chevron-left"),
@@ -248,6 +256,7 @@ class WorkCodesMixin:
                 button("", lambda: self.move_time_week(1), "chevron-right"),
                 button("This week", lambda: self.move_time_week(None), "calendar-day"),
                 None,
+                filling,
                 button("Copy", self.copy_timesheet, "copy"),
                 button("Export to Excel…", self.export_timesheet, "file-excel", True),
             )
@@ -274,6 +283,8 @@ class WorkCodesMixin:
                 )
             )
             body.addWidget(card)
+        if self.data["settings"].get("timesheetFill", True):
+            body.addWidget(self.timesheet_fill_note(sheet))
         if sheet["rows"]:
             table = TimesheetTable(sheet)
             table.cellDoubleClicked.connect(
@@ -306,6 +317,40 @@ class WorkCodesMixin:
             body.addWidget(card)
         body.addStretch()
         self.work_layout.addWidget(scroll(content), 1)
+
+    def timesheet_fill_note(self, sheet):
+        """What the fill did this week, or how to turn it on (D-117)."""
+        fill = WC.fill_codes(self.data)
+        if not fill:
+            return row(
+                label(
+                    "Set General work's PJCD and 業務CD to fill each worked day to its hours.",
+                    "muted",
+                ),
+                None,
+                button("Work codes…", lambda: self.open_code_library(), "book"),
+            )
+        library = WC.all_codes(self.data)
+        days = [
+            "%s(%s) %.1f h" % (d["date"][5:].replace("-", "/"), d["weekday"], hours)
+            for d, hours in zip(sheet["days"], sheet["fill"])
+            if hours
+        ]
+        text = "%s · %s fills each worked day to its hours; other rows take their time from it." % (
+            library[fill[0]]["code"],
+            library[fill[1]]["code"],
+        )
+        text += " " + (", ".join(days) if days else "No worked days yet this week.")
+        note = label(text, "muted")
+        note.setObjectName("timesheetFillNote")
+        note.setWordWrap(True)
+        return note
+
+    def set_timesheet_fill(self, on):
+        if self.execute("settings.save", {"timesheetFill": bool(on)}):
+            self.toast.setText(
+                "Worked days are filled to their hours" if on else "The timesheet shows tracked time only"
+            )
 
     def row_entries(self, rows):
         ids = [i for r in rows for i in r["entries"]]

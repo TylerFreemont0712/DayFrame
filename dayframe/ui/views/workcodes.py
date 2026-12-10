@@ -258,7 +258,10 @@ class TimesheetTable(QTableWidget):
                 r, 2, item(task["code"] if task else NO_CODE, task["name"] if task else "", not task)
             )
             for i, hours in enumerate(sheet_row["hours"]):
-                self.setItem(r, 3 + i, item(WC.hours_text(hours)))
+                cell = item(WC.hours_text(hours))
+                if sheet_row.get("fill") and sheet["fill"][i]:
+                    cell.setToolTip("What is left of the day's %.1f h" % sheet["fill"][i])
+                self.setItem(r, 3 + i, cell)
             self.setItem(r, 10, item(WC.hours_text(sheet_row["total"])))
         r = self.rowCount()
         self.insertRow(r)
