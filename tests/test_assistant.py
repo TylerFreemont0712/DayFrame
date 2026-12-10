@@ -1670,15 +1670,7 @@ class ThinkingViewTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
 
         cls.app = QApplication.instance() or QApplication([])
-
-    def test_a_long_answer_settles_at_its_full_height(self):
-        # Qt lays a long answer out in stages. The view used to follow the partial heights it
-        # reported, so its scroll bar came and went and the text wrapped again, without end:
-        # the window stopped responding whenever the chat was opened.
-        from PySide6.QtCore import QEvent, QObject, QSizeF
-        from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
-
-        from dayframe.ui.views.thinking import TextView
+        from PySide6.QtCore import QEvent, QObject
 
         class Resizes(QObject):
             count = 0
@@ -1688,6 +1680,29 @@ class ThinkingViewTests(unittest.TestCase):
                     Resizes.count += 1
                 return False
 
+        # Made once for the class: a Qt class made inside a test is left to the garbage collector.
+        cls.Resizes = Resizes
+
+    def dispose(self, widget):
+        # Delete the window here, on the GUI thread. Its rows point back at it, so left to
+        # Python it would wait for the garbage collector, which may run on a fake server's
+        # thread in a later test and delete Qt widgets there.
+        from PySide6.QtCore import QCoreApplication, QEvent
+
+        widget.close()
+        widget.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def test_a_long_answer_settles_at_its_full_height(self):
+        # Qt lays a long answer out in stages. The view used to follow the partial heights it
+        # reported, so its scroll bar came and went and the text wrapped again, without end:
+        # the window stopped responding whenever the chat was opened.
+        from PySide6.QtCore import QSizeF
+        from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
+
+        from dayframe.ui.views.thinking import TextView
+
+        Resizes = self.Resizes
         text = "A made-up glossary.\n\n" + "\n\n".join(
             "## Part %d\n\n" % part
             + "\n".join(
@@ -1706,6 +1721,7 @@ class ThinkingViewTests(unittest.TestCase):
         layout.addStretch()
         area.setWidget(holder)
         area.resize(880, 600)
+        self.addCleanup(self.dispose, area)
         area.show()
         counter = Resizes()
         view.installEventFilter(counter)
@@ -1723,7 +1739,6 @@ class ThinkingViewTests(unittest.TestCase):
         # A height reported part way through a layout is not followed.
         view.fit(QSizeF(view.width(), 40))
         self.assertEqual(view.height(), full)
-        area.close()
 
     def test_long_thinking_streams_without_growing_or_slowing(self):
         from PySide6.QtWidgets import QWidget
@@ -1735,6 +1750,7 @@ class ThinkingViewTests(unittest.TestCase):
         )
         run = A.Trace(budget=0, context=16384)
         view = RunView(live=True, opened=True, on_stop=lambda: None, on_answer_now=lambda: None)
+        self.addCleanup(self.dispose, view)
         view.resize(900, 700)
         view.show()
         took, counts = [], []
@@ -1770,7 +1786,6 @@ class ThinkingViewTests(unittest.TestCase):
         # Each update takes well under a frame on average, and none takes long.
         self.assertLess(sum(took) / len(took), 0.016, max(took))
         self.assertLess(max(took), 0.25)
-        view.close()
 
 
 class WindowTests(unittest.TestCase):
