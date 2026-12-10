@@ -638,7 +638,11 @@ class TranslatePage:
             return
         too_large = [p.name for p in files if p.stat().st_size > D.MAX_FILE_BYTES]
         if too_large:
-            error(self, "These files are larger than the 50 MB limit:\n" + "\n".join(too_large))
+            error(
+                self,
+                f"These files are larger than the {D.MAX_FILE_BYTES // (1024 * 1024)} MB limit:\n"
+                + "\n".join(too_large),
+            )
             return
         if len(files) > MAX_INTAKE:
             error(self, "Choose up to %d files at a time." % MAX_INTAKE)
@@ -902,7 +906,10 @@ class TranslatePage:
                 shutil.rmtree(folder, ignore_errors=True)
             large = [name for name, content in files if len(content) > D.MAX_FILE_BYTES]
             if large:
-                raise ValueError("The exported file is larger than the 50 MB limit: " + ", ".join(large))
+                raise ValueError(
+                    f"The exported file is larger than the {D.MAX_FILE_BYTES // (1024 * 1024)} MB limit: "
+                    + ", ".join(large)
+                )
             return files, skipped
 
         def done(value):

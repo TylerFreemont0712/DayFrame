@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Attach files up to 400 MB each (was 50 MB) to tickets, events, receipts and translation jobs. A file waiting to sync is no longer stored a second time in the sync queue, so a large file takes about a third more than its own size in the database instead of nearly three times, and the database's write log shrinks back after a big file is added.
+
 ## 0.9.0 — 2026-12-09
 
 - Add instead of Quick Add: the Add dialog has one Type list for ticket kinds and event types (the form changes with it), a Details tab with everything a ticket or event needs, its PJCD and 業務CD included, and an Advanced tab for the preset, Home pin, grouping, parent, Map section, checklist and planned work time. Already done puts a past event's time straight on the timesheet. Quick add is now only the box in the bottom bar.

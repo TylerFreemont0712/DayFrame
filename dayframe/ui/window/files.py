@@ -80,7 +80,11 @@ class FilesMixin:
             return
         too_large = [p.name for p in files if p.stat().st_size > D.MAX_FILE_BYTES]
         if too_large:
-            error(self, "These files are larger than the 50 MB limit:\n" + "\n".join(too_large))
+            error(
+                self,
+                f"These files are larger than the {D.MAX_FILE_BYTES // (1024 * 1024)} MB limit:\n"
+                + "\n".join(too_large),
+            )
             return
         self.toast.setText("Adding " + plural(len(files), "file") + "…")
 

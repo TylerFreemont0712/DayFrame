@@ -43,7 +43,7 @@ BASE64 = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
 # Files of any type are stored in parts. 222,000 bytes encode to 296,000 base64 characters,
 # which keeps one part, like one screenshot, inside a single sync operation.
 FILE_PART_BYTES = 222_000
-MAX_FILE_BYTES = 50 * 1024 * 1024
+MAX_FILE_BYTES = 400 * 1024 * 1024
 FILE_OWNERS = ("ticket", "event", "receipt")
 # Receipts (D-091) stay on the device that holds them: the record and its files are device-only.
 RECEIPT_STATES = ("to_submit", "submitted", "reimbursed")
@@ -471,7 +471,7 @@ def validate(kind, data):
         if "media_type" in data and not media_type(data["media_type"]):
             raise ValueError("Invalid file type.")
         if "size" in data and data["size"] > MAX_FILE_BYTES:
-            raise ValueError("This file is larger than the 50 MB limit.")
+            raise ValueError(f"This file is larger than the {MAX_FILE_BYTES // (1024 * 1024)} MB limit.")
         if "owner_id" in data:
             text(data["owner_id"], 120, True)
     if kind == "receipt":

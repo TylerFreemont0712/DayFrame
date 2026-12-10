@@ -402,6 +402,27 @@ class FileSyncTests(unittest.TestCase):
                 {"Authorization": "Bearer " + self.sb.token},
             )
 
+    def test_queued_parts_name_their_data_instead_of_copying_it(self):
+        content = os.urandom(D.FILE_PART_BYTES * 3 + 5)
+        kept = self.a.command(
+            "file.add", {"owner_id": self.ticket["id"], "name": "a.bin", "content": content}
+        )
+        gone = self.a.command(
+            "file.add", {"owner_id": self.ticket["id"], "name": "b.bin", "content": os.urandom(1000)}
+        )
+        patches = [
+            json.loads(row[0])
+            for row in self.a.db.execute("SELECT patch FROM outbox WHERE kind='file_part'").fetchall()
+        ]
+        self.assertEqual(len(patches), 5)
+        self.assertFalse([p for p in patches if "data" in p])
+        # A part removed before it was sent is dropped from the queue instead of stopping sync.
+        self.a.db.execute("DELETE FROM file_parts WHERE id=?", (D.part_id(gone["sha256"], 0, 0),))
+        self.run_ok(self.sa)
+        self.run_ok(self.sb)
+        self.assertEqual(self.b.read_file(kept["id"]), content)
+        self.assertEqual(self.a.snapshot()["pending"], 0)
+
     def test_pull_pages_stay_under_the_response_limit(self):
         for n in range(30):
             self.a.command(

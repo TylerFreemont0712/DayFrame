@@ -266,7 +266,12 @@ class Store:
         self.lock = threading.RLock()
         self.db = sqlite3.connect(self.root / "timemanager.db", check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")
+        # journal_size_limit shrinks the write-ahead log back after a large write, such as a big
+        # file, instead of leaving it at that size.
+        self.db.executescript(
+            "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;"
+            " PRAGMA journal_size_limit=67108864;"
+        )
         self.db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY)")
         self._migrate()
         self.account = None
@@ -739,6 +744,10 @@ class Store:
         # Device-only files are written without outbox rows, so nothing about them leaves this device.
         if queue and delta and not next_record.get("device_only"):
             base = {k: old[k] for k in definition["fields"]} if old else {}
+            if kind == "file_part":
+                # The part's data is already in file_parts and never changes, so the outbox only
+                # names it and sync reads the data when it pushes. A large file is not stored twice.
+                delta = {k: v for k, v in delta.items() if k != "data"}
             self.db.execute(
                 "INSERT INTO outbox(account_id,operation_id,kind,entity_id,base,patch) VALUES(?,?,?,?,?,?)",
                 (account["id"], str(uuid.uuid4()), kind, record_id, json.dumps(base), json.dumps(delta)),
@@ -1447,7 +1456,7 @@ class Store:
         if not isinstance(content, (bytes, bytearray)):
             raise ValueError("Choose a file to attach.")
         if len(content) > D.MAX_FILE_BYTES:
-            raise ValueError("This file is larger than the 50 MB limit.")
+            raise ValueError(f"This file is larger than the {D.MAX_FILE_BYTES // (1024 * 1024)} MB limit.")
         device_only = 1 if p.get("device_only") else 0
         account = self.auth()
         digest = hashlib.sha256(content).hexdigest()
