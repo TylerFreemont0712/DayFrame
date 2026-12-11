@@ -284,7 +284,7 @@ def apply_theme(settings):
     c["veil"] = rgba(c["panel"], 218)
     c["veil_soft"] = rgba(c["panel"], 175)
     c["veil_raised"] = rgba(c["raised"], 210)
-    c["wash"] = rgba(c["bg"], 105)
+    c["wash"] = rgba(c["bg"], 60)
     pad = DENSITY_PADDING.get(settings.get("density", "compact"), 3)
     # The Assistant's coding mode has a colour of its own, apart from the accent (D-116).
     c["code"] = "#b794f6" if c["dark"] else "#6f42c1"
@@ -534,9 +534,11 @@ PROFILE_RULES = {
     QTabBar::tab:selected { border-bottom:2px solid %(glow)s; }
     QScrollBar::handle:hover { background:%(accent)s; }
     """,
-    # Ukiyo-e: a woodblock print painted behind the window (ui/scenery.py). Surfaces are
-    # see-through paper so the print shows, the rail and bands are painted, tabs are underlined
-    # in vermilion and headings are set in Mincho with wide spacing.
+    # Ukiyo-e: a real woodblock print behind the pages (ui/scenery.py). Surfaces are see-through
+    # paper so the print shows, and text that sits straight on the print (headings, hints, tabs)
+    # gets a paper backing, like a print's title cartouche, so it reads over the dark inks. The
+    # rail and bands are painted, tabs are underlined in vermilion and headings are set in Mincho
+    # with wide spacing.
     "ukiyoe": """
     QWidget#navigationRail { background:transparent; border-right:2px solid %(text)s; }
     QWidget#navigationRail QPushButton { background:transparent; border:1px solid transparent; }
@@ -558,8 +560,9 @@ PROFILE_RULES = {
     QScrollArea#assistantScroll { background:%(veil_soft)s; }
     QLabel#heading,QLabel#ticketHeading { letter-spacing:2px; }
     QLabel#section { letter-spacing:1px; }
+    QLabel#heading,QLabel#ticketHeading,QLabel#section,QLabel#muted,QLabel#warning { background:%(veil)s; }
     QPushButton#accent { border:1px solid %(text)s; }
-    QTabBar::tab { background:transparent; border:0; border-bottom:2px solid transparent; padding:5px 12px; }
+    QTabBar::tab { background:%(veil)s; border:0; border-bottom:2px solid transparent; padding:5px 12px; }
     QTabBar::tab:selected { border-bottom:2px solid %(danger)s; color:%(accent)s; }
     QHeaderView::section { background:%(veil_raised)s; }
     QFrame#composer { background:%(veil)s; }

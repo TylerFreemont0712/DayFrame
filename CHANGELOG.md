@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A new Ukiyo-e theme that goes all out: the window becomes a woodblock print, all drawn by DayFrame itself in the theme's colors. Aged washi paper, a sky shaded from the top, a red sun, plovers, a distant Fuji and a great breaking wave with clawed foam stand behind the pages; the navigation rail is indigo seigaiha with a vermilion seal; the top bar carries a title slip naming the page in Japanese with today's date in kanji. Pages keep their content on near-opaque paper so everything stays readable. Schemes: Ai-zuri (Prussian blue), Matsu (pine and jade), Sumi-e (ink wash) and Yoru, a night print.
+- A new Ukiyo-e theme that goes all out: real woodblock prints hang behind the pages, one per scheme, from The Met's public-domain collection. Ai-zuri shows Hokusai's Great Wave, Matsu the pines of Hodogaya, Sumi-e the lake at Misaka in grayscale, Yoru Hiroshige's snowy evening at Kanbara dimmed for night, and the new Aka-Fuji scheme the Red Fuji. The navigation rail is printed indigo seigaiha with a vermilion seal, and the top bar carries a title slip naming the page in Japanese with today's date in kanji. Headings, hints and tabs that sit on the print get a paper backing so they stay readable.
 
 ## 0.9.3 — 2026-12-10
 

@@ -17,6 +17,8 @@ python_license=Path(sys.base_prefix)/"LICENSE.txt"
 if python_license.exists():datas.append((str(python_license),"licenses/python"))
 datas.append(("docs/operations/THIRD_PARTY.md","licenses"))
 datas += [(str(p),"dayframe/resources") for p in Path("dayframe/resources").iterdir() if p.suffix in (".svg", ".png")]
+# Public-domain woodblock prints shown behind the pages by the Ukiyo-e theme.
+datas += [(str(p),"dayframe/resources/prints") for p in Path("dayframe/resources/prints").glob("*.jpg")]
 datas += [("dayframe/data/schema.sql","dayframe/data"),("dayframe/data/schema_definitions.json","dayframe/data")]
 a=Analysis(["app.py"],pathex=[],binaries=[],datas=datas,
            hiddenimports=["keyring.backends.Windows","keyring.backends.SecretService","PySide6.QtSvg"],

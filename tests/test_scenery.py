@@ -1,19 +1,20 @@
-"""The Ukiyo-e theme's painted art (ui/scenery.py) and how the window wears it."""
+"""The Ukiyo-e theme's prints and printed chrome (ui/scenery.py) and how the window wears them."""
 
 import socket
+import tomllib
 import unittest
 import uuid
 from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, QThreadPool
-from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
 from dayframe.core.palettes import schemes
 from dayframe.data.store import Store
 from dayframe.ui import scenery
-from dayframe.ui.theme import CURRENT, apply_theme
+from dayframe.ui.theme import apply_theme
 from dayframe.ui.window import DayFrame
 
 APP = QApplication.instance() or QApplication([])
@@ -45,19 +46,56 @@ class ArtTests(unittest.TestCase):
         self.assertEqual(scenery.kanji_date(date(2026, 12, 10)), "十二月十日（木）")
         self.assertEqual(scenery.kanji_date(date(2027, 1, 3)), "一月三日（日）")
 
-    def test_the_print_is_drawn_in_every_scheme(self):
+    def test_every_scheme_hangs_a_bundled_print(self):
+        folder = Path("dayframe/resources/prints")
+        for key, _ in schemes("ukiyoe"):
+            with self.subTest(scheme=key):
+                name, _, (fx, fy) = scenery.PRINTS[key]
+                self.assertTrue((folder / (name + ".jpg")).is_file())
+                self.assertFalse(scenery.source(name).isNull())
+                self.assertTrue(0 <= fx <= 1 and 0 <= fy <= 1)
+        # Custom colors hang the night print on dark paper and the wave on light paper.
+        self.assertEqual(scenery.print_for({"scheme": "custom", "dark": True}), scenery.PRINTS["yoru"])
+        self.assertEqual(scenery.print_for({"scheme": "custom", "dark": False}), scenery.PRINTS["aizuri"])
+        # The prints are packaged with the app.
+        with open("pyproject.toml", "rb") as handle:
+            data = tomllib.load(handle)["tool"]["setuptools"]["package-data"]["dayframe"]
+        self.assertIn("resources/prints/*.jpg", data)
+        self.assertIn("dayframe/resources/prints", Path("DayFrame.spec").read_text(encoding="utf-8"))
+
+    def test_the_print_covers_the_page_area_in_every_scheme(self):
         for key, _ in schemes("ukiyoe"):
             apply_theme({"theme": "ukiyoe", "themeColors": {"ukiyoe": key}})
-            with self.subTest(scheme=key):
-                image = QImage(640, 400, QImage.Format_ARGB32_Premultiplied)
-                p = QPainter(image)
-                p.setRenderHint(QPainter.Antialiasing)
-                scenery.paint_scene(p, QRectF(0, 0, 640, 400))
-                p.end()
-                paper = QColor(CURRENT["bg"]).lightness()
-                # The great wave fills the lower left; the sky to its right is clear paper.
-                self.assertGreater(abs(lightness(image, 0, 300, 100, 390) - paper), 25)
-                self.assertLess(abs(lightness(image, 270, 180, 300, 220) - paper), 20)
+            # Wider and taller than the print itself, and on a scaled display.
+            for width, height, ratio in ((640, 400, 1.0), (300, 900, 1.0), (500, 300, 1.5)):
+                with self.subTest(scheme=key, size=(width, height, ratio)):
+                    image = scenery.print_scene(width, height, ratio=ratio)
+                    self.assertEqual(
+                        (image.width(), image.height()), (round(width * ratio), round(height * ratio))
+                    )
+                    self.assertEqual(image.devicePixelRatio(), ratio)
+                    # A picture, not plain paper.
+                    colors = {
+                        image.pixel(x, y)
+                        for x in range(0, image.width(), 23)
+                        for y in range(0, image.height(), 19)
+                    }
+                    self.assertGreater(len(colors), 40)
+
+    def test_sumie_is_ink_and_yoru_is_night(self):
+        apply_theme({"theme": "ukiyoe", "themeColors": {"ukiyoe": "sumie"}})
+        ink = scenery.print_scene(320, 200)
+        for x, y in ((20, 20), (160, 100), (300, 180)):
+            color = ink.pixelColor(x, y)
+            self.assertEqual(color.red(), color.green())
+            self.assertEqual(color.green(), color.blue())
+        apply_theme({"theme": "ukiyoe", "themeColors": {"ukiyoe": "yoru"}})
+        night = lightness(scenery.print_scene(320, 200), 0, 0, 320, 200)
+        apply_theme({"theme": "ukiyoe", "themeColors": {"ukiyoe": "aizuri"}})
+        day = lightness(scenery.print_scene(320, 200), 0, 0, 320, 200)
+        # Light text on the night palette needs a dark print under it.
+        self.assertLess(night, 90)
+        self.assertGreater(day, 150)
 
     def test_grounds_are_see_through_only_under_ukiyoe(self):
         def veiled():
@@ -116,6 +154,13 @@ class WindowTests(unittest.TestCase):
             self.assertFalse(self.w.grab().isNull(), page)
         # The rail carries the wave pattern, not a flat color.
         self.assertGreater(len(self.rail_colors()), 3)
+        # The print fills the page area: right of the rail, between the bands.
+        stage = self.w.scenery.stage()
+        outer = self.w.centralWidget()
+        self.assertEqual(stage.left(), 48)
+        self.assertEqual(stage.right(), outer.width() - 1)
+        self.assertGreater(stage.top(), 20)
+        self.assertLess(stage.bottom(), outer.height() - 20)
         # Choosing another theme rebuilds the shell without the print.
         self.assertTrue(self.w.execute("settings.save", {"theme": "graphite"}, refresh=False))
         apply_theme(self.w.data["settings"])

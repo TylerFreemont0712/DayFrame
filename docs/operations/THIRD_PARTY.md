@@ -35,4 +35,12 @@ Several color schemes adapt published palettes; colors were adjusted where neede
 - [Rosé Pine](https://rosepinetheme.com/)
 - [Everforest](https://github.com/sainnhe/everforest) by sainnhe
 
+The Ukiyo-e theme shows public-domain woodblock prints from The Metropolitan Museum of Art's Open Access collection (released under CC0). The files in dayframe/resources/prints are the Museum's scans, cropped to the printed image and reduced in size; the app shows Misaka in grayscale for Sumi-e and dims Kanbara for the Yoru night print.
+
+- great-wave.jpg: Katsushika Hokusai, Under the Wave off Kanagawa (The Great Wave), from Thirty-six Views of Mount Fuji, ca. 1830–32. The Met, JP1847, H. O. Havemeyer Collection, Bequest of Mrs. H. O. Havemeyer, 1929. [Object 45434](https://www.metmuseum.org/art/collection/search/45434)
+- hodogaya.jpg: Katsushika Hokusai, Hodogaya on the Tōkaidō, from Thirty-six Views of Mount Fuji, ca. 1830–32. The Met, JP2562, The Howard Mansfield Collection, Purchase, Rogers Fund, 1936. [Object 57003](https://www.metmuseum.org/art/collection/search/57003)
+- misaka.jpg: Katsushika Hokusai, Reflection in Lake at Misaka in Kai Province, from Thirty-six Views of Mount Fuji, ca. 1830–32. The Met, JP2969, Henry L. Phillips Collection, Bequest of Henry L. Phillips, 1939. [Object 54868](https://www.metmuseum.org/art/collection/search/54868)
+- kanbara.jpg: Utagawa Hiroshige, A Snowy Evening at Kanbara Station, from The Fifty-three Stations of the Tōkaidō, ca. 1833–34. The Met, JP486, Rogers Fund, 1918. [Object 36937](https://www.metmuseum.org/art/collection/search/36937)
+- red-fuji.jpg: Katsushika Hokusai, South Wind, Clear Sky (Red Fuji), from Thirty-six Views of Mount Fuji, ca. 1830–32. The Met, JP9, Rogers Fund, 1914. [Object 36490](https://www.metmuseum.org/art/collection/search/36490)
+
 Dependencies retain their own licenses. No public project license has been selected for the owner's DayFrame source.

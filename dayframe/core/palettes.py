@@ -628,8 +628,9 @@ THEMES = {
             ),
         ),
     },
-    # Ukiyo-e: a woodblock print. The window's background is painted art (ui/scenery.py) in
-    # these inks: aged paper, Prussian blue waves, a vermilion sun and seal, an indigo rail.
+    # Ukiyo-e: a woodblock print. Each scheme hangs a real print behind the pages
+    # (ui/scenery.py) and takes its colors from it: aged paper, Prussian blue, a vermilion seal,
+    # an indigo rail.
     "ukiyoe": {
         "label": "Ukiyo-e",
         "base": {
@@ -682,6 +683,7 @@ THEMES = {
                     "rail": "#0c111d",
                 },
             ),
+            ("akafuji", "Aka-Fuji (red Fuji)", {"accent": "#235b88", "rail": "#4a2318"}),
         ),
     },
 }

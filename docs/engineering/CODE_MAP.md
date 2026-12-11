@@ -11,7 +11,7 @@ dayframe/
 ├── app.py               desktop entry point, profile lock, crash.log (tracebacks on a crash or a window stuck for 20 s), --smoke-test screen capture
 ├── hub.py               stable `python -m dayframe.hub` launch path (re-exports sync/hub.py)
 ├── notes_mcp.py         `python -m dayframe.notes_mcp`: the notes vault as an MCP server over stdio (no Qt)
-├── resources/           packaged runtime images (application icon)
+├── resources/           packaged runtime images (application icon; prints/ holds Ukiyo-e's public-domain woodblock prints)
 ├── core/                pure Python: no Qt, no SQLite
 │   ├── domain.py        validation, dates, password hashing, field merges, map rules, cycle checks
 │   ├── planning.py      calendar projections shared by Today and Calendar (Sunday-first weeks)
@@ -73,7 +73,8 @@ dayframe/
     ├── labels.py        LabelsEditor chip input, preset label colors, label pill painting
     ├── status.py        stage symbols: painted glyph, color and icon for each workflow status
     ├── theme.py         apply_theme(), CURRENT palette, fonts and sizes, Qt style sheet with per-theme profile rules, mixed colors and the generated chevron/check marks, icon()
-    ├── scenery.py       Ukiyo-e's woodblock art painted in code (paper, waves, Fuji, seigaiha, seals, title slip), dress() for the window shell, ground()/veil() for painted views
+    ├── scenery.py       Ukiyo-e's art: each scheme's print cut to the page area, the printed rail, bands, seals and title slip, dress() for the window shell, ground()/veil() for painted views
+    ├── woodblock.py     Press: a woodblock press in QPainter (hand-cut edges, grain, misregistration) for Ukiyo-e's chrome
     ├── color_picker.py  color wheel dialog, swatch buttons and the palette preview
     ├── zone_picker.py   searchable time zone drop-down with offsets and current times
     ├── window_frame.py  Windows-only DWM title-bar colors (guarded; no-op elsewhere)
