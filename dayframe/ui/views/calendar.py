@@ -565,7 +565,7 @@ class WeekCanvas(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         self.regions = []
-        p.fillRect(self.rect(), ground("bg", 150))
+        p.fillRect(self.rect(), ground("bg", 190))
         gutter = self.week.gutter
         width = (self.width() - gutter) / 7
         today = D.day_key(self.week.window.data["settings"]["timezone"])

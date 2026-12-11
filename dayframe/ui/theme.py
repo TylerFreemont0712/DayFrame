@@ -281,10 +281,10 @@ def apply_theme(settings):
     c["glow"] = glow(c["accent"], c["bg"])
     c["rail_glow"] = mix(c["rail"], c["glow"], 0.14)
     # See-through surfaces for themes that paint art behind the pages (Ukiyo-e).
-    c["veil"] = rgba(c["panel"], 218)
-    c["veil_soft"] = rgba(c["panel"], 175)
-    c["veil_raised"] = rgba(c["raised"], 210)
-    c["wash"] = rgba(c["bg"], 60)
+    c["veil"] = rgba(c["panel"], 238)
+    c["veil_soft"] = rgba(c["panel"], 212)
+    c["veil_raised"] = rgba(c["raised"], 232)
+    c["wash"] = rgba(c["bg"], 80)
     pad = DENSITY_PADDING.get(settings.get("density", "compact"), 3)
     # The Assistant's coding mode has a colour of its own, apart from the accent (D-116).
     c["code"] = "#b794f6" if c["dark"] else "#6f42c1"
