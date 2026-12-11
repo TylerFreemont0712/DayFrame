@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.1 — 2026-12-11
+
 - Knowledge's By date view lists projects under Projects instead of Other dates, each with the notes filed under it; other undated notes are under Other notes.
 - A note's Read button shows your notes formatted: headings, tables, checklists, quotes, code, links and pasted pictures. Edit (or a double click) goes back to writing.
 - The local AI can rewrite a project's name, key and description, which heads the project's note, with Undo.
