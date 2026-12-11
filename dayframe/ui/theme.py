@@ -276,6 +276,8 @@ def apply_theme(settings):
     # that show what the pointer is over.
     c["soft_line"] = mix(c["line"], c["panel"], 0.45)
     c["strong_line"] = mix(c["line"], c["text"], 0.3)
+    # An ink outline a step darker than the edges: boxes and headers drawn on the print.
+    c["ink_line"] = mix(c["line"], c["text"], 0.22)
     c["hover_fill"] = mix(c["button"], c["text"], 0.08)
     c["accent_hover"] = mix(c["accent"], c["text"], 0.2)
     c["glow"] = glow(c["accent"], c["bg"])
@@ -552,25 +554,31 @@ PROFILE_RULES = {
     QScrollArea,QScrollArea > QWidget#qt_scrollarea_viewport,QScrollArea > QWidget#qt_scrollarea_viewport > QWidget { background:transparent; }
     QWidget#contextPane { background:%(veil_soft)s; border-right:1px solid %(line)s; }
     QWidget#ticketInspector { background:%(veil_soft)s; border-left:1px solid %(line)s; }
-    QFrame#panel,QFrame#postCard,QFrame#statTile,QFrame#homeStat { background:%(veil)s; border:1px solid %(line)s; }
+    QFrame#panel,QFrame#postCard,QFrame#statTile,QFrame#homeStat { background:%(veil)s; border:1px solid %(ink_line)s; }
     QFrame#taskRow { background:%(veil)s; border:0; border-bottom:1px solid %(soft_line)s; border-radius:0; }
     QFrame#taskRow:hover { background:%(panel)s; }
-    QFrame#focusPanel { background:%(veil)s; border:1px solid %(line)s; border-left:4px solid %(danger)s; }
+    QFrame#focusPanel { background:%(veil)s; border:1px solid %(ink_line)s; border-left:4px solid %(danger)s; }
     QListWidget,QTreeWidget,QTableWidget { background:%(veil)s; border:1px solid %(line)s; }
     QListWidget#ticketLane { background:%(veil_soft)s; }
     QTreeWidget#projectTree { background:transparent; border:0; }
     QListWidget#settingsNavigation { background:%(veil_soft)s; border:0; }
-    QScrollArea#assistantScroll { background:%(veil_soft)s; }
+    /* The Assistant's transcript is a paper column the width of its message box; the scroll
+       area around it stays see-through so the print shows at the sides. */
+    QWidget#assistantTranscript { background:%(veil_soft)s; border-left:1px solid %(soft_line)s; border-right:1px solid %(soft_line)s; }
+    /* Fields are paper set into the box they sit in, so they read as part of it. */
+    QLineEdit,QPlainTextEdit,QComboBox,QSpinBox,QDateEdit,QTimeEdit,QDateTimeEdit,QToolButton#projectFilter { background:%(veil)s; border:1px solid %(soft_line)s; }
+    QFrame#composer { background:%(veil)s; border:1px solid %(soft_line)s; }
+    QFrame#codingBanner { background:%(veil)s; border:1px solid %(ink_line)s; border-left:4px solid %(code)s; }
     QLabel#heading,QLabel#ticketHeading { letter-spacing:2px; }
     QLabel#section { letter-spacing:1px; }
-    QWidget#pageHeader { background:%(veil)s; border:0; border-bottom:1px solid %(soft_line)s; border-radius:%(radius)spx; }
+    QWidget#pageHeader { background:%(veil)s; border:1px solid %(ink_line)s; border-radius:%(radius)spx; }
     QWidget#pageHeader QLabel#heading { background:transparent; padding:0 4px; }
+    QLabel#ticketHeading,QLabel#section { border:1px solid %(ink_line)s; }
     QLabel#ticketHeading,QLabel#section,QLabel#muted,QLabel#warning { background:%(veil)s; border-radius:%(radius)spx; padding:0 3px; }
     QPushButton#accent { border:1px solid %(text)s; }
     QTabBar::tab { background:%(veil)s; border:0; border-bottom:2px solid transparent; padding:5px 12px; }
     QTabBar::tab:selected { border-bottom:2px solid %(danger)s; color:%(accent)s; }
     QHeaderView::section { background:%(veil_raised)s; }
-    QFrame#composer { background:%(veil)s; }
     QFrame#userMessage { background:%(veil_raised)s; border-left:3px solid %(danger)s; }
     QStatusBar { background:%(bg)s; }
     """,

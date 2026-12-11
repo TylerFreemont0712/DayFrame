@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, QThreadPool
 from PySide6.QtGui import QImage, QPainter
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QWidget
 
 from dayframe.core.palettes import schemes
 from dayframe.data.store import Store
@@ -169,6 +169,19 @@ class WindowTests(unittest.TestCase):
         APP.processEvents()
         self.assertIsNone(self.w.scenery)
         self.assertEqual(len(self.rail_colors()), 1)
+
+    def test_the_assistant_paper_is_as_wide_as_its_message_box(self):
+        self.w.navigate("Assistant")
+        APP.processEvents()
+        transcript = self.w.findChild(QWidget, "assistantTranscript")
+        composer = self.w.findChild(QFrame, "composer")
+        scroll = self.w.findChild(QScrollArea, "assistantScroll")
+        self.assertIsNotNone(transcript)
+        self.assertIsNotNone(composer)
+        # The paper column matches the message box; the scroll area around it stays see-through,
+        # so the print shows at the sides.
+        self.assertLessEqual(abs(transcript.width() - composer.width()), 2)
+        self.assertLess(transcript.width(), scroll.viewport().width())
 
 
 if __name__ == "__main__":

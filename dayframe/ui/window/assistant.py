@@ -507,6 +507,8 @@ class AssistantPage:
             self.work_layout.addWidget(self.coding_banner(chat))
         content, body = column(spacing=8)
         content.setObjectName("assistantTranscript")
+        # Under Ukiyo-e the transcript paints its own paper column; other themes leave it bare.
+        content.setAttribute(Qt.WA_StyledBackground, True)
         content.setMaximumWidth(transcript_width(content))
         if not chat["items"]:
             mode = A.MODES[A.mode_of(chat)]
