@@ -252,6 +252,18 @@ def main():
                 window.navigate("Projects")
                 window.choose_project(None)
                 grab("native-labels-board")
+                # Knowledge: today's note, a ticket's note, its graph, and a search, which needs
+                # SQLite's FTS5 trigram tokenizer in the packaged runtime.
+                window.navigate("Knowledge")
+                grab("native-knowledge-today")
+                window.open_ticket_note(selected)
+                grab("native-knowledge-ticket")
+                window.open_graph()
+                grab("native-knowledge-graph")
+                window.leave_graph(window.knowledge_graph_center)
+                if not window.knowledge_search(selected["title"]):
+                    raise RuntimeError("Knowledge search found nothing for a ticket's title.")
+                window.close_knowledge()
                 for theme in ("graphite", "terminal"):
                     window.store.settings({"theme": theme})
                     apply_theme(window.store.settings())
