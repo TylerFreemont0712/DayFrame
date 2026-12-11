@@ -508,7 +508,7 @@ class Scenery(QObject):
             end = right.geometry().left() - 14
         except RuntimeError:
             return
-        height = min(26, self.masthead.height() - 9)
+        height = min(34, self.masthead.height() - 9)
         window = self.window()
         page = getattr(window, "page", "Today") if window else "Today"
         title = PAGE_NAMES.get(page, "日々")
@@ -526,7 +526,7 @@ class Scenery(QObject):
         )
         p = QPainter(self.masthead)
         x = start + (end - start - width) // 2
-        p.drawPixmap(x, (self.masthead.height() - 3 - height) // 2, slip)
+        p.drawPixmap(x, (self.masthead.height() - 5 - height) // 2, slip)
         p.end()
 
 
@@ -539,6 +539,11 @@ def dress(window, outer, rail, masthead, footer, gap, mark, nav, washed=()):
     scenery = Scenery(window, outer, rail, masthead, footer, gap)
     for widget in washed:
         widget.setAttribute(Qt.WA_StyledBackground, True)
+    # Room for the double rules: the masthead's runs along its foot and the bottom bar's along
+    # its top, so the controls sit clear of them.
+    for bar, (left, top, right, bottom) in ((masthead, (10, 6, 8, 11)), (footer, (9, 9, 8, 5))):
+        if bar.layout() is not None:
+            bar.layout().setContentsMargins(left, top, right, bottom)
     ink = colors()
     # A seal in place of the logo, and icons in paper white on the indigo rail.
     mark.setPixmap(seal_pixmap(30, "日", mark.devicePixelRatioF()))

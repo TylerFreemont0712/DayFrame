@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ukiyo-e fits together more smoothly: the top and bottom bars leave room for their double rules, the page name slip is larger, page titles sit on one paper strip with their buttons, small labels have rounded paper backings, and the Projects shown filter looks like the drop-downs beside it.
+
 ## 0.9.4 — 2026-12-11
 
 - The Complete lane on the Kanban keeps only tickets finished within the last day. Older ones fold into a badge under the lane, "6 older tickets", that opens them when clicked.

@@ -344,6 +344,9 @@ def apply_theme(settings):
     QLineEdit,QPlainTextEdit,QComboBox,QSpinBox,QDateEdit,QTimeEdit,QDateTimeEdit {
       background:%(input)s; border:1px solid %(line)s; border-radius:%(radius)spx; padding:%(pad)spx 5px; selection-background-color:%(selection)s; selection-color:%(accent_text)s; }
     QComboBox { padding-right:24px; }
+    /* Projects shown sits among the filter drop-downs and looks like one. */
+    QToolButton#projectFilter { background:%(input)s; color:%(text)s; border:1px solid %(line)s; border-radius:%(radius)spx; padding:%(pad)spx 5px; }
+    QToolButton#projectFilter:hover { border-color:%(strong_line)s; }
     QAbstractSpinBox QLineEdit,QComboBox QLineEdit { background:transparent; border:0; padding:0; }
     QComboBox::drop-down { subcontrol-origin:padding; subcontrol-position:top right; width:20px; border:0; background:transparent; }
     QComboBox::down-arrow { image:url("%(down)s"); width:10px; height:8px; }
@@ -560,7 +563,9 @@ PROFILE_RULES = {
     QScrollArea#assistantScroll { background:%(veil_soft)s; }
     QLabel#heading,QLabel#ticketHeading { letter-spacing:2px; }
     QLabel#section { letter-spacing:1px; }
-    QLabel#heading,QLabel#ticketHeading,QLabel#section,QLabel#muted,QLabel#warning { background:%(veil)s; }
+    QWidget#pageHeader { background:%(veil)s; border:0; border-bottom:1px solid %(soft_line)s; border-radius:%(radius)spx; }
+    QWidget#pageHeader QLabel#heading { background:transparent; padding:0 4px; }
+    QLabel#ticketHeading,QLabel#section,QLabel#muted,QLabel#warning { background:%(veil)s; border-radius:%(radius)spx; padding:0 3px; }
     QPushButton#accent { border:1px solid %(text)s; }
     QTabBar::tab { background:%(veil)s; border:0; border-bottom:2px solid transparent; padding:5px 12px; }
     QTabBar::tab:selected { border-bottom:2px solid %(danger)s; color:%(accent)s; }

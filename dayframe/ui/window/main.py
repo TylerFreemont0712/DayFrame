@@ -5,7 +5,7 @@ so each page lives in its own module but shares one ``self``.
 """
 
 from __future__ import annotations
-from PySide6.QtCore import QThreadPool, QTimer
+from PySide6.QtCore import QThreadPool, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QMainWindow, QMessageBox
 from datetime import datetime
@@ -194,6 +194,9 @@ class DayFrame(
         if self.page == "Projects":
             title = self.project_name(self.project_id) if self.project_id else "All tickets"
         self.page_header = row(label(title, "heading"))
+        self.page_header.setObjectName("pageHeader")
+        # Themes may give the header row a surface of its own (Ukiyo-e lays paper under it).
+        self.page_header.setAttribute(Qt.WA_StyledBackground, True)
         self.page_header.layout().setSpacing(12)
         if self.page == "Today":
             dt = datetime.strptime(D.day_key(self.data["settings"]["timezone"]), "%Y-%m-%d")
