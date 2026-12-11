@@ -81,6 +81,8 @@ SWITCH_FIELDS = (
     "auto_stop",
     "late",
     "auto_out",
+    "private",
+    "inbox",
 )
 
 
@@ -121,6 +123,7 @@ NUMBER_FIELDS = (
     "idx",
     "warn_minutes",
     "deleted_at",
+    "at",
 )
 
 
@@ -377,7 +380,7 @@ def validate(kind, data):
         elif key in SWITCH_FIELDS:
             if value not in (0, 1):
                 raise ValueError("Invalid switch field.")
-        elif key in ("labels", "dependencies", "checklist", "predecessor_ids"):
+        elif key in ("labels", "dependencies", "checklist", "predecessor_ids", "tags"):
             if not isinstance(value, list) or len(value) > 200:
                 raise ValueError("Invalid item list.")
             for item in value:
@@ -537,6 +540,10 @@ def validate(kind, data):
             raise ValueError("A ticket cannot be related to itself.")
     if kind == "post" and "body" in data:
         text(data["body"], 100000, True)
+    if kind == "note":
+        note_fields(data)
+    if kind == "activity" and "field" in data and data["field"] not in ACTIVITY_FIELDS:
+        raise ValueError("Invalid change log field.")
     if "provider" in data and data["provider"] not in PROVIDERS:
         raise ValueError("Choose Git or Subversion.")
     if "github_repo" in data:
@@ -689,6 +696,64 @@ def check_code_relations(kind, data, find):
         ticket = find("ticket", data["ticket_id"])
         if not ticket or ticket["project_id"] != repo["project_id"]:
             raise ValueError("Choose a ticket from the repository's project.")
+
+
+# Knowledge (D-120): every note has a type. Notes about a record or a period are stored under a
+# fixed id (prefix:subject) so two devices writing the same day or ticket share one record;
+# reference and free notes have their own ids.
+NOTE_TYPES = ("note", "reference", "ticket", "meeting", "daily", "weekly", "monthly", "project", "person")
+KEYED_NOTES = {
+    "ticket": "ticket",
+    "meeting": "event",
+    "daily": "day",
+    "weekly": "week",
+    "monthly": "month",
+    "project": "project",
+    "person": "person",
+}
+MAX_FOLDER = 200
+# The ticket fields whose changes go into a ticket's timeline (D-121).
+ACTIVITY_FIELDS = ("status", "priority", "due_date", "title", "project_id", "archived", "deleted_at")
+
+
+def note_fields(data):
+    """Field checks for a note that do not depend on its id."""
+    if "note_type" in data and data["note_type"] not in NOTE_TYPES:
+        raise ValueError("Invalid note type.")
+    folder = data.get("folder", "")
+    if folder and (
+        len(folder) > MAX_FOLDER
+        or folder != folder.strip(" /")
+        or "\\" in folder
+        or any(not part.strip() or part.strip() in (".", "..") for part in folder.split("/"))
+    ):
+        raise ValueError("Use a folder name such as Reference/Glossary.")
+
+
+def note_id(note_type, subject):
+    """The fixed id of a note about a record or period, such as day:2026-12-11."""
+    return KEYED_NOTES[note_type] + ":" + subject
+
+
+def check_note_id(record_id, data):
+    """A note about a ticket, event, day, week, month, project or person lives under its fixed
+    id; other notes may not take an id with one of those prefixes. Shared by Store and hub."""
+    kind = data.get("note_type", "note")
+    prefix, _, subject = record_id.partition(":")
+    if kind in KEYED_NOTES:
+        if prefix != KEYED_NOTES[kind] or subject != data.get("subject_id") or not subject:
+            raise ValueError(
+                "This note must be saved under " + note_id(kind, data.get("subject_id", "")) + "."
+            )
+        try:
+            if kind in ("daily", "weekly"):
+                calendar_date(subject)
+            if kind == "monthly":
+                calendar_date(subject + "-01")
+        except ValueError as exc:
+            raise ValueError("A note for a day, week or month needs a valid date.") from exc
+    elif prefix in KEYED_NOTES.values() and subject:
+        raise ValueError("Choose another id for this note.")
 
 
 # Work-hour records live under a fixed id so two devices writing the same day share one record.

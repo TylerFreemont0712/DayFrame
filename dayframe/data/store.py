@@ -183,7 +183,47 @@ SCHEMA17_COLUMNS = (("tickets", "refs", "TEXT NOT NULL DEFAULT '[]' CHECK(json_v
 # Schema 18: a work event names the ticket it is (D-110). It syncs, so the hub needs the
 # update before a client sends it.
 SCHEMA18_COLUMNS = (("events", "ticket_id", "TEXT NOT NULL DEFAULT ''"),)
-TRASH_KINDS = ("project", "ticket", "event")
+# Schema 19: notes become DayFrame's Knowledge (D-120). Notes gain a type, a folder, tags, the
+# subject of a note about a record or period, a date, an AI summary, details, the private,
+# pinned and inbox switches, times and the Trash. The activity table logs changes to ticket
+# fields for timelines (D-121); both sync, so the hub needs the update first. Note versions
+# and the Review queue stay on the device.
+SCHEMA19_COLUMNS = (
+    ("notes", "note_type", "TEXT NOT NULL DEFAULT 'note'"),
+    ("notes", "folder", "TEXT NOT NULL DEFAULT ''"),
+    ("notes", "tags", "TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(tags))"),
+    ("notes", "subject_id", "TEXT NOT NULL DEFAULT ''"),
+    ("notes", "date", "TEXT NOT NULL DEFAULT ''"),
+    ("notes", "summary", "TEXT NOT NULL DEFAULT ''"),
+    ("notes", "details", "TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(details))"),
+    ("notes", "private", "INTEGER NOT NULL DEFAULT 0"),
+    ("notes", "pinned", "INTEGER NOT NULL DEFAULT 0"),
+    ("notes", "inbox", "INTEGER NOT NULL DEFAULT 0"),
+    ("notes", "created_at", "REAL NOT NULL DEFAULT 0"),
+    ("notes", "updated_at", "REAL NOT NULL DEFAULT 0"),
+    ("notes", "archived", "INTEGER NOT NULL DEFAULT 0"),
+    ("notes", "deleted_at", "REAL NOT NULL DEFAULT 0"),
+)
+SCHEMA19_TABLES = (
+    "CREATE TABLE IF NOT EXISTS activity(account_id TEXT NOT NULL,id TEXT NOT NULL,ticket_id TEXT NOT NULL,"
+    "at REAL NOT NULL,field TEXT NOT NULL,old_value TEXT NOT NULL,new_value TEXT NOT NULL,"
+    "PRIMARY KEY(account_id,id))",
+    "CREATE INDEX IF NOT EXISTS activity_ticket ON activity(account_id,ticket_id,at)",
+    "CREATE INDEX IF NOT EXISTS activity_time ON activity(account_id,at)",
+    "CREATE TABLE IF NOT EXISTS note_versions(account_id TEXT NOT NULL,id TEXT NOT NULL,note_id TEXT NOT NULL,"
+    "saved_at REAL NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,source TEXT NOT NULL,"
+    "PRIMARY KEY(account_id,id))",
+    "CREATE INDEX IF NOT EXISTS note_versions_note ON note_versions(account_id,note_id,saved_at)",
+    "CREATE TABLE IF NOT EXISTS review_items(account_id TEXT NOT NULL,id TEXT NOT NULL,created_at REAL NOT NULL,"
+    "source TEXT NOT NULL,summary TEXT NOT NULL,proposals TEXT NOT NULL CHECK(json_valid(proposals)),"
+    "state TEXT NOT NULL,decided_at REAL NOT NULL,result TEXT NOT NULL,PRIMARY KEY(account_id,id))",
+    "CREATE INDEX IF NOT EXISTS review_items_time ON review_items(account_id,created_at)",
+)
+# A version is kept when a note's text changes after this long without a save, so typing
+# saved every few seconds leaves one version per sitting (D-124).
+NOTE_VERSION_GAP_MS = 10 * 60 * 1000
+MAX_NOTE_VERSIONS = 60
+TRASH_KINDS = ("project", "ticket", "event", "note")
 # Ticket fields the event dialog edits on an event's ticket (D-112).
 TICKET_EVENT_FIELDS = (
     "project_id",
@@ -197,7 +237,7 @@ TICKET_EVENT_FIELDS = (
 # Kinds whose removed (archived) records the snapshot leaves out: nothing shows or counts them.
 # Removed work codes stay in it, so sessions booked to them keep their label.
 HIDDEN_WHEN_ARCHIVED = ("entry", "block")
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 MAX_CHATS = 50
 MAX_CHAT_BYTES = 2_000_000
 MAX_RUN_BYTES = 1_000_000
@@ -220,6 +260,9 @@ FIXED_FILE_FIELDS = {
 
 # Every table that holds workspace records, children before the rows they reference.
 WORKSPACE_TABLES = (
+    "review_items",
+    "note_versions",
+    "activity",
     "assistant_runs",
     "assistant_chats",
     "work_codes",
@@ -422,6 +465,15 @@ class Store:
                     if field not in columns:
                         self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
                 self.db.execute("INSERT INTO schema_migrations VALUES(18)")
+        if version < 19:
+            with self.atomic():
+                for table, field, definition in SCHEMA19_COLUMNS:
+                    columns = {row[1] for row in self.db.execute("PRAGMA table_info(" + table + ")")}
+                    if field not in columns:
+                        self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + field + " " + definition)
+                for statement in SCHEMA19_TABLES:
+                    self.db.execute(statement)
+                self.db.execute("INSERT INTO schema_migrations VALUES(19)")
 
     def remember_session(self):
         """Remember trusted local access without storing a password or syncing it.
@@ -622,7 +674,7 @@ class Store:
                     record[key + "_size"] = len(record.pop(key))
             return records
 
-    def _save(self, kind, payload, queue=True):
+    def _save(self, kind, payload, queue=True, source=""):
         account = self.auth()
         if kind not in D.DEFINITIONS:
             raise ValueError("Unknown record type.")
@@ -637,6 +689,14 @@ class Store:
         D.validate(kind, next_record)
         if kind in D.KEYED_KINDS:
             D.check_record_id(kind, record_id, next_record)
+        if kind == "note":
+            D.check_note_id(record_id, next_record)
+            if queue:
+                now = int(time.time() * 1000)
+                if not old and not next_record["created_at"]:
+                    next_record["created_at"] = now
+                if "updated_at" not in patch:
+                    next_record["updated_at"] = now
         if queue and kind in ("project", "ticket", "entry"):
             # Codes set here must be in the library; a synced record may name one that has
             # not arrived yet, so only local edits are checked.
@@ -753,6 +813,20 @@ class Store:
                 "INSERT INTO outbox(account_id,operation_id,kind,entity_id,base,patch) VALUES(?,?,?,?,?,?)",
                 (account["id"], str(uuid.uuid4()), kind, record_id, json.dumps(base), json.dumps(delta)),
             )
+        if kind == "ticket" and queue and old:
+            self._log_ticket(record_id, old, next_record)
+        if (
+            kind == "note"
+            and old
+            and (old["body"], old["title"]) != (next_record["body"], next_record["title"])
+        ):
+            self._keep_note_version(record_id, old, source or ("edit" if queue else "sync"))
+        if kind == "event" and queue and old and old["ticket_id"] != next_record["ticket_id"]:
+            # A meeting's note follows it when it becomes a ticket, and back on Undo.
+            if next_record["ticket_id"] and not old["ticket_id"]:
+                self._move_note("event:" + record_id, D.note_id("ticket", next_record["ticket_id"]))
+            elif old["ticket_id"] and not next_record["ticket_id"]:
+                self._move_note(D.note_id("ticket", old["ticket_id"]), "event:" + record_id)
         return {"id": record_id, **next_record}
 
     def save(self, kind, payload, queue=True):
@@ -802,6 +876,167 @@ class Store:
                 "SELECT count(*) FROM outbox WHERE account_id=?", (a["id"],)
             ).fetchone()[0]
             return result
+
+    # Knowledge (D-120) ------------------------------------------------------------------------
+
+    def _log_ticket(self, ticket_id, old, new):
+        """Changes to a ticket's stage, priority, due date, title, project, archive state and
+        Trash state, for its timeline (D-121). Only local edits are logged: a change that
+        arrives through sync brings the other device's log rows with it."""
+        now = int(time.time() * 1000)
+        for field in D.ACTIVITY_FIELDS:
+            before, after = old.get(field), new.get(field)
+            if before == after:
+                continue
+            self._save(
+                "activity",
+                {
+                    "ticket_id": ticket_id,
+                    "at": now,
+                    "field": field,
+                    "old_value": str(before if before is not None else "")[:500],
+                    "new_value": str(after if after is not None else "")[:500],
+                },
+            )
+
+    def activity(self, ticket_id=None, since=0, until=None):
+        """Logged ticket changes, oldest first: [{id, ticket_id, at, field, old_value,
+        new_value}], for one ticket or all, between since and until (ms)."""
+        with self.lock:
+            account = self.auth()
+            sql = "SELECT * FROM activity WHERE account_id=? AND at>=?"
+            args = [account["id"], since or 0]
+            if until is not None:
+                sql += " AND at<?"
+                args.append(until)
+            if ticket_id is not None:
+                sql += " AND ticket_id=?"
+                args.append(ticket_id)
+            rows = self.db.execute(sql + " ORDER BY at, rowid", args).fetchall()
+            return [{k: r[k] for k in r.keys() if k != "account_id"} for r in rows]
+
+    def note_texts(self):
+        """{note id: text} for the notes that are not archived or in the Trash; the snapshot
+        leaves note texts out."""
+        with self.lock:
+            account = self.auth()
+            rows = self.db.execute(
+                "SELECT id, body FROM notes WHERE account_id=? AND archived=0 AND deleted_at=0",
+                (account["id"],),
+            ).fetchall()
+            return {r[0]: r[1] for r in rows}
+
+    def _note_defaults(self, payload):
+        """A note payload with the type, subject and date a fixed id implies (day:2026-12-11
+        is the daily note of that day), and today's date for a new free note."""
+        p = dict(payload)
+        record_id = p.get("id") or ""
+        prefix, _, subject = record_id.partition(":")
+        kinds = {v: k for k, v in D.KEYED_NOTES.items()}
+        old = self.read("note", record_id) if record_id else None
+        if not old and prefix in kinds and subject:
+            p.setdefault("note_type", kinds[prefix])
+            p.setdefault("subject_id", subject)
+            if prefix == "day":
+                p.setdefault("date", subject)
+        if not record_id and p.get("note_type") in D.KEYED_NOTES and p.get("subject_id"):
+            p["id"] = D.note_id(p["note_type"], p["subject_id"])
+            if self.read("note", p["id"]):
+                return self._note_defaults(p)
+        if not old and not p.get("date") and p.get("note_type", "note") in ("note", "reference", "person"):
+            p["date"] = D.day_key(self.settings()["timezone"])
+        if not old and not str(p.get("title", "")).strip():
+            p["title"] = p.get("subject_id") or "Untitled"
+        return p
+
+    def save_note(self, payload, source=""):
+        return self._save("note", self._note_defaults(payload), source=source)
+
+    def append_note(self, payload, source=""):
+        """Add text at the end of a note's own text, under a heading when given; the note is
+        made when it does not exist yet (a ticket's or a day's, for example)."""
+        p = self._note_defaults(payload)
+        text = D.text(p.pop("text", ""), 100000, True)
+        heading = " ".join(str(p.pop("heading", "") or "").split())
+        old = self.read("note", p["id"]) if p.get("id") else None
+        body = (old or {}).get("body", "").rstrip()
+        addition = ("## " + heading + "\n\n" if heading else "") + text.strip()
+        p["body"] = (body + "\n\n" if body else "") + addition + "\n"
+        return self._save("note", p, source=source)
+
+    def _move_note(self, from_id, to_id):
+        """Carry a note's own text, tags and summary to another fixed id; the old record is
+        archived, so the move syncs."""
+        moving = self.read("note", from_id)
+        if not moving or moving["archived"] or moving["deleted_at"]:
+            return
+        target = self.read("note", to_id)
+        if target and (target["archived"] or target["deleted_at"]):
+            # Left behind by an earlier move (or in the Trash): its text is not current.
+            target = {**target, "body": "", "tags": [], "summary": "", "private": 0}
+        body = moving["body"]
+        if target and target["body"].strip():
+            body = target["body"].rstrip() + "\n\n" + body
+        fields = {
+            "body": body,
+            "tags": list(dict.fromkeys([*(target or {}).get("tags", []), *moving["tags"]])),
+            "summary": (target or {}).get("summary") or moving["summary"],
+            "private": max(moving["private"], (target or {}).get("private", 0)),
+            "archived": 0,
+        }
+        if not target:
+            fields["title"] = moving["title"]
+        self.save_note({"id": to_id, **fields}, source="move")
+        self._save("note", {"id": from_id, "archived": 1})
+
+    def _keep_note_version(self, note_id, old, source):
+        """Keep the text a note had before a change: at most one version per sitting of
+        typing, and always before a change from sync, an AI, an import or a restore."""
+        account = self.auth()
+        latest = self.db.execute(
+            "SELECT saved_at, source FROM note_versions WHERE account_id=? AND note_id=? "
+            "ORDER BY saved_at DESC LIMIT 1",
+            (account["id"], note_id),
+        ).fetchone()
+        now = int(time.time() * 1000)
+        if latest and source == "edit" and latest["source"] == "edit":
+            last_change = old.get("updated_at") or latest["saved_at"]
+            if now - last_change < NOTE_VERSION_GAP_MS:
+                return
+        self.db.execute(
+            "INSERT INTO note_versions VALUES(?,?,?,?,?,?,?)",
+            (account["id"], str(uuid.uuid4()), note_id, now, old["title"], old["body"], source),
+        )
+        self.db.execute(
+            "DELETE FROM note_versions WHERE account_id=? AND note_id=? AND id NOT IN ("
+            "SELECT id FROM note_versions WHERE account_id=? AND note_id=? ORDER BY saved_at DESC LIMIT ?)",
+            (account["id"], note_id, account["id"], note_id, MAX_NOTE_VERSIONS),
+        )
+
+    def note_versions(self, note_id):
+        """A note's kept versions, newest first: [{id, saved_at, title, body, source}]."""
+        with self.lock:
+            account = self.auth()
+            rows = self.db.execute(
+                "SELECT id, saved_at, title, body, source FROM note_versions WHERE account_id=? AND note_id=? "
+                "ORDER BY saved_at DESC",
+                (account["id"], note_id),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def import_notes(self, notes):
+        """Notes from a Markdown folder (D-120), saved together or not at all. An item with
+        append=True adds its text to a note that exists (a ticket's); returns the ids."""
+        if not isinstance(notes, list) or len(notes) > 20000:
+            raise ValueError("Import at most 20,000 notes at a time.")
+        ids = []
+        for item in notes:
+            item = dict(item)
+            if item.pop("append", False):
+                ids.append(self.append_note(item, source="import")["id"])
+            else:
+                ids.append(self.save_note(item, source="import")["id"])
+        return ids
 
     # Trash ------------------------------------------------------------------------------------
 
@@ -1262,7 +1497,7 @@ class Store:
 
     def _trash_record(self, kind, record_id):
         if kind not in TRASH_KINDS:
-            raise ValueError("Only projects, tickets and events can be deleted.")
+            raise ValueError("Only projects, tickets, events and notes can be deleted.")
         record = self.read(kind, record_id)
         if not record:
             raise ValueError("That " + kind + " no longer exists.")
@@ -1430,6 +1665,19 @@ class Store:
                             "date": e["date"],
                         }
                     )
+            names = {p["id"]: p["name"] for p in projects.values()}
+            for n in self.list("note", summary=True):
+                if n["deleted_at"]:
+                    items.append(
+                        {
+                            "kind": "note",
+                            "id": n["id"],
+                            "title": n["title"] or "Untitled note",
+                            "deleted_at": n["deleted_at"],
+                            "project": names.get(n["project_id"], ""),
+                            "tickets": 0,
+                        }
+                    )
             return sorted(items, key=lambda item: -item["deleted_at"])
 
     def _forget(self, kind, record_id):
@@ -1498,13 +1746,24 @@ class Store:
                 self._save("ticket", {"id": t["id"], "parent_id": ""})
         self._forget("ticket", ticket_id)
 
-    def purge_record(self, kind, record_id):
+    def _forget_note(self, note_id):
+        account = self.auth()
+        self._forget("note", note_id)
+        self.db.execute(
+            "DELETE FROM note_versions WHERE account_id=? AND note_id=?", (account["id"], note_id)
+        )
+
+    def purge_record(self, kind, record_id, notes=False):
         """Delete a record in the Trash for good, on this device only. Other devices keep it in
-        their Trash. Sessions booked to a purged ticket stay as General work with their codes."""
+        their Trash. Sessions booked to a purged ticket stay as General work with their codes.
+        Notes about purged tickets and projects stay unless notes is true (D-126)."""
         with self.atomic():
             record = self._trash_record(kind, record_id)
             if not record["deleted_at"]:
                 raise ValueError("Move it to the Trash first.")
+            if kind == "note":
+                self._forget_note(record_id)
+                return {"kind": kind, "id": record_id, "tickets": []}
             snapshot = self.snapshot()
             stamp = record["deleted_at"]
             owner = (
@@ -1526,14 +1785,22 @@ class Store:
                 ids = [record_id, *self._descendants(record_id, deleted)]
             for ticket_id in reversed(ids):
                 self._purge_ticket(ticket_id, snapshot)
+                self._forget_where("activity", "ticket_id", ticket_id)
+                if notes:
+                    self._forget_note(D.note_id("ticket", ticket_id))
             for event in self.list("event"):
                 if event["deleted_at"] == stamp and (
                     event["ticket_id"] in set(ids) or event["id"] == record_id
                 ):
                     self._forget("event", event["id"])
             if kind == "project":
-                for other in ("section", "template", "note"):
+                for other in ("section", "template"):
                     self._forget_where(other, "project_id", record_id)
+                if notes:
+                    for note in self.list("note", summary=True):
+                        if note["project_id"] == record_id:
+                            self._forget_note(note["id"])
+                    self._forget_note(D.note_id("project", record_id))
                 for repo in self._forget_where("repo", "project_id", record_id):
                     self._forget_where("changeset", "repo_id", repo)
                 self._forget("project", record_id)
@@ -2033,11 +2300,17 @@ class Store:
         if method == "trash.restore":
             return self.restore_record(p["kind"], p["id"])
         if method == "trash.purge":
-            return self.purge_record(p["kind"], p["id"])
+            return self.purge_record(p["kind"], p["id"], p.get("notes", False))
         with self.atomic():
+            if method in ("note.save", "note.append"):
+                # source says who wrote it (an AI, an import) for the note's version history.
+                fields = {k: v for k, v in p.items() if k != "source"}
+                save = self.save_note if method == "note.save" else self.append_note
+                return save(fields, str(p.get("source", ""))[:20])
+            if method == "note.import":
+                return self.import_notes(p["notes"])
             direct = {
                 "project.save": "project",
-                "note.save": "note",
                 "block.save": "block",
                 "repo.save": "repo",
                 "changeset.save": "changeset",

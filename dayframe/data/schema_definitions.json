@@ -135,13 +135,48 @@
     "fields": [
       "title",
       "body",
-      "project_id"
+      "project_id",
+      "note_type",
+      "folder",
+      "tags",
+      "subject_id",
+      "date",
+      "summary",
+      "details",
+      "private",
+      "pinned",
+      "inbox",
+      "created_at",
+      "updated_at",
+      "archived",
+      "deleted_at"
+    ],
+    "json": [
+      "tags",
+      "details"
     ],
     "defaults": {
       "title": "",
       "body": "",
-      "project_id": ""
-    }
+      "project_id": "",
+      "note_type": "note",
+      "folder": "",
+      "tags": [],
+      "subject_id": "",
+      "date": "",
+      "summary": "",
+      "details": {},
+      "private": 0,
+      "pinned": 0,
+      "inbox": 0,
+      "created_at": 0,
+      "updated_at": 0,
+      "archived": 0,
+      "deleted_at": 0
+    },
+    "heavy": [
+      "body"
+    ]
   },
   "section": {
     "table": "map_sections",
@@ -627,5 +662,23 @@
     "json": [
       "labels"
     ]
+  },
+  "activity": {
+    "table": "activity",
+    "fields": [
+      "ticket_id",
+      "at",
+      "field",
+      "old_value",
+      "new_value"
+    ],
+    "defaults": {
+      "ticket_id": "",
+      "at": 0,
+      "field": "",
+      "old_value": "",
+      "new_value": ""
+    },
+    "snapshot": false
   }
 }
