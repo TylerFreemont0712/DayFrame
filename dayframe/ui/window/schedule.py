@@ -9,7 +9,7 @@ from ...core import domain as D, planning as P, workcodes as WC
 from ..code_dialogs import confirm
 from ..project_filter import ProjectFilterButton
 from ..views.calendar import MiniMonth, UpcomingPanel, WeekCalendar
-from ..widgets import button, label, panel, row
+from ..widgets import background_window, button, label, panel, row
 from .trash import plural
 
 
@@ -91,7 +91,7 @@ class CalendarPage:
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
         split.setSizes([290, 900])
-        self.work_layout.addWidget(split, 1)
+        self.work_layout.addWidget(background_window(split, 6), 1)
         hint = label(
             "Sunday–Saturday · click to edit · drag timed cards to move · drag their bottom edge to resize · double-click empty time to add",
             "muted",

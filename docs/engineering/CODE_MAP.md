@@ -69,7 +69,7 @@ dayframe/
     ├── template_dialog.py TemplateDialog: pick a template, fill in its blanks, project and deadline
     ├── translate_dialog.py JobIntakeDialog: confirm new translation jobs (direction, type, size, client, projects, deadline, work blocks)
     ├── reminder_picker.py ReminderPicker: the Remind me button used by Quick Add/event details and the ticket editor
-    ├── widgets.py       label/button/row/column/panel helpers, FormDialog, ElidingLabel, Toast (the status line that clears itself), error()
+    ├── widgets.py       label/button/row/column/panel helpers, background_window and fixed_row (Ukiyo-e's background windows, Home's fixed blocks), FormDialog, ElidingLabel, Toast (the status line that clears itself), error()
     ├── labels.py        LabelsEditor chip input, preset label colors, label pill painting
     ├── status.py        stage symbols: painted glyph, color and icon for each workflow status
     ├── theme.py         apply_theme(), CURRENT palette, fonts and sizes, Qt style sheet with per-theme profile rules, mixed colors and the generated chevron/check marks, icon()

@@ -113,6 +113,9 @@ def palette_key(c=None):
 
 _PAPER = {}
 
+# How opaque painted paper is: the print shows faintly, so the lines and labels on it stay clear.
+SOLID = 240
+
 
 def paper_tile(ground, size=256):
     """A seamless washi tile: the ground color with fibers and specks."""
@@ -134,7 +137,7 @@ def paper_brush(role="panel"):
     return QBrush(paper_tile(CURRENT[role]))
 
 
-def ground(role, alpha=228):
+def ground(role, alpha=SOLID):
     """A painted view's background: the role's color, see-through under Ukiyo-e so the print
     shows behind it."""
     color = QColor(CURRENT[role])
@@ -143,7 +146,7 @@ def ground(role, alpha=228):
     return color
 
 
-def veil(p, rect, role="bg", alpha=190):
+def veil(p, rect, role="bg", alpha=SOLID):
     """Under Ukiyo-e, lay see-through paper under a painted view that has no background of its
     own, so the print stays faint behind its text. Other themes paint nothing here."""
     if active():

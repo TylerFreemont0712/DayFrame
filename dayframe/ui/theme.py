@@ -555,7 +555,7 @@ PROFILE_RULES = {
     QWidget#contextPane { background:%(veil_soft)s; border-right:1px solid %(line)s; }
     QWidget#ticketInspector { background:%(veil_soft)s; border-left:1px solid %(line)s; }
     QFrame#panel,QFrame#postCard,QFrame#statTile,QFrame#homeStat { background:%(veil)s; border:1px solid %(ink_line)s; }
-    QFrame#taskRow { background:%(veil)s; border:0; border-bottom:1px solid %(soft_line)s; border-radius:0; }
+    QFrame#taskRow { background:%(veil)s; border:0; border-bottom:1px solid %(line)s; border-radius:0; }
     QFrame#taskRow:hover { background:%(panel)s; }
     QFrame#focusPanel { background:%(veil)s; border:1px solid %(ink_line)s; border-left:4px solid %(danger)s; }
     QListWidget,QTreeWidget,QTableWidget { background:%(veil)s; border:1px solid %(line)s; }
@@ -574,6 +574,11 @@ PROFILE_RULES = {
     QWidget#pageHeader { background:%(veil)s; border:1px solid %(ink_line)s; border-radius:%(radius)spx; }
     QWidget#pageHeader QLabel#heading { background:transparent; padding:0 4px; }
     QLabel#ticketHeading,QLabel#section { border:1px solid %(ink_line)s; }
+    /* A background window holds a page or a block of Home: solid paper with an ink outline. The
+       headings and hints inside a window sit on its paper, not on backings of their own. */
+    QFrame#pageWindow { background:%(veil)s; border:1px solid %(ink_line)s; border-radius:%(radius)spx; }
+    QFrame#panel QLabel#section,QFrame#panel QLabel#ticketHeading,QFrame#panel QLabel#muted,QFrame#panel QLabel#warning,
+    QFrame#pageWindow QLabel#section,QFrame#pageWindow QLabel#ticketHeading,QFrame#pageWindow QLabel#muted,QFrame#pageWindow QLabel#warning { background:transparent; border:0; padding:0; }
     QLabel#ticketHeading,QLabel#section,QLabel#muted,QLabel#warning { background:%(veil)s; border-radius:%(radius)spx; padding:0 3px; }
     QPushButton#accent { border:1px solid %(text)s; }
     QTabBar::tab { background:%(veil)s; border:0; border-bottom:2px solid transparent; padding:5px 12px; }

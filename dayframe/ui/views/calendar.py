@@ -167,7 +167,7 @@ class MonthGrid(QWidget):
                     tint.setAlpha(13)
                     p.fillRect(rect, tint)
                 p.setBrush(Qt.NoBrush)
-                p.setPen(QPen(QColor(C["line"]), 0.5))
+                p.setPen(QPen(QColor(C["ink_line"]), 0.5))
                 p.drawRect(rect)
                 marks = P.segments_for_day(items, key)
                 all_day = [x for x in marks if x["all_day"] and x["kind"] == "event"]
@@ -446,7 +446,7 @@ class WeekHeader(QWidget):
                 QRectF(x, 3 + self.name_height, width, self.number_height), Qt.AlignCenter, str(day.day)
             )
             p.setFont(self.font())
-            p.setPen(QPen(QColor(C["line"]), 0.6))
+            p.setPen(QPen(QColor(C["ink_line"]), 0.6))
             p.drawLine(int(x), 0, int(x), self.height())
         p.setPen(QColor(C["muted"]))
         p.drawText(
@@ -565,7 +565,7 @@ class WeekCanvas(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         self.regions = []
-        p.fillRect(self.rect(), ground("bg", 190))
+        p.fillRect(self.rect(), ground("bg"))
         gutter = self.week.gutter
         width = (self.width() - gutter) / 7
         today = D.day_key(self.week.window.data["settings"]["timezone"])
@@ -583,7 +583,7 @@ class WeekCanvas(QWidget):
             if plan:
                 p.setFont(small)
                 self.paint_work_hours(p, x, width, plan)
-            p.setPen(QPen(QColor(C["line"]), 0.6))
+            p.setPen(QPen(QColor(C["ink_line"]), 0.6))
             p.drawLine(int(x), 0, int(x), self.height())
         font = QFont(self.font())
         font.setPointSizeF(max(7, font.pointSizeF() - 0.5))
