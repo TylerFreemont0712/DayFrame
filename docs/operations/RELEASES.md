@@ -38,19 +38,19 @@ An explicitly requested validation build stays in dist/build output and does not
 
 | Item | Value |
 |---|---|
-| Version | 0.11.0 |
+| Version | 0.11.1 |
 | Packaged date | 2026-12-11 |
-| Source commit | aaf5dd5a2845dcfb1ae84b4bb4d35db7723e32a6 (the version commit; the local AI's changes are 13497db and 1728a58) |
-| Windows artifacts | release/native-0.11.0/DayFrame/ (portable, 934 files) with SHA256SUMS.txt and verification.json, on the development machine |
-| Verification | 153-screen packaged smoke check with a fresh isolated profile, now also checking that the built-in skills are in the package. The source suite passed 585 of 585 on the skills code, and a source smoke check passed on 1728a58; the version commit only changes version strings. The local AI's new abilities are tested with a fake model; a real local model using them, a real-screen screenshot and a vision model reading one have not been tried |
+| Source commit | ba1e930292cd555ba66d726b992dfa991c34428f (the version commit; the Knowledge read view, Projects group and update_project are 29d4a07) |
+| Windows artifacts | release/native-0.11.1/DayFrame/ (portable, 934 files) with SHA256SUMS.txt and verification.json, on the development machine |
+| Verification | 154-screen packaged smoke check with a fresh isolated profile. The owner asked to skip the full source suite for this release; tests.test_assistant and tests.test_knowledge_page passed (79 tests) and ruff is clean. The read view was checked rendering headings, task lists, tables and note links offscreen; pictures in the read view and the assistant rewriting a real project's description have not been tried by hand |
 | Build tools | Python 3.14.10, PyInstaller 6.22.3 |
-| DayFrame.exe SHA-256 | 7540a095381e80bb7462756360950739f7612f79809df7cddf91cdea1f1c43bd |
-| Windows installer | Not built for 0.11.0: NSIS is not installed on this machine. The 0.5.2 installer remains the last one built |
+| DayFrame.exe SHA-256 | e1d3e0ae6baca6374cf3cd21d942257f0829405709313744c31e4585562a2e30 |
+| Windows installer | Not built for 0.11.1: NSIS is not installed on this machine. The 0.5.2 installer remains the last one built |
 | Source review and CI | Kept local on branch foundations: nothing was pushed and no CI ran |
-| Hub | No change from 0.10.0 (schema 19); a hub updated for 0.10.0 serves 0.11.0 |
-| Linux Mint | Not built or verified for 0.11.0 |
+| Hub | No change from 0.10.0 (schema 19); a hub updated for 0.10.0 serves 0.11.1 |
+| Linux Mint | Not built or verified for 0.11.1 |
 | GitHub publication | None: no GitHub Release or release tag |
 
 The build commit identifies the packaged source. Binaries and test profiles are excluded from Git. verification.json and SHA256SUMS.txt (one hash per bundle file) accompany the local release. Current packaged UI references are in [docs/screenshots/current/](../screenshots/current/).
 
-This package was built with Python 3.14, which the project supports (3.12–3.14). The 0.10.0 package stays in release/native-0.10.0 until the owner has used 0.11.0; both use schema 19, so going back needs no backup. Packages before 0.10.0 cannot open a profile 0.10.0 or later has opened. The desktop shortcut on the development machine and Start DayFrame.cmd open release/native-0.11.0/DayFrame/DayFrame.exe; Start DayFrame.cmd falls back to dist/ and then to the source checkout when the package is missing.
+This package was built with Python 3.14, which the project supports (3.12–3.14). The 0.11.0 and 0.10.0 packages stay in release/ until the owner has used 0.11.1; all use schema 19, so going back needs no backup. Packages before 0.10.0 cannot open a profile 0.10.0 or later has opened. The desktop shortcut on the development machine and Start DayFrame.cmd open release/native-0.11.1/DayFrame/DayFrame.exe; Start DayFrame.cmd falls back to dist/ and then to the source checkout when the package is missing.
