@@ -124,6 +124,34 @@ class AssistantKnowledgeTests(unittest.TestCase):
         # Only notes that exist can be added to: a day long before any work has none.
         self.assertIn("error", A.run_tool(ctx, "write_note", {"append_to": "2020-01-01", "text": "y"}))
 
+    def test_write_note_keeps_pictures_as_the_notes_files(self):
+        ctx = self.context()
+        ctx.keep_picture("chart.png", b"\x89PNG fake", "image/png", 3, 2)
+        key = ctx.key(self.t)
+        A.run_tool(ctx, "write_note", {"append_to": key, "text": "The chart.", "pictures": ["chart"]})
+        proposal = ctx.proposals[0]
+        self.assertIn("with 1 picture", proposal["summary"])
+        (picture,) = proposal["files"]
+        self.assertEqual((picture["owner_kind"], picture["owner_id"]), ("note", proposal["record_id"]))
+        self.assertIn("![chart.png](file:%s)" % picture["id"], proposal["payload"]["text"])
+        self.s.command(proposal["method"], proposal["payload"])
+        self.s.command(
+            "file.add", {**{k: v for k, v in picture.items() if k != "data"}, "content": b"\x89PNG fake"}
+        )
+        self.assertEqual(self.s.read_file(picture["id"]), b"\x89PNG fake")
+        with self.assertRaises(ValueError):
+            self.s.command("file.add", {**{k: v for k, v in picture.items() if k != "data"}, "content": b"x"})
+        self.assertIn(
+            "error",
+            A.run_tool(
+                ctx, "write_note", {"append_to": key, "summary": True, "text": "x", "pictures": ["chart"]}
+            ),
+        )
+        plan = A.with_files_undo({"method": "note.save", "payload": {"id": "n"}}, [picture["id"]])
+        self.assertEqual(
+            A.undo_steps(plan)[-1], ("file.save_many", {"files": [{"id": picture["id"], "archived": 1}]})
+        )
+
 
 class McpTests(unittest.TestCase):
     def setUp(self):
@@ -161,6 +189,9 @@ class McpTests(unittest.TestCase):
         # Only the proposal tools change anything, and only through the Review queue.
         reads = [t for t in tools if t["name"] not in M.PROPOSE_TOOLS]
         self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in reads))
+        # Claude has no screenshots of this computer, so its tools take no pictures.
+        self.assertNotIn("pictures", json.dumps(tools))
+        self.assertIn("pictures", A.TOOLS["write_note"]["parameters"]["properties"])
         found, failed = self.call("search_notes", {"query": "portal"})
         self.assertFalse(failed)
         self.assertEqual(found["results"][0]["title"], "Ordering at Acme")

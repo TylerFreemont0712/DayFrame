@@ -1,7 +1,9 @@
 """Assistant page (D-095): chat with the local model that LLMLauncher runs on this computer.
 
-The model reads DayFrame through tools and proposes changes; nothing is written until the
-owner applies a proposal. Applied proposals keep an undo plan. Conversations are stored on
+The model reads DayFrame through tools and proposes changes. Changes the owner lets it make
+itself (assistant.AUTO_TOOLS, D-128) are saved when the answer ends; the rest wait until the
+owner applies them. Applied proposals keep an undo plan. Screenshots are taken on the GUI
+thread for the answer's worker by ScreenCamera. Conversations are stored on
 this device only (Store.save_chat), and each answer's full run (thinking, tool calls, timings) in
 Store.save_run. Answers run in a worker that never writes to the Store, so a slow model never keeps
 DayFrame from closing; it reads ticket files only through TicketFiles, under the Store's lock.
@@ -16,14 +18,16 @@ import base64
 import json
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QIODevice, Qt, QTimer
+from PySide6.QtCore import QBuffer, QIODevice, QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
+    QGuiApplication,
     QImage,
     QKeySequence,
     QShortcut,
@@ -59,6 +63,7 @@ from ..theme import CURRENT, icon
 from ..labels import FlowLayout
 from ..views.conversations import ChatSidebar, ConversationList, FindBar
 from ..views.inspector import InspectorDialog
+from ..views.ticket_thread import prepare_image
 from ..views.thinking import (
     JumpChip,
     RunView,
@@ -76,6 +81,10 @@ from ..widgets import button, column, combo, error, fit_combo_width, label, pane
 PICTURE_SIDE = 1280
 # The largest linked file on disk the assistant reads.
 MAX_LINKED_BYTES = 64 << 20
+# How long DayFrame stays minimized before a screenshot of its screen, so the windows behind it
+# have drawn themselves, and how long the answer waits for a screenshot at most.
+STEP_ASIDE_MS = 450
+SCREENSHOT_WAIT = 15
 
 
 class TicketFiles:
@@ -131,6 +140,103 @@ class TicketFiles:
         buffer.open(QIODevice.WriteOnly)
         image.save(buffer, "PNG" if alpha else "JPEG", -1 if alpha else 90)
         return bytes(buffer.data()), "image/png" if alpha else "image/jpeg"
+
+
+class ScreenCamera(QObject):
+    """Takes screenshots for an answer's worker (D-128). Grabbing the screen or a window has to
+    happen on the GUI thread, so take() asks it there with a queued signal and waits for the
+    picture. A screenshot of the screen DayFrame is on minimizes DayFrame for a moment first."""
+
+    asked = Signal(object)
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        self.asked.connect(self._take)
+
+    def take(self, what, number=None):
+        job = {"what": what, "number": number, "done": threading.Event()}
+        if QThread.currentThread() is self.thread():
+            # Called on the GUI thread itself (tests): nothing else could draw meanwhile.
+            job["now"] = True
+            self._take(job)
+        else:
+            self.asked.emit(job)
+            if not job["done"].wait(SCREENSHOT_WAIT):
+                raise ValueError("The screenshot took too long.")
+        if job.get("error"):
+            raise ValueError(job["error"])
+        return job["result"]
+
+    def _take(self, job):
+        try:
+            if job["what"] == "window":
+                self._finish(job, self.window.grab().toImage())
+                return
+            screens = QGuiApplication.screens()
+            if not screens:
+                raise ValueError("There is no screen to take a picture of.")
+            number = job["number"]
+            if number is None:
+                screen = self.window.screen() or QGuiApplication.primaryScreen()
+                number = screens.index(screen) + 1 if screen in screens else 1
+            if not 1 <= number <= len(screens):
+                raise ValueError(
+                    "There %s %d screen%s."
+                    % ("is" if len(screens) == 1 else "are", len(screens), "" if len(screens) == 1 else "s")
+                )
+            screen = screens[number - 1]
+            job.update(screen=number, screens=len(screens))
+            visible = self.window.isVisible() and not self.window.isMinimized()
+            if job.get("now") or not visible or self.window.screen() is not screen:
+                self._finish(job, screen.grabWindow(0).toImage())
+                return
+            # DayFrame steps aside so the screenshot shows what is behind it.
+            state = self.window.windowState()
+            self.window.showMinimized()
+
+            def grab():
+                try:
+                    image = screen.grabWindow(0).toImage()
+                finally:
+                    self.window.setWindowState(state & ~Qt.WindowMinimized)
+                    self.window.show()
+                    self.window.raise_()
+                    self.window.activateWindow()
+                self._finish(job, image)
+
+            QTimer.singleShot(STEP_ASIDE_MS, grab)
+        except Exception as exc:  # noqa: BLE001 - reported to the model as the tool's error
+            job["error"] = str(exc) or "The screenshot could not be taken."
+            job["done"].set()
+
+    @staticmethod
+    def _finish(job, image):
+        try:
+            if image.isNull() or not image.width():
+                raise ValueError("The screenshot came out empty.")
+            picture = prepare_image(image, "screenshot.png")
+            job["result"] = {
+                "picture": picture,
+                "screen": job.get("screen", 1),
+                "screens": job.get("screens", 1),
+            }
+        except ValueError as exc:
+            job["error"] = str(exc)
+        finally:
+            job["done"].set()
+
+
+def changes_text(proposals):
+    """“2 changes made · 1 proposal” for an answer's proposals, or ""."""
+    made = sum(1 for p in proposals if p.get("auto") and p.get("status") == "applied")
+    waiting = sum(1 for p in proposals if p.get("status", "pending") == "pending")
+    parts = []
+    if made:
+        parts.append("%d change%s made" % (made, "" if made == 1 else "s"))
+    if waiting:
+        parts.append("%d proposal%s" % (waiting, "" if waiting == 1 else "s"))
+    return " · ".join(parts)
 
 
 STATUS_TEXT = {
@@ -2121,6 +2227,8 @@ class AssistantPage:
         ocr = self.__dict__.setdefault("_ocr_reader", OCR.Reader())
         code_folder = chat.get("code_folder", "") if mode == "code" else ""
         rounds = A.MODES[mode].get("rounds", A.MAX_ROUNDS)
+        auto = A.AUTO_TOOLS if settings["aiAutoApply"] else ()
+        camera = self.screen_camera() if settings["aiScreenshots"] else None
         web_setup = (
             (settings["aiSearchEngine"], settings["aiSearchUrl"], self.store.account["id"])
             if settings["aiWeb"]
@@ -2179,6 +2287,8 @@ class AssistantPage:
                     ocr=ocr,
                     code=code,
                     rounds=rounds,
+                    auto=auto,
+                    camera=camera,
                 )
                 return {**result, **found}
             except (llm.Aborted, A.Cancelled):
@@ -2195,6 +2305,12 @@ class AssistantPage:
             timer.timeout.connect(self.follow_answer)
         timer.start(FOLLOW_EVERY)
         self.refresh_page()
+
+    def screen_camera(self):
+        camera = self.__dict__.get("_camera")
+        if camera is None:
+            camera = self.__dict__["_camera"] = ScreenCamera(self)
+        return camera
 
     def follow_answer(self):
         """Bring the live answer up to date with what its run has added."""
@@ -2254,10 +2370,13 @@ class AssistantPage:
             result["partial"] = trace.partial()
         items = self.answer_items(chat, record, result)
         chat["items"] += items
+        made = self.save_made_changes(chat, result.get("proposals") or [])
         self.save_chat(chat)
         self.keep_run(chat, items, record)
         self.show_new_items(chat, items, result)
         self.announce_answer(chat, record, result)
+        if made and self.page != "Assistant":
+            QTimer.singleShot(0, self.refresh_page)
         model = trace.model or job["client"].model
         if (
             self.probe_after_answer
@@ -2321,6 +2440,15 @@ class AssistantPage:
         items.append(answer)
         chat["proposals"] += result["proposals"]
         items += [{"type": "proposal", "id": p["id"]} for p in result["proposals"]]
+        if result.get("rounds_used"):
+            items.append(
+                {
+                    "type": "note",
+                    "text": "It used all %d tool rounds one answer may use. Continue lets it carry on."
+                    % result["rounds_used"],
+                    "continue": True,
+                }
+            )
         if result.get("outcome") == "length":
             limit = whole(llm.launcher_presets(self.data["settings"]["aiLauncher"], model).get("n-predict"))
             items.append(
@@ -2419,7 +2547,6 @@ class AssistantPage:
         here = self.page == "Assistant" and self.assistant_chat is chat
         if here and self.isActiveWindow() and not self.isMinimized():
             return False
-        count = len(result.get("proposals") or [])
         if result.get("error"):
             title = "The local AI could not finish its answer"
         elif record.get("outcome") == "length":
@@ -2427,8 +2554,9 @@ class AssistantPage:
         else:
             title = "The local AI answered"
         body = "“%s” · %s" % (chat["title"], seconds_text(record["seconds"]))
-        if count:
-            body += " · %d proposal%s" % (count, "" if count == 1 else "s")
+        counts = changes_text(result.get("proposals") or [])
+        if counts:
+            body += " · " + counts
         return self.announce("assistant:" + record["id"], "assistant", title, body, "assistant:" + chat["id"])
 
     def answer_link_keys(self):
@@ -2464,11 +2592,8 @@ class AssistantPage:
             if self.page == "Assistant":
                 QTimer.singleShot(0, self.refresh_page)
             else:
-                count = len(result.get("proposals") or [])
-                self.toast.setText(
-                    "The local AI answered"
-                    + (" with %d proposal%s" % (count, "" if count == 1 else "s") if count else "")
-                )
+                counts = changes_text(result.get("proposals") or [])
+                self.toast.setText("The local AI answered" + (" · " + counts if counts else ""))
             return
         try:
             live = self.assistant_live
@@ -2513,7 +2638,14 @@ class AssistantPage:
             return "note", CG.apply_change(p["payload"])
         kind, record_id = p.get("kind"), p.get("record_id")
         before = self.store.read(kind, record_id) if kind and record_id else None
-        result = self.store.command(p["method"], p["payload"])
+        with self.store.atomic():
+            result = self.store.command(p["method"], p["payload"])
+            for f in p.get("files") or []:
+                # A note's pictures (D-128), with the ids its text already links to.
+                content = base64.b64decode(f["data"])
+                self.store.command(
+                    "file.add", {**{k: v for k, v in f.items() if k != "data"}, "content": content}
+                )
         if p["method"] in A.RESULT_UNDO:
             # What changed across several records; its undo plan is made from it.
             p["result"] = json.loads(json.dumps(result, default=str))
@@ -2524,7 +2656,18 @@ class AssistantPage:
         p["status"] = "applied"
         p["error"] = ""
         p["applied_at"] = int(time.time() * 1000)
-        p["undo"] = after if before == "note" else A.undo_plan(p, before, after)
+        if before == "note":
+            p["undo"] = after
+        else:
+            p["undo"] = A.with_files_undo(
+                A.undo_plan(p, before, after), [f["id"] for f in p.get("files") or []]
+            )
+        # Applied pictures live in the database now; the conversation keeps only their names.
+        for f in p.get("files") or []:
+            f.pop("data", None)
+        if p["method"] == "post.capture":
+            for picture in p["payload"].get("attachments") or []:
+                picture["data"] = ""
 
     def apply_proposal(self, proposal_id):
         p = self.find_proposal(proposal_id)
@@ -2583,6 +2726,44 @@ class AssistantPage:
         self.refresh()
         self.toast.setText("Applied %d changes" % len(results))
 
+    def save_made_changes(self, chat, proposals):
+        """Save the changes an answer made itself (D-128): all of them together, or none if one
+        fails, and then they wait on their cards like any proposal. Ctrl+Z undoes them."""
+        made = [p for p in proposals if p.get("auto") and p["status"] == "pending"]
+        if not made:
+            return 0
+        results = []
+        failed = None
+        try:
+            with self.store.atomic():
+                for p in made:
+                    failed = p
+                    results.append((p, *self._apply(p)))
+                failed = None
+        except Exception as exc:
+            for p in made:
+                p["auto"] = False
+            if failed is not None:
+                failed["error"] = str(exc)
+            self.data = self.store.snapshot()
+            self.toast.setText("The local AI's changes could not be saved; they wait for you to apply them")
+            return 0
+        for p, before, after in results:
+            self._applied(p, before, after)
+        self.data = self.store.snapshot()
+        undoable = [p["id"] for p in made if p.get("undo")]
+        if undoable:
+            self.undo_action = lambda: self.undo_made_changes(chat["id"], undoable)
+        return len(made)
+
+    def undo_made_changes(self, chat_id, ids):
+        """Ctrl+Z after an answer that made changes: undo them, the latest first."""
+        chat = self.current_chat() if self.current_chat()["id"] == chat_id else self.store.chat(chat_id)
+        if chat is None:
+            return
+        for proposal_id in reversed(ids):
+            self.undo_proposal(proposal_id, chat)
+
     def skip_proposals(self, ids):
         for proposal_id in ids:
             p = self.find_proposal(proposal_id)
@@ -2591,8 +2772,9 @@ class AssistantPage:
         self.save_chat(self.current_chat())
         self.refresh_page()
 
-    def undo_proposal(self, proposal_id):
-        p = self.find_proposal(proposal_id)
+    def undo_proposal(self, proposal_id, chat=None):
+        chat = chat or self.current_chat()
+        p = next((x for x in chat["proposals"] if x["id"] == proposal_id), None)
         if not p or p["status"] != "applied":
             return
         plan = p.get("undo")
@@ -2603,7 +2785,7 @@ class AssistantPage:
                 error(self, exc)
                 return
             p["status"] = "undone"
-            self.save_chat(self.current_chat())
+            self.save_chat(chat)
             self.refresh()
             self.toast.setText("Undone")
             return
@@ -2620,7 +2802,7 @@ class AssistantPage:
             error(self, exc)
             return
         p["status"] = "undone"
-        self.save_chat(self.current_chat())
+        self.save_chat(chat)
         self.refresh()
         self.toast.setText("Undone")
 

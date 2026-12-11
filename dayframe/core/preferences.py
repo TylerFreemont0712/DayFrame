@@ -80,6 +80,11 @@ DEFAULTS = {
     "aiWeb": True,
     "aiSearchEngine": "auto",
     "aiSearchUrl": "",
+    # What the assistant may do without asking (D-128): save the changes Undo takes back (notes,
+    # tickets, comments, events, work blocks) when its answer ends, and take screenshots of
+    # this computer's screen. Deleting, time, the timesheet and commands always wait.
+    "aiAutoApply": True,
+    "aiScreenshots": True,
     # Translation (Settings > Integrations, D-096): LocForge's folder and workspace on this
     # computer, and the name LocForge records for the owner ("" = human:<user name>).
     "locforgeFolder": "",
@@ -260,7 +265,7 @@ def validate(patch):
         raise ValueError("Invalid thinking level.")
     if "aiThinkingDisplay" in patch and patch["aiThinkingDisplay"] not in dict(AI_DISPLAYS):
         raise ValueError("Invalid thinking display.")
-    for key in ("aiKeepThinking", "aiInspector", "aiWeb"):
+    for key in ("aiKeepThinking", "aiInspector", "aiWeb", "aiAutoApply", "aiScreenshots"):
         if key in patch and not isinstance(patch[key], bool):
             raise ValueError("Invalid local AI switch.")
     if "aiSearchEngine" in patch and patch["aiSearchEngine"] not in AI_SEARCH_ENGINES:

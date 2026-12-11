@@ -2093,9 +2093,13 @@ class Store:
                     },
                 )
         name = D.safe_file_name(p.get("name", ""))
+        if p.get("id") and self.read("file", p["id"]):
+            raise ValueError("That file is already stored.")
         return self._save(
             "file",
             {
+                # An id given ahead lets a note's text link the picture before it is stored.
+                "id": p.get("id", ""),
                 "owner_kind": p.get("owner_kind", "ticket"),
                 "owner_id": p.get("owner_id", ""),
                 "post_id": p.get("post_id", ""),

@@ -356,6 +356,32 @@ class StoreFiles:
         return self.read(kind, record_id), "image/png"
 
 
+class FakeCamera:
+    """The window's ScreenCamera without a screen: each picture is a small PNG."""
+
+    def __init__(self, screens=2):
+        self.screens = screens
+        self.taken = []
+
+    def take(self, what, number=None):
+        if number is not None and not 1 <= number <= self.screens:
+            raise ValueError("There are %d screens." % self.screens)
+        self.taken.append((what, number))
+        image = png(4, 3)
+        return {
+            "picture": {
+                "name": "screenshot.png",
+                "media_type": "image/png",
+                "data": base64.b64encode(image).decode("ascii"),
+                "size": len(image),
+                "width": 4,
+                "height": 3,
+            },
+            "screen": number or 1,
+            "screens": self.screens,
+        }
+
+
 class ClientTests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeModel(models=(("big-model", "unloaded"), ("test-model", "loaded")))
@@ -975,6 +1001,91 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(self.s.list("post")[0]["ticket_id"], ticket["id"])
         self.assertEqual(self.s.list("block")[0]["ticket_id"], ticket["id"])
 
+    def test_changes_the_owner_allows_are_made_and_the_rest_wait(self):
+        ctx = A.Context(self.s.snapshot(), NOW, auto=A.AUTO_TOOLS)
+        made = A.run_tool(ctx, "create_ticket", {"project": "wrk", "title": "Write slides"})
+        self.assertIn("made", made)
+        self.assertIn("undo", made["status"])
+        waiting = A.run_tool(ctx, "delete", {"kind": "ticket", "id": self.key})
+        self.assertIn("proposed", waiting, waiting)
+        self.assertEqual([p["auto"] for p in ctx.proposals], [True, False])
+        self.assertEqual(len(self.s.list("ticket")), 3, "tools still never write")
+        self.assertEqual(A.activity_line("create_ticket", {}, made), "Made: " + made["made"])
+        # Deleting, time, the timesheet, codes, the timer and commands always wait.
+        for name in (
+            "delete",
+            "remove_sessions",
+            "log_time",
+            "book_sessions",
+            "timer",
+            "run_command",
+            "run_shell",
+        ):
+            self.assertNotIn(name, A.AUTO_TOOLS)
+            self.assertIn(name, A.TOOLS)
+        self.assertTrue(set(A.AUTO_TOOLS) <= {n for n, t in A.TOOLS.items() if t["write"]})
+        rule = A.system_message(ctx)["content"]
+        self.assertIn("saved when your answer ends", rule)
+        self.assertNotIn("Every change is a proposal", rule)
+        self.assertIn("Every change is a proposal", A.system_message(self.context())["content"])
+        # Proposals from different tools in one result keep their own wording.
+        self.assertEqual(A.joined([made, made])["made"], made["made"] + "; " + made["made"])
+
+    def test_screenshots_and_pictures_go_into_comments(self):
+        camera = FakeCamera()
+        blind = A.Context(self.s.snapshot(), NOW, camera=camera, auto=A.AUTO_TOOLS)
+        shot = A.run_tool(blind, "take_screenshot", {})
+        self.assertEqual((shot["picture"], shot["screens"], shot["size"]), ("screenshot-1", 2, "4×3"))
+        self.assertIn("cannot see pictures", shot["note"])
+        self.assertEqual(blind.images, [])
+        self.assertIn("2 screens", A.run_tool(blind, "take_screenshot", {"screen": 3})["error"])
+        self.assertIn("screen or window", A.run_tool(blind, "take_screenshot", {"of": "desk"})["error"])
+        self.assertEqual(
+            A.activity_line("take_screenshot", {"of": "window"}, {}), "Took a screenshot of DayFrame's window"
+        )
+        comment = A.run_tool(
+            blind, "add_comment", {"ticket": self.key, "text": "The error", "pictures": ["screenshot-1"]}
+        )
+        self.assertIn("with 1 picture", comment["made"])
+        proposal = blind.proposals[-1]
+        self.assertEqual(proposal["method"], "post.capture")
+        self.s.command(proposal["method"], proposal["payload"])
+        post = self.s.read("post", proposal["record_id"])
+        self.assertEqual(post["body"], "The error")
+        stored = [a for a in self.s.list("attachment") if a["post_id"] == post["id"]]
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(base64.b64decode(stored[0]["data"]), png(4, 3))
+        self.assertTrue(
+            stored[0]["name"].startswith("Screenshot 2026-") or stored[0]["name"].startswith("Screenshot ")
+        )
+        self.assertIn(
+            "No picture called nothing",
+            A.run_tool(blind, "add_comment", {"ticket": self.key, "text": "x", "pictures": ["nothing"]})[
+                "error"
+            ],
+        )
+
+        screenshot_comment(self.s, self.report, png(2, 2), "error dialog.png")
+        seeing = A.Context(self.s.snapshot(), NOW, camera=camera, vision=True, files=StoreFiles(self.s))
+        A.run_tool(seeing, "take_screenshot", {"of": "window"})
+        self.assertEqual(seeing.images[0]["name"], "screenshot-1")
+        self.assertTrue(seeing.images[0]["url"].startswith("data:image/png;base64,"))
+        # An image it looked at can go into a comment too.
+        looked = A.run_tool(seeing, "view_image", {"ticket": self.key, "image": "error dialog"})
+        self.assertEqual(looked["picture"], "error dialog.png")
+        A.run_tool(
+            seeing,
+            "add_comment",
+            {"ticket": self.key, "text": "Both", "pictures": ["error dialog", "screenshot-1"]},
+        )
+        self.assertEqual(len(seeing.proposals[-1]["payload"]["attachments"]), 2)
+        self.assertIn("take_screenshot", A.system_message(seeing)["content"])
+        # No camera: no tool, and the tool says how to allow it.
+        self.assertIn("Settings", A.run_tool(self.context(), "take_screenshot", {})["error"])
+        for _ in range(A.MAX_SCREENSHOTS - 1):
+            A.run_tool(seeing, "take_screenshot", {})
+        self.assertIn("the most one answer may", A.run_tool(seeing, "take_screenshot", {})["error"])
+
     def test_undo_restores_what_changed_unless_edited_again(self):
         ctx = self.context()
         A.run_tool(ctx, "update_ticket", {"ticket": self.key, "status": "Complete", "due_date": ""})
@@ -1258,12 +1369,18 @@ class ToolTests(unittest.TestCase):
         self.assertIn("2026-12-07 14:00", system["content"])
         self.assertEqual(self.s.read("ticket", self.report["id"])["status"], "inbox")
 
+        self.assertGreaterEqual(A.MAX_ROUNDS, 20)
         looping = Scripted([{"tool_calls": [("overview", {})]}] * A.MAX_ROUNDS + [{"content": "Summary."}])
         result = A.answer(looping, [{"role": "user", "content": "Loop"}], self.s.snapshot(), NOW)
         self.assertEqual(result["reply"], "Summary.")
+        self.assertEqual(result["rounds_used"], A.MAX_ROUNDS)
         self.assertIn(
-            "after 8 rounds", [s for s in result["run"]["steps"] if s["kind"] == "event"][0]["text"]
+            "after %d rounds" % A.MAX_ROUNDS,
+            [s for s in result["run"]["steps"] if s["kind"] == "event"][0]["text"],
         )
+        # The last request says what happened, so the model says what is left rather than
+        # that it has no tools.
+        self.assertIn("say what is left", looping.seen[-1][-1]["content"])
         broken = Scripted([{"tool_calls": [("find_tickets", "{nope")] * A.MAX_UNREADABLE}])
         broken.steps[0]["tool_calls"] = [("find_tickets", {"_unreadable": "{nope"})] * A.MAX_UNREADABLE
         result = A.answer(broken, [{"role": "user", "content": "Find"}], self.s.snapshot(), NOW)
@@ -1472,6 +1589,11 @@ class ChatStoreTests(unittest.TestCase):
         self.assertIn("create_from_template", A.mode_tools("translation"))
         self.assertNotIn("log_time", A.mode_tools("translation"))
         self.assertIn("log_time", A.mode_tools("time"))
+        # Every mode reads and writes notes and can take screenshots (D-128).
+        for key in A.MODES:
+            if A.mode_tools(key) is not None:
+                for name in A.NOTE_TOOLS + ("take_screenshot",):
+                    self.assertIn(name, A.mode_tools(key), key)
 
     def test_conversation_groups_and_search(self):
         from dayframe.ui.views.conversations import grouped
@@ -1803,8 +1925,12 @@ class WindowTests(unittest.TestCase):
         self.s = Store(self.root / "profile")
         self.s.register("owner", "pw")
         self.project, self.report = workspace(self.s)
-        # Never the real LLMLauncher: point the window at the fake server first.
-        self.s.settings({"aiUrl": self.fake.url, "aiLauncher": str(self.root / "no-launcher")})
+        # Never the real LLMLauncher: point the window at the fake server first. These tests
+        # follow proposals the owner applies; test_changes_are_made_without_asking turns
+        # saving without asking back on.
+        self.s.settings(
+            {"aiUrl": self.fake.url, "aiLauncher": str(self.root / "no-launcher"), "aiAutoApply": False}
+        )
         self.w = DayFrame(self.s)
         self.w.sync.persist_tokens = False
         self.w.probe_after_answer = False
@@ -2272,6 +2398,79 @@ class WindowTests(unittest.TestCase):
         self.settle()
         shown = [v for v in self.w.findChildren(RunView, "assistantThinking") if v.isVisible()]
         self.assertEqual(len(shown), 100)
+
+    def test_changes_are_made_without_asking_and_screenshots_kept(self):
+        from PySide6.QtWidgets import QPushButton
+
+        self.s.settings({"aiAutoApply": True})
+        self.w.refresh()
+        self.w.navigate("Assistant")
+        key = "WRK-" + self.report["id"][:6].upper()
+        self.fake.script = [
+            {"tool_calls": [("take_screenshot", {"of": "window"})]},
+            {
+                "tool_calls": [
+                    ("add_comment", {"ticket": key, "text": "How it looks", "pictures": ["screenshot-1"]}),
+                    ("write_note", {"title": "Screen", "text": "What I saw.", "pictures": ["screenshot-1"]}),
+                    ("update_ticket", {"ticket": key, "priority": "high"}),
+                    ("delete", {"kind": "ticket", "id": key}),
+                ]
+            },
+            {"content": "Done, and I proposed deleting the report."},
+        ]
+        self.w.send_assistant("Take a screenshot and file it")
+        self.wait(lambda: self.w.assistant_job is None)
+        chat = self.w.assistant_chat
+        sent = json.dumps(self.fake.requests[0]["tools"])
+        self.assertIn("take_screenshot", sent)
+        self.assertIn('"pictures"', sent)
+        statuses = [(p["tool"], p["status"]) for p in chat["proposals"]]
+        self.assertEqual(
+            statuses,
+            [
+                ("add_comment", "applied"),
+                ("write_note", "applied"),
+                ("update_ticket", "applied"),
+                ("delete", "pending"),
+            ],
+        )
+        self.assertEqual(self.s.read("ticket", self.report["id"])["priority"], "high")
+        self.assertFalse(self.s.read("ticket", self.report["id"])["deleted_at"])
+        comment, note_proposal = chat["proposals"][0], chat["proposals"][1]
+        attachments = [a for a in self.s.list("attachment") if a["post_id"] == comment["record_id"]]
+        self.assertEqual(len(attachments), 1)
+        self.assertGreater(attachments[0]["width"], 0)
+        note = self.s.read("note", note_proposal["record_id"])
+        file_id = note_proposal["files"][0]["id"]
+        self.assertIn("](file:%s)" % file_id, note["body"])
+        self.assertEqual(self.s.read("file", file_id)["owner_id"], note["id"])
+        self.assertTrue(self.s.read_file(file_id))
+        # Applied pictures are not kept twice in the conversation.
+        stored = json.dumps(self.s.chat(chat["id"])["proposals"])
+        self.assertNotIn(attachments[0]["data"][:40], stored)
+        texts = [b.text() for b in self.w.findChildren(QPushButton) if b.isVisible()]
+        self.assertIn("Undo", texts)
+        self.assertIn("Apply", texts)
+
+        self.w.undo()  # Ctrl+Z takes back everything the answer made, latest first
+        self.assertEqual(self.s.read("ticket", self.report["id"])["priority"], "medium")
+        self.assertEqual(self.s.read("note", note["id"])["archived"], 1)
+        self.assertEqual(self.s.read("file", file_id)["archived"], 1)
+        self.assertEqual(self.s.read("post", comment["record_id"])["archived"], 1)
+        self.assertEqual([p["status"] for p in chat["proposals"]][:3], ["undone"] * 3)
+
+        # Turned off, screenshots are not offered and every change waits.
+        self.s.settings({"aiAutoApply": False, "aiScreenshots": False})
+        self.w.refresh()
+        self.fake.script = [
+            {"tool_calls": [("update_ticket", {"ticket": key, "priority": "low"})]},
+            {"content": "Proposed."},
+        ]
+        self.w.send_assistant("Lower it")
+        self.wait(lambda: self.w.assistant_job is None)
+        self.assertNotIn("take_screenshot", [t["function"]["name"] for t in self.fake.requests[-1]["tools"]])
+        self.assertEqual(chat["proposals"][-1]["status"], "pending")
+        self.assertEqual(self.s.read("ticket", self.report["id"])["priority"], "medium")
 
     def test_a_failing_change_in_apply_all_applies_nothing(self):
         self.w.navigate("Assistant")

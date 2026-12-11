@@ -117,15 +117,16 @@ def live_tools():
 
 
 def propose_tools():
-    """The proposal tools, described the way MCP lists tools."""
-    return [
-        {
-            "name": name,
-            "description": A.TOOLS[name]["description"] + REVIEW_NOTE,
-            "inputSchema": A.TOOLS[name]["parameters"],
-        }
-        for name in PROPOSE_TOOLS
-    ]
+    """The proposal tools, described the way MCP lists tools. Pictures are left out: they come
+    from screenshots and images the local AI saw in the same answer, which Claude has not."""
+    tools = []
+    for name in PROPOSE_TOOLS:
+        schema = dict(A.TOOLS[name]["parameters"])
+        schema["properties"] = {k: v for k, v in schema["properties"].items() if k != "pictures"}
+        tools.append(
+            {"name": name, "description": A.TOOLS[name]["description"] + REVIEW_NOTE, "inputSchema": schema}
+        )
+    return tools
 
 
 class Knowledge:

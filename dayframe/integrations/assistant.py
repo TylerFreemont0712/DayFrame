@@ -1,10 +1,11 @@
 """The local AI assistant: the tools the model may use in DayFrame and the conversation loop.
 
 Read tools answer from a snapshot. Write tools never write: each returns a proposal (a
-Store command, its payload and a readable summary) that the owner applies or skips on the
-Assistant page (D-095). A record a proposal creates gets its id at once, so later proposals
-in the same answer can refer to it. No Qt and no SQLite here: the files kept on tickets come
-through a reader the window passes in (D-109).
+Store command, its payload and a readable summary). The window saves the ones from AUTO_TOOLS
+when the answer ends, with Undo, if the owner allows it (D-128); the rest wait on the Assistant
+page for the owner to apply or skip (D-095). A record a proposal creates gets its id at once,
+so later proposals in the same answer can refer to it. No Qt and no SQLite here: the files kept
+on tickets come through a reader the window passes in (D-109), and screenshots through a camera.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from . import pdfpages as PP
 from . import trace as T
 from . import web as WEB
 
-MAX_ROUNDS = 8
+MAX_ROUNDS = 24
 DEFAULT_LIST = 30
 MAX_LIST = 100
 PREVIEW = 300
@@ -124,6 +125,32 @@ MAX_IMAGES = 4
 # Scanned PDF pages one read_file call reads by OCR (about a second each).
 MAX_OCR_PAGES = 20
 ANSWER_NOW = "Answer now from what you have found and thought so far, without more thinking or tools."
+# Sent when an answer has used all its tool rounds, so the model says what is left rather than
+# that it has no tools.
+ROUNDS_USED = (
+    "You have used the %d tool rounds one answer may use. Answer now from what you found, without "
+    "more tools. If something is still to do, such as a note to write or a change to make, say what "
+    "is left: the owner can say continue, and the next answer has every tool again."
+)
+# Screenshots one answer may take, and pictures one note or comment may carry.
+MAX_SCREENSHOTS = 4
+MAX_PICTURES = 6
+# Tools whose changes the window saves when the answer ends, without asking, when the owner
+# allows it (D-128). Each one makes or edits something Undo takes back. Deleting and removing,
+# time, the timesheet and its codes, the timer, run_command and coding changes always wait for
+# the owner, as does any new tool until it is added here.
+AUTO_TOOLS = (
+    "write_note",
+    "create_project",
+    "create_ticket",
+    "update_ticket",
+    "add_comment",
+    "create_from_template",
+    "save_event",
+    "schedule_work_block",
+    "archive",
+    "restore",
+)
 # What the live status line says while a tool runs.
 TOOL_VERBS = {
     "overview": "Reading today's overview",
@@ -146,6 +173,7 @@ TOOL_VERBS = {
     "read_code": "Reading code",
     "search_code": "Searching the code",
     "git_info": "Asking git",
+    "take_screenshot": "Taking a screenshot",
 }
 
 
@@ -203,9 +231,29 @@ class Context:
     """What one answer reads, and the proposals it has made so far."""
 
     def __init__(
-        self, snapshot, now_ms=None, knowledge=None, files=None, vision=False, web=None, ocr=None, code=None
+        self,
+        snapshot,
+        now_ms=None,
+        knowledge=None,
+        files=None,
+        vision=False,
+        web=None,
+        ocr=None,
+        code=None,
+        auto=(),
+        camera=None,
     ):
         self.data = snapshot
+        # The tools whose proposals are saved without asking (AUTO_TOOLS when the owner allows it).
+        self.auto = frozenset(auto)
+        # Takes screenshots (D-128): take(what, number) gives {"picture": an attachment-sized
+        # picture record, "screens": how many, "screen": which}, or raises ValueError. None where
+        # the owner does not allow it or nothing can take them (tests, the hub, Claude).
+        self.camera = camera
+        self.screenshots = 0
+        # Pictures this answer may put in notes and comments, by the name the model uses:
+        # screenshots it took and images it looked at, as attachment-sized records.
+        self.pictures = {}
         # The folder a coding conversation works in (coding.Folder), or None (D-116).
         self.folder = code
         # Reads the text in pictures of scanned PDF pages (ocr.Reader); None where there is none.
@@ -440,9 +488,53 @@ class Context:
             return ""
         return datetime.fromtimestamp(ms / 1000, self.zone).strftime("%Y-%m-%d %H:%M")
 
+    # Pictures -----------------------------------------------------------------------------
+
+    def keep_picture(self, name, data, media_type, width=0, height=0):
+        """Keep a picture the model saw, so a note or comment can carry it, when it is small
+        enough for a comment's screenshot."""
+        encoded = base64.b64encode(data).decode("ascii")
+        if media_type not in D.MEDIA_TYPES or len(encoded) > D.MAX_ATTACHMENT_CHARS:
+            return
+        self.pictures[name] = {
+            "name": name if "." in name.rsplit("/", 1)[-1] else name + _extension(media_type),
+            "media_type": media_type,
+            "data": encoded,
+            "size": len(data),
+            "width": width,
+            "height": height,
+        }
+
+    def chosen_pictures(self, names):
+        """The pictures named for a note or comment, as copies of their records."""
+        if names in (None, "", []):
+            return []
+        if isinstance(names, str):
+            names = [names]
+        if not isinstance(names, list) or len(names) > MAX_PICTURES:
+            raise ToolError("pictures is a list of at most %d picture names." % MAX_PICTURES)
+        chosen = []
+        for name in names:
+            folded = str(name or "").strip().casefold()
+            hits = [k for k in self.pictures if k.casefold() == folded] or [
+                k for k in self.pictures if folded and k.casefold().startswith(folded)
+            ]
+            if len(hits) != 1:
+                have = ", ".join(self.pictures) or "none yet"
+                raise ToolError(
+                    "No picture called %s. Take one with take_screenshot or look at an image with "
+                    "view_image first; pictures this answer has: %s." % (name, have)
+                )
+            if dict(self.pictures[hits[0]]) not in chosen:
+                chosen.append(dict(self.pictures[hits[0]]))
+        return chosen
+
     # Proposals ----------------------------------------------------------------------------
 
-    def propose(self, tool, method, payload, summary, kind="", record_id="", record=None):
+    def propose(self, tool, method, payload, summary, kind="", record_id="", record=None, files=None):
+        """files: pictures to add to a note after its command, as file.add payloads with the
+        bytes in base64 under "data"."""
+        auto = tool in self.auto
         proposal = {
             "id": new_id(),
             "tool": tool,
@@ -454,11 +546,16 @@ class Context:
             "status": "pending",
             "error": "",
             "undo": None,
+            "auto": auto,
+            "files": files or [],
         }
         self.proposals.append(proposal)
         if record is not None and kind:
             self.created.setdefault(kind, {})[record_id] = record
-        result = {"proposed": summary, "status": "waiting for the owner to apply it"}
+        if auto:
+            result = {"made": summary, "status": "saved when this answer ends; the owner can undo it"}
+        else:
+            result = {"proposed": summary, "status": "waiting for the owner to apply it"}
         if record is not None:
             result["id"] = record_id
             if kind == "ticket":
@@ -467,6 +564,17 @@ class Context:
 
 
 # Briefs the model reads -------------------------------------------------------------------
+
+
+def joined(results):
+    """One tool result for several proposals (they come from the same tool, so they are either
+    all saved without asking or all waiting)."""
+    key = "made" if "made" in results[0] else "proposed"
+    return {key: "; ".join(r[key] for r in results), "status": results[0]["status"]}
+
+
+def _extension(media_type):
+    return ".png" if media_type == "image/png" else ".jpg"
 
 
 def ticket_brief(ctx, t):
@@ -1047,7 +1155,75 @@ def view_image(ctx, args):
             "url": "data:" + media_type + ";base64," + base64.b64encode(data).decode("ascii"),
         }
     )
-    return {"image": name, "note": "The picture follows in the next message."}
+    ctx.keep_picture(name, data, media_type)
+    out = {"image": name, "note": "The picture follows in the next message."}
+    if name in ctx.pictures:
+        out["picture"] = name
+    return out
+
+
+@tool(
+    "take_screenshot",
+    "Take a screenshot of this computer's screen (DayFrame steps aside for it) or of DayFrame's own "
+    "window. A model that reads images sees it, and write_note and add_comment can keep it as a "
+    "picture. Take one when the owner asks for one or when a picture clearly helps.",
+    {
+        "of": {"type": "string", "enum": ["screen", "window"], "description": "screen (default) or window"},
+        "screen": {
+            "type": "integer",
+            "description": "Which screen, from 1, when there are several; default the one DayFrame is on",
+        },
+    },
+)
+def take_screenshot(ctx, args):
+    if ctx.camera is None:
+        raise ToolError(
+            "Screenshots are not allowed here. The owner can allow them in Settings > Integrations > "
+            "Local AI > What the assistant may do."
+        )
+    if ctx.screenshots >= MAX_SCREENSHOTS:
+        raise ToolError(
+            "You have taken %d screenshots in this answer, the most one answer may." % MAX_SCREENSHOTS
+        )
+    what = str(args.get("of") or "screen").strip().lower()
+    if what not in ("screen", "window"):
+        raise ToolError("of is screen or window.")
+    number = args.get("screen")
+    if number not in (None, ""):
+        try:
+            number = int(number)
+        except (TypeError, ValueError):
+            raise ToolError("screen is a screen's number, from 1.") from None
+    else:
+        number = None
+    try:
+        shot = ctx.camera.take(what, number)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    ctx.screenshots += 1
+    key = "screenshot-%d" % ctx.screenshots
+    picture = dict(shot["picture"])
+    picture["name"] = "Screenshot %s%s" % (
+        datetime.fromtimestamp(time.time(), ctx.zone).strftime("%Y-%m-%d %H.%M.%S"),
+        _extension(picture["media_type"]),
+    )
+    ctx.pictures[key] = picture
+    out = {"picture": key, "size": "%d×%d" % (picture.get("width", 0), picture.get("height", 0))}
+    if what == "screen":
+        out.update(screen=shot.get("screen", 1), screens=shot.get("screens", 1))
+    if ctx.vision and ctx.shown < MAX_IMAGES:
+        ctx.shown += 1
+        ctx.images.append(
+            {"name": key, "url": "data:%s;base64,%s" % (picture["media_type"], picture["data"])}
+        )
+        out["note"] = "The picture follows in the next message."
+    elif ctx.vision:
+        out["note"] = (
+            "You have looked at the most images one answer may; write_note and add_comment can still keep it."
+        )
+    else:
+        out["note"] = "This model cannot see pictures, but write_note and add_comment can keep it."
+    return out
 
 
 def image_message(images):
@@ -1414,10 +1590,18 @@ def update_ticket(ctx, args):
     return ctx.propose("update_ticket", "ticket.save", {"id": t["id"], **fields}, summary, "ticket", t["id"])
 
 
+PICTURES = {
+    "type": "array",
+    "items": TEXT,
+    "description": "Pictures to keep with it: a screenshot from take_screenshot (screenshot-1) or an "
+    "image you looked at with view_image, by name",
+}
+
+
 @tool(
     "add_comment",
-    "Propose a comment on a ticket.",
-    {"ticket": TICKET, "text": TEXT},
+    "Propose a comment on a ticket, with pictures if they help.",
+    {"ticket": TICKET, "text": TEXT, "pictures": PICTURES},
     ["ticket", "text"],
     True,
 )
@@ -1426,12 +1610,21 @@ def add_comment(ctx, args):
     body = str(args.get("text") or "").strip()
     if not body:
         raise ToolError("Write the comment text.")
+    pictures = ctx.chosen_pictures(args.get("pictures"))
     record = {"id": new_id(), "ticket_id": t["id"], "body": body, "author": AUTHOR, "created_at": ctx.now_ms}
+    summary = "Comment on " + ctx.key(t) + ": " + preview(body, 120)
+    if not pictures:
+        return ctx.propose(
+            "add_comment", "post.save", dict(record), summary, "post", record["id"], {**record, "archived": 0}
+        )
+    # A comment's pictures are its screenshots, saved with it in one command.
+    attachments = [{**p, "created_at": ctx.now_ms} for p in pictures]
+    summary += " (with %d picture%s)" % (len(pictures), "" if len(pictures) == 1 else "s")
     return ctx.propose(
         "add_comment",
-        "post.save",
-        dict(record),
-        "Comment on " + ctx.key(t) + ": " + preview(body, 120),
+        "post.capture",
+        {"post": dict(record), "attachments": attachments},
+        summary,
         "post",
         record["id"],
         {**record, "archived": 0},
@@ -1580,14 +1773,7 @@ def _change_event(ctx, existing, fields, ticket_fields, args):
                 "save_event", "ticket.save", {"id": ticket["id"], **patch}, summary, "ticket", ticket["id"]
             )
         )
-    return (
-        made[0]
-        if len(made) == 1
-        else {
-            "proposed": "; ".join(m["proposed"] for m in made),
-            "status": "waiting for the owner to apply it",
-        }
-    )
+    return made[0] if len(made) == 1 else joined(made)
 
 
 @tool(
@@ -1791,13 +1977,14 @@ def remove_sessions(ctx, args):
         references = [references]
     if not references:
         raise ToolError("Say which sessions to remove (ids from find_sessions).")
-    summaries = []
+    made = []
     for reference in list(dict.fromkeys(references))[:20]:
         e = ctx.entry(reference)
         summary = "Remove session " + ctx.session_text(e)
-        ctx.propose("remove_sessions", "time.remove", {"ids": [e["id"]]}, summary, "entry", e["id"])
-        summaries.append(summary)
-    return {"proposed": "; ".join(summaries), "status": "waiting for the owner to apply it"}
+        made.append(
+            ctx.propose("remove_sessions", "time.remove", {"ids": [e["id"]]}, summary, "entry", e["id"])
+        )
+    return joined(made)
 
 
 @tool(
@@ -1841,7 +2028,7 @@ def book_sessions(ctx, args):
     for field, code_type in (("pj_code", WC.PROJECT), ("task_code", WC.TASK)):
         if field in args:
             codes[field] = ctx.code(args[field], code_type, field)
-    summaries = []
+    made = []
     for reference in list(dict.fromkeys(references))[:40]:
         e = ctx.entry(reference)
         patch = {k: v for k, v in codes.items() if e.get(k, "") != v}
@@ -1855,11 +2042,12 @@ def book_sessions(ctx, args):
                 ("PJCD " if k == "pj_code" else "業務CD ") + ctx.code_text(v) for k, v in patch.items()
             )
         )
-        ctx.propose("book_sessions", "time.add", {"id": e["id"], **patch}, summary, "entry", e["id"])
-        summaries.append(summary)
-    if not summaries:
+        made.append(
+            ctx.propose("book_sessions", "time.add", {"id": e["id"], **patch}, summary, "entry", e["id"])
+        )
+    if not made:
         raise ToolError("Those sessions already book these codes.")
-    return {"proposed": "; ".join(summaries), "status": "waiting for the owner to apply it"}
+    return joined(made)
 
 
 WORK_ITEM = {"type": "string", "description": "An event id from calendar, or a work block id"}
@@ -2053,7 +2241,7 @@ def label_codes(ctx, args):
         made.append(ctx.propose("label_codes", "workcode.label", payload, summary))
     if not made:
         raise ToolError("That label already books those codes.")
-    return {"proposed": "; ".join(m["proposed"] for m in made), "status": "waiting for the owner to apply it"}
+    return joined(made)
 
 
 @tool(
@@ -2991,6 +3179,7 @@ def list_notes(ctx, args):
         "append_to": {"type": "string", "description": "A note's id, title, ticket key, date or name"},
         "heading": {"type": "string", "description": "Heading for the added part, with append_to"},
         "summary": {"type": "boolean", "description": "With append_to a ticket: set its summary"},
+        "pictures": PICTURES,
     },
     ("text",),
     write=True,
@@ -3003,6 +3192,7 @@ def write_note(ctx, args):
     if len(text) > 20000:
         raise ToolError("That is too long for one note; split it.")
     tags = KN.clean_tags([str(t) for t in (args.get("tags") or [])][:8])
+    pictures = ctx.chosen_pictures(args.get("pictures"))
     if args.get("append_to"):
         note_id = knowledge.resolve(args["append_to"])
         if note_id is None:
@@ -3011,14 +3201,25 @@ def write_note(ctx, args):
         if args.get("summary"):
             if not note_id.startswith("ticket:"):
                 raise ToolError("Only a ticket's note has a summary.")
+            if pictures:
+                raise ToolError("A summary holds text only; add pictures to the note without summary.")
             payload = {"id": note_id, "summary": text[:4000], "source": AUTHOR}
             return ctx.propose("write_note", "note.save", payload, "Summary for " + title, "note", note_id)
         heading = " ".join(str(args.get("heading") or "").split())[:120]
+        text, files = _note_pictures(text, note_id, pictures)
         payload = {"id": note_id, "text": text, "heading": heading, "source": AUTHOR}
         if tags:
             stored = knowledge.brain.stored.get(note_id) or {}
             payload["tags"] = KN.clean_tags(list(stored.get("tags") or []) + tags)
-        return ctx.propose("write_note", "note.append", payload, "Add to " + title, "note", note_id)
+        return ctx.propose(
+            "write_note",
+            "note.append",
+            payload,
+            "Add to " + title + _with(files),
+            "note",
+            note_id,
+            files=files,
+        )
     title = " ".join(str(args.get("title") or "").split())[:200]
     if not title:
         raise ToolError("Give the note a title.")
@@ -3029,6 +3230,7 @@ def write_note(ctx, args):
         p.strip() for p in str(args.get("folder") or "").replace("\\", "/").split("/") if p.strip()
     )
     note_id = new_id()
+    text, files = _note_pictures(text, note_id, pictures)
     payload = {
         "id": note_id,
         "title": title,
@@ -3039,7 +3241,33 @@ def write_note(ctx, args):
         "source": AUTHOR,
     }
     record = {k: v for k, v in payload.items() if k != "source"}
-    return ctx.propose("write_note", "note.save", payload, "New note " + title, "note", note_id, record)
+    return ctx.propose(
+        "write_note", "note.save", payload, "New note " + title + _with(files), "note", note_id, record, files
+    )
+
+
+def _note_pictures(text, note_id, pictures):
+    """The note text with the pictures shown at its end, and the files that hold them (added to
+    the note when the proposal is applied, with the ids the text links to)."""
+    files = []
+    for picture in pictures:
+        file_id = new_id()
+        files.append(
+            {
+                "id": file_id,
+                "owner_kind": "note",
+                "owner_id": note_id,
+                "name": picture["name"],
+                "media_type": picture["media_type"],
+                "data": picture["data"],
+            }
+        )
+        text += "\n\n![%s](file:%s)" % (picture["name"], file_id)
+    return text, files
+
+
+def _with(files):
+    return " (with %d picture%s)" % (len(files), "" if len(files) == 1 else "s") if files else ""
 
 
 # Modes ------------------------------------------------------------------------------------
@@ -3266,6 +3494,13 @@ MODES["code"] = {
 }
 
 
+# Every mode can read and write Knowledge and take screenshots (D-128); answer() leaves out
+# the ones an answer cannot use (Knowledge or screenshots not allowed).
+for _mode in MODES.values():
+    if _mode["tools"] is not None:
+        _mode["tools"] = tuple(dict.fromkeys(_mode["tools"] + NOTE_TOOLS + ("take_screenshot",)))
+
+
 def mode_of(chat):
     mode = (chat or {}).get("mode") or "general"
     return mode if mode in MODES else "general"
@@ -3307,6 +3542,8 @@ def activity_line(name, arguments, output):
         return "✗ " + name + ": " + output["error"]
     if "proposed" in output:
         return "Proposed: " + output["proposed"]
+    if "made" in output:
+        return "Made: " + output["made"]
     if name == "find_tickets":
         return "Looked up tickets (%d found)" % output.get("count", 0)
     if name == "get_ticket":
@@ -3323,6 +3560,10 @@ def activity_line(name, arguments, output):
         )
     if name == "view_image":
         return "Looked at " + output.get("image", "an image")
+    if name == "take_screenshot":
+        return "Took a screenshot of " + (
+            "DayFrame's window" if arguments.get("of") == "window" else "screen %s" % output.get("screen", 1)
+        )
     if name == "calendar":
         return "Read the calendar %s – %s" % (arguments.get("start", ""), arguments.get("end", ""))
     if name == "time_report":
@@ -3385,8 +3626,7 @@ def system_message(ctx, notes=""):
         "calendar and work time. You run on the owner's own computer.\n"
         "Now: %s (%s), time zone %s.\n"
         "- Look things up with the tools before answering; never invent tickets, ids or numbers.\n"
-        "- Every change is a proposal the owner applies with one click. Propose changes with the write "
-        "tools, then say briefly what you proposed. Do not claim a change is saved.\n"
+        "%s"
         "- Dates are YYYY-MM-DD and times are 24-hour HH:MM in the owner's time zone.\n"
         "- Refer to tickets by key, such as WRK-1A2B3C.\n"
         "- Prefer archive for finished work. delete moves tickets, projects and events to the Trash, "
@@ -3395,8 +3635,10 @@ def system_message(ctx, notes=""):
         "work); work_codes and timesheet show them, book_sessions books sessions, complete_events puts "
         "meetings and other work events on the timesheet and label_codes says which codes a label books. "
         "When codes are not decided, ask the owner and offer the best guess.\n"
+        "- If a tool you would need is not in your list, name it, so the owner can switch the "
+        "conversation to General mode or allow it in Settings.\n"
         "- Reply in the language the owner writes in. Keep replies short."
-    ) % (ctx.now.strftime("%Y-%m-%d %H:%M"), ctx.now.strftime("%A"), ctx.zone_name)
+    ) % (ctx.now.strftime("%Y-%m-%d %H:%M"), ctx.now.strftime("%A"), ctx.zone_name, _changes_rule(ctx))
     if ctx.files is not None:
         text += (
             "\n- get_ticket lists a ticket's files and its comments' screenshots; read_file reads a file's text "
@@ -3420,9 +3662,36 @@ def system_message(ctx, notes=""):
             "\n- Knowledge holds the owner's notes, and a note for every ticket, meeting, working day, week, "
             "month, project and person: search_notes finds short snippets, read_note reads one section or "
             "piece at a time (a date such as 2026-12-11 reads that day's note). Read only what the question "
-            "needs and name the notes you used. Never repeat passwords or other secrets."
+            "needs and name the notes you used. write_note files new notes and adds to any note, such as "
+            "a project's. Never repeat passwords or other secrets."
         )
+    if ctx.camera is not None:
+        text += (
+            "\n- take_screenshot captures this computer's screen or DayFrame's window"
+            + (" and shows it to you" if ctx.vision else "")
+            + ". write_note and add_comment keep screenshots"
+            + (" and images you looked at" if ctx.vision else "")
+            + ' as pictures (pictures: ["screenshot-1"]). Take one when the owner asks or a picture '
+            "clearly helps."
+        )
+    elif ctx.vision:
+        text += "\n- write_note and add_comment can keep images you looked at as pictures."
     return {"role": "system", "content": text + ("\n" + notes if notes else "")}
+
+
+def _changes_rule(ctx):
+    if not ctx.auto:
+        return (
+            "- Every change is a proposal the owner applies with one click. Propose changes with the "
+            "write tools, then say briefly what you proposed. Do not claim a change is saved.\n"
+        )
+    return (
+        "- Use the write tools to make changes. Notes, tickets, projects, comments, events, work blocks, "
+        "archiving and restoring are saved when your answer ends and the owner can undo them: say "
+        "briefly what you made. Deleting or removing anything, time and the timesheet, work codes, the "
+        "timer and commands are proposals the owner applies with one click: say what you proposed and "
+        "do not claim those are saved.\n"
+    )
 
 
 def _size(message):
@@ -3477,12 +3746,16 @@ def answer(
     ocr=None,
     code=None,
     rounds=MAX_ROUNDS,
+    auto=(),
+    camera=None,
 ):
     """Run the model until it answers the latest owner message. knowledge (a knowledge.Reader)
     lets it search and read Knowledge; files (see Context) lets it read the files on tickets,
     vision says the model reads the images view_image shows it, web (a web.Web) lets it
     search the web and read public pages, ocr (an ocr.Reader) reads scanned PDF pages, and code
     (a coding.Folder) is the folder a coding conversation works in. rounds caps the tool rounds.
+    auto names the tools whose changes are saved without asking (see AUTO_TOOLS) and camera
+    takes screenshots (see Context).
 
     history ends with that message. Returns {"messages": the new assistant and tool messages,
     "proposals", "activity", "reply", "outcome", "run": the run's record}. The answer is
@@ -3492,7 +3765,7 @@ def answer(
     """
     trace = trace or Trace()
     trace.client = client
-    ctx = Context(snapshot, now_ms, knowledge, files, vision, web, ocr, code)
+    ctx = Context(snapshot, now_ms, knowledge, files, vision, web, ocr, code, auto, camera)
     names = [
         n
         for n in (tools or list(TOOLS))
@@ -3500,6 +3773,7 @@ def answer(
         and (vision or n != "view_image")
         and (web is not None or n not in WEB_TOOLS)
         and (code is not None or n not in CODE_TOOLS)
+        and (camera is not None or n != "take_screenshot")
     ]
     tool_list = schemas(names)
     system = system_message(ctx, notes)
@@ -3585,12 +3859,15 @@ def answer(
         trace.note("Stopped using tools after %d rounds and answered from what it found." % rounds)
         if trace.take_answer_now():
             return _answer_now(client, trace, messages, added, ctx, activity, off)
-        messages.append({"role": "user", "content": "Answer now from what you found, without more tools."})
+        messages.append({"role": "user", "content": ROUNDS_USED % rounds})
         result = _ask(client, trace, messages, None, extra, final=True)
         if result is None:
             trace.take_answer_now()
-            return _answer_now(client, trace, messages[:-1], added, ctx, activity, off)
-        return _finish(result, added, ctx, activity, trace)
+            return {
+                **_answer_now(client, trace, messages[:-1], added, ctx, activity, off),
+                "rounds_used": rounds,
+            }
+        return {**_finish(result, added, ctx, activity, trace), "rounds_used": rounds}
     except (Cancelled, llm.Aborted):
         trace.finish("stopped")
         raise
@@ -3746,6 +4023,14 @@ def _result_undo(proposal):
         steps = [["workcode.save", {"id": c["id"], "labels": c["labels"]}] for c in result]
         return {"method": "steps", "kind": "", "id": "", "payload": {}, "steps": steps, "expect": {}}
     return None
+
+
+def with_files_undo(plan, file_ids):
+    """An undo plan that also takes away the files (a note's pictures) a proposal added."""
+    if not plan or not file_ids:
+        return plan
+    step = ["file.save_many", {"files": [{"id": i, "archived": 1} for i in file_ids]}]
+    return {**plan, "steps": [list(s) for s in undo_steps(plan)] + [step]}
 
 
 def undo_steps(plan):

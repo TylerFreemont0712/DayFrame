@@ -1177,7 +1177,38 @@ class SettingsPanel(QWidget):
             )
         )
         self.build_ai_thinking(body)
+        self.build_ai_permissions(body)
         self.build_ai_web(body)
+
+    def build_ai_permissions(self, body):
+        """What the assistant may do without asking (D-128)."""
+        settings = self.window.data["settings"]
+        layout, form = self.form(body, "What the assistant may do")
+        changes = self.field(form, "", "aiAutoApply", QCheckBox("Make changes without asking, with Undo"))
+        changes.setChecked(settings["aiAutoApply"])
+        shots = self.field(form, "", "aiScreenshots", QCheckBox("Take screenshots of this computer's screen"))
+        shots.setChecked(settings["aiScreenshots"])
+        layout.addWidget(
+            label(
+                "Notes, tickets, projects, comments, events and work blocks it writes are saved when its "
+                "answer ends; each one's card and Ctrl+Z undo them. Deleting or removing anything, time "
+                "and the timesheet, work codes, the timer, commands and coding changes always wait for "
+                "you to apply them. Screenshots go only to the local model, and into a note or comment "
+                "when it puts them there; DayFrame steps aside while one of its screen is taken.",
+                "muted",
+            )
+        )
+        body.addWidget(
+            row(button("Apply assistant permissions", self.apply_ai_permissions, "check", True), None)
+        )
+
+    def apply_ai_permissions(self):
+        self.save_preferences(
+            {
+                "aiAutoApply": self.fields["aiAutoApply"].isChecked(),
+                "aiScreenshots": self.fields["aiScreenshots"].isChecked(),
+            }
+        )
 
     def build_ai_web(self, body):
         """Web access for the assistant (D-114): on or off, the search engine and its settings."""

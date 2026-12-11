@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The local AI can use up to 24 tools in one answer instead of 8, and when it runs out it says what is left and offers Continue. Every conversation mode can now read and write notes in Knowledge.
+- The local AI makes notes, tickets, comments, events and work blocks itself when its answer ends, each with Undo (Ctrl+Z undoes all of them); deleting, time, the timesheet, codes, the timer and commands still wait for your Apply. Settings > Integrations > Local AI > What the assistant may do turns this off.
+- The local AI can take a screenshot of your screen (DayFrame steps aside for it) or of DayFrame's window, look at it with a model that reads images, and put screenshots and images it looked at into notes and comments.
+
 ## 0.10.0 — 2026-12-11
 
 - Notes become Knowledge, DayFrame's own notes in its database, synced and backed up like tickets. Every ticket has a note from the start, and so do meetings, working days, weeks, months, projects and people: DayFrame keeps their facts, plan, hours, timeline and links up to date, and your own notes sit below, saving as you type. Find notes by date (year, month, day), project, type, folder or tag, or search them; link them with [[links]], tag them with #tags, pin them and mark them private. A ticket's page has a Notes panel, and a finished ticket can get a summary from the local AI. Import a Markdown folder… brings your Obsidian vault in once, with Undo; the vault page, Open in Obsidian and the vault settings are gone.
