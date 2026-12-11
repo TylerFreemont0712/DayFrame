@@ -1001,6 +1001,19 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(self.s.list("post")[0]["ticket_id"], ticket["id"])
         self.assertEqual(self.s.list("block")[0]["ticket_id"], ticket["id"])
 
+    def test_a_project_description_can_be_rewritten(self):
+        ctx = self.context()
+        made = A.run_tool(
+            ctx, "update_project", {"project": "wrk", "description": "## Goal\n\nShip the report."}
+        )
+        self.assertIn("proposed", made)
+        self.assertIn("error", A.run_tool(ctx, "update_project", {"project": "wrk"}))
+        for p in ctx.proposals:
+            self.s.command(p["method"], p["payload"])
+        project = self.s.read("project", self.project["id"])
+        self.assertEqual(project["description"], "## Goal\n\nShip the report.")
+        self.assertIn("update_project", A.AUTO_TOOLS)
+
     def test_changes_the_owner_allows_are_made_and_the_rest_wait(self):
         ctx = A.Context(self.s.snapshot(), NOW, auto=A.AUTO_TOOLS)
         made = A.run_tool(ctx, "create_ticket", {"project": "wrk", "title": "Write slides"})

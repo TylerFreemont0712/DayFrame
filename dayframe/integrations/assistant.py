@@ -143,6 +143,7 @@ MAX_PICTURES = 6
 AUTO_TOOLS = (
     "write_note",
     "create_project",
+    "update_project",
     "create_ticket",
     "update_ticket",
     "add_comment",
@@ -1541,6 +1542,50 @@ def create_project(ctx, args):
         "project",
         record["id"],
         record,
+    )
+
+
+@tool(
+    "update_project",
+    "Change a project's name, key or description. The description is the project's standing summary: "
+    "it heads the project's note in Knowledge, so keep it a solid overview (goal, scope, people, key "
+    "dates, links) in Markdown. Give the whole new description, not only the changed part.",
+    {
+        "project": {"type": "string", "description": "Project name or key"},
+        "name": TEXT,
+        "key": {"type": "string", "description": "Short uppercase key such as WRK"},
+        "description": TEXT,
+    },
+    ["project"],
+    True,
+)
+def update_project(ctx, args):
+    project = ctx.project(args.get("project"))
+    patch = {}
+    if args.get("name") is not None:
+        name = str(args["name"]).strip()
+        if not name:
+            raise ToolError("A project needs a name.")
+        if any(
+            p["id"] != project["id"] and p["name"].casefold() == name.casefold()
+            for p in ctx.records("project")
+        ):
+            raise ToolError("A project called " + name + " already exists.")
+        patch["name"] = name
+    if args.get("key") is not None:
+        key = re.sub(r"[^A-Za-z0-9]", "", str(args["key"])).upper()[:8]
+        if not key:
+            raise ToolError("A project key needs letters or digits.")
+        patch["project_key"] = key
+    if args.get("description") is not None:
+        patch["description"] = str(args["description"])
+    patch = {k: v for k, v in patch.items() if project.get(k, "") != v}
+    if not patch:
+        raise ToolError("Nothing would change.")
+    what = {"name": "name", "project_key": "key", "description": "description"}
+    summary = "Update project " + project["name"] + ": " + ", ".join(what[k] for k in patch)
+    return ctx.propose(
+        "update_project", "project.save", {"id": project["id"], **patch}, summary, "project", project["id"]
     )
 
 
@@ -3376,6 +3421,7 @@ MODES = {
             "templates",
             "trash",
             "create_project",
+            "update_project",
             "create_ticket",
             "update_ticket",
             "add_comment",
@@ -3515,6 +3561,7 @@ MODES = {
             "read_file",
             "view_image",
             "create_ticket",
+            "update_project",
             "add_comment",
             "overview",
             "web_search",

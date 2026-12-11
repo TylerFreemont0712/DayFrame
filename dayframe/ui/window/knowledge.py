@@ -31,7 +31,7 @@ from ..code_dialogs import confirm
 from ..labels import LabelsEditor
 from ..theme import icon
 from ..views.files import FileList
-from ..views.note_editor import NoteEditor, NoteText, names_pattern
+from ..views.note_editor import NoteEditor, NoteReader, NoteText, names_pattern, reading_markdown
 from ..widgets import FormDialog, ask_text, button, column, combo, error, label, panel, row, scroll
 
 VIEWS = (
@@ -70,6 +70,8 @@ class KnowledgePage:
     knowledge_query = ""
     knowledge_tag = ""
     knowledge_view = "date"
+    # The owner's text is shown rendered (headings, tables, pictures) instead of in the editor.
+    knowledge_reading = False
     _brain = None
     _brain_data = None
     _knowledge_index = None
@@ -349,14 +351,34 @@ class KnowledgePage:
             if h["type"] not in ("daily", "weekly", "monthly")
             and (not h["date"] or D.note_id("daily", h["date"][:10]) not in brain.headers)
         ]
-        if undated:
-            other = self._group_item("Other dates", "folder")
-            tree.addTopLevelItem(other)
-            for h in sorted(undated, key=lambda x: (x["date"], x["title"].casefold()), reverse=True):
+        # Undated notes: each project with the notes filed under it, then everything else.
+        projects = sorted(
+            (h for h in undated if h["type"] == "project"),
+            key=lambda h: (h["state"] != "", h["title"].casefold()),
+        )
+        project_items = {}
+        if projects:
+            group = self._group_item("Projects", "layer-group")
+            tree.addTopLevelItem(group)
+            for h in projects:
                 item = self._note_item(h)
-                other.addChild(item)
+                group.addChild(item)
+                project_items[h["project_id"]] = item
                 if h["id"] == open_id:
                     current = item
+        rest = [h for h in undated if h["type"] != "project"]
+        other = None
+        for h in sorted(rest, key=lambda x: (x["date"], x["title"].casefold()), reverse=True):
+            parent = project_items.get(h["project_id"]) if h["project_id"] else None
+            if parent is None:
+                if other is None:
+                    other = self._group_item("Other notes", "folder-open")
+                    tree.addTopLevelItem(other)
+                parent = other
+            item = self._note_item(h)
+            parent.addChild(item)
+            if h["id"] == open_id:
+                current = item
         if tree.topLevelItemCount():
             tree.topLevelItem(0).setExpanded(True)
             if tree.topLevelItem(0).childCount():
@@ -626,6 +648,17 @@ class KnowledgePage:
             )
         )
         header.addWidget(pin)
+        read = button(
+            "Edit" if self.knowledge_reading else "Read",
+            self.toggle_note_reading,
+            "pen" if self.knowledge_reading else "book-open",
+        )
+        read.setToolTip(
+            "Show your notes as formatted text"
+            if not self.knowledge_reading
+            else "Go back to editing your notes"
+        )
+        header.addWidget(read)
         graph = button("Graph", lambda: self.open_graph(note_id), "project-diagram")
         graph.setToolTip("The notes linked with this one")
         header.addWidget(graph)
@@ -666,9 +699,12 @@ class KnowledgePage:
             body.addWidget(NoteText(note["generated"], self.knowledge_url))
         if note["generated"] or h["type"] not in KN.FREE_TYPES:
             body.addWidget(label("YOUR NOTES", "section"))
-        editor = self.note_editor_for(note_id, note["body"])
-        body.addWidget(editor)
-        if note["template"] and not note["body"].strip():
+        if self.knowledge_reading:
+            body.addWidget(self.note_reader_for(note["body"]))
+        else:
+            editor = self.note_editor_for(note_id, note["body"])
+            body.addWidget(editor)
+        if not self.knowledge_reading and note["template"] and not note["body"].strip():
             body.addWidget(
                 row(
                     button(
@@ -744,6 +780,32 @@ class KnowledgePage:
         editor.setPlaceholderText(PLACEHOLDER)
         editor.setMinimumHeight(120)
         return editor
+
+    def note_reader_for(self, text):
+        """The owner's text rendered for reading; a double click goes back to editing."""
+        if not text.strip():
+            empty = label("Nothing written yet. Choose Edit to write here.", "muted")
+            empty.setWordWrap(True)
+            return empty
+        brain = self.brain()
+        reader = NoteReader(
+            reading_markdown(text, brain.resolve),
+            self.knowledge_url,
+            picture=self.note_picture_path,
+        )
+        reader.mouseDoubleClickEvent = lambda _event: QTimer.singleShot(0, self.toggle_note_reading)
+        return reader
+
+    def note_picture_path(self, file_id):
+        try:
+            return self.store.file_copy(file_id)
+        except Exception:  # noqa: BLE001 - a missing picture shows as an empty space
+            return None
+
+    def toggle_note_reading(self):
+        self.flush_note_editors()
+        self.knowledge_reading = not self.knowledge_reading
+        QTimer.singleShot(0, self.refresh_page)
 
     def note_menu(self, note_id, h):
         menu = QMenu(self)
@@ -838,6 +900,8 @@ class KnowledgePage:
             self.open_note(unquote(url.toString()[5:]))
         elif scheme in ("http", "https", "mailto"):
             QDesktopServices.openUrl(url)
+        elif scheme == "file" and "/" not in url.path():
+            self.open_file(url.path())
 
     def knowledge_link(self, kind, target):
         """A link followed in the owner's text."""

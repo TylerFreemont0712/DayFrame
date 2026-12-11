@@ -14,7 +14,18 @@ import re
 from urllib.parse import unquote
 
 from PySide6.QtCore import QStringListModel, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextCursor
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QImage,
+    QSyntaxHighlighter,
+    QTextCharFormat,
+    QTextCursor,
+    QTextDocument,
+    QTextFrameFormat,
+    QTextTable,
+)
 from PySide6.QtWidgets import QCompleter, QPlainTextEdit, QTextBrowser
 
 from ...core import knowledge as KN
@@ -386,3 +397,68 @@ class NoteText(QTextBrowser):
         super().resizeEvent(event)
         if event.size().width() != event.oldSize().width():
             self._fit()
+
+
+def reading_markdown(text, resolve=None):
+    """The owner's text ready for the read view: [[links]] that resolve(title) finds become
+    note: links, the others plain text. Fenced code is left alone."""
+    out = []
+    fenced = False
+    for line in (text or "").split("\n"):
+        if KN.FENCE.match(line):
+            fenced = not fenced
+        if not fenced:
+
+            def link(m):
+                target = m.group(1).strip()
+                shown = (m.group(2) or target).strip()
+                note_id = resolve(target) if resolve else None
+                return KN.note_link(note_id, shown) if note_id else shown
+
+            line = KN.WIKILINK.sub(link, line)
+        out.append(line)
+    return "\n".join(out)
+
+
+class NoteReader(NoteText):
+    """The owner's text rendered for reading: headings, tables, task lists, quotes, code and the
+    pictures kept with the note (![name](file:<id>), loaded through picture(file_id) -> path)."""
+
+    def __init__(self, markdown="", open_url=None, picture=None, parent=None):
+        self.picture = picture
+        self._pictures = {}
+        super().__init__("", open_url, parent)
+        self.setObjectName("noteReader")
+        self.setAccessibleName("Your notes, read view")
+        self.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.document().setMarkdown(markdown, QTextDocument.MarkdownDialectGitHub)
+        self._style_tables()
+
+    def _style_tables(self):
+        # Markdown tables come in without borders, which makes wide tables hard to read.
+        line = self.palette().mid().color()
+        for frame in self.document().rootFrame().childFrames():
+            if isinstance(frame, QTextTable):
+                fmt = frame.format()
+                fmt.setBorder(1)
+                fmt.setBorderStyle(QTextFrameFormat.BorderStyle_Solid)
+                fmt.setBorderBrush(QBrush(line))
+                fmt.setCellPadding(4)
+                fmt.setCellSpacing(0)
+                fmt.setBorderCollapse(True)
+                frame.setFormat(fmt)
+
+    def loadResource(self, kind, url):
+        if kind == QTextDocument.ImageResource and url.scheme() == "file" and "/" not in url.path():
+            file_id = url.path()
+            if file_id not in self._pictures:
+                image = QImage()
+                path = self.picture(file_id) if self.picture else None
+                if path:
+                    image.load(str(path))
+                width = max(200, self.viewport().width() - 16)
+                if not image.isNull() and image.width() > width:
+                    image = image.scaledToWidth(width, Qt.SmoothTransformation)
+                self._pictures[file_id] = image
+            return self._pictures[file_id]
+        return super().loadResource(kind, url)
