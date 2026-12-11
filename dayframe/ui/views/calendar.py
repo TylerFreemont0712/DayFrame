@@ -147,7 +147,7 @@ class MonthGrid(QWidget):
         veil(p, self.rect())
         self.regions = []
         weeks = self.weeks()
-        items = P.items_between(self.window.data, weeks[0][0], weeks[-1][-1])
+        items = P.items_between(self.window.shown_data(), weeks[0][0], weeks[-1][-1])
         width = self.width() / 7
         font = QFont(self.font())
         font.setPointSizeF(max(7, font.pointSizeF() - 0.5))
@@ -234,7 +234,7 @@ class MonthGrid(QWidget):
     def mouseMoveEvent(self, event):
         for rect, day in self.regions:
             if rect.contains(event.position()):
-                items = P.day_items(self.window.data, day)
+                items = P.day_items(self.window.shown_data(), day)
                 self.setToolTip(
                     (
                         day
@@ -332,7 +332,7 @@ class UpcomingPanel(QWidget):
         self.list.setItemDelegate(UpcomingDelegate(self.list))
         self.list.setMinimumHeight(60)
         self.list.setMouseTracking(True)
-        items = P.upcoming(window.data, day, 20, False)
+        items = P.upcoming(window.shown_data(), day, 20, False)
         for entry in items:
             item = QListWidgetItem(entry["title"])
             item.setData(Qt.UserRole, entry)
@@ -758,7 +758,7 @@ class WeekCalendar(QWidget):
         self.gutter = max(
             43, metrics.horizontalAdvance("all day") + 12, metrics.horizontalAdvance("00:00") + 16
         )
-        self.items = P.items_between(window.data, self.start, self.start + timedelta(days=6))
+        self.items = P.items_between(window.shown_data(), self.start, self.start + timedelta(days=6))
         l = QVBoxLayout(self)
         l.setContentsMargins(0, 0, 0, 0)
         l.setSpacing(0)

@@ -218,10 +218,8 @@ class TodayPage:
     def home_tasks(self, layout, today):
         # Projects hidden from All projects stay off Home's lists too (Projects shown).
         hidden = self.hidden_projects()
-        data = self.data
+        data = self.shown_data()
         if hidden:
-            timer = next((x for x in data["timer"] if x["id"] == "active"), None) or {}
-            data = {**data, "ticket": self.shown_tickets(data["ticket"], keep=timer.get("ticket_id") or "")}
             count = "%d project%s hidden" % (len(hidden), "" if len(hidden) == 1 else "s")
             layout.addWidget(row(label(count, "muted"), None, ProjectFilterButton(self)))
         for title, group in P.home_groups(data, today):

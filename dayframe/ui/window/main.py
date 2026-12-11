@@ -82,7 +82,6 @@ class DayFrame(
         self.project_view = "Kanban"
         self.selected = None
         self.settings_section = "view"
-        self.filter_project = None
         self.filter_status = "all"
         self.filter_label = ""
         self.context_collapsed = False

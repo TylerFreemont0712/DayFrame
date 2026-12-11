@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from ...core import domain as D, planning as P, workcodes as WC
 from ..code_dialogs import confirm
+from ..project_filter import ProjectFilterButton
 from ..views.calendar import MiniMonth, UpcomingPanel, WeekCalendar
 from ..widgets import button, label, panel, row
 from .trash import plural
@@ -66,6 +67,8 @@ class CalendarPage:
                 % plural(past, "meeting or work event")
             )
             self.page_header.layout().addWidget(book)
+        # Deadlines and work blocks of unticked projects stay off the calendar.
+        self.page_header.layout().addWidget(ProjectFilterButton(self))
         self.page_header.layout().addWidget(
             button("Add event", lambda: self.quick_add("event", day=day), "plus", True)
         )

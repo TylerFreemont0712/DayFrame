@@ -25,6 +25,7 @@ from ..views.kanban import project_color, TicketList
 from ..views.project_map import ProjectMap, UnsortedList
 from ..dialogs import SectionDialog
 from ..link_dialogs import TicketPickerDialog
+from ..project_filter import ProjectFilterButton
 from ..status import add_status_icons, status_icon, status_label
 from ..theme import CURRENT as C, icon
 from ..widgets import ask_text, button, column, combo, FormDialog, label, panel, row, scroll
@@ -127,11 +128,13 @@ class ProjectsPage:
             self.refresh()
 
     def filtered_tickets(self):
+        # All tickets leave out the projects unticked under Projects shown.
+        hidden = self.hidden_projects()
         result = []
         for t in self.data["ticket"]:
             if t["archived"] or (self.project_id and t["project_id"] != self.project_id):
                 continue
-            if not self.project_id and self.filter_project and t["project_id"] != self.filter_project:
+            if not self.project_id and t["project_id"] in hidden:
                 continue
             if self.filter_status == "open" and t["status"] == "done":
                 continue
@@ -269,12 +272,7 @@ class ProjectsPage:
             legend.setWordWrap(True)
             self.work_layout.addWidget(legend)
             return
-        project_filter = combo(
-            [(None, "All projects")]
-            + [(p["id"], p["name"]) for p in self.data["project"] if not p["archived"]],
-            self.filter_project,
-        )
-        project_filter.setMaximumWidth(170)
+        project_filter = ProjectFilterButton(self)
         project_filter.setVisible(not self.project_id)
         status_filter = add_status_icons(
             combo(
@@ -287,9 +285,6 @@ class ProjectsPage:
         labels = sorted({v for t in self.data["ticket"] for v in t["labels"]})
         label_filter = combo([("", "Label: All")] + [(v, v) for v in labels], self.filter_label)
         label_filter.setMaximumWidth(140)
-        project_filter.currentIndexChanged.connect(
-            lambda: self.change_filter("filter_project", project_filter.currentData())
-        )
         status_filter.currentIndexChanged.connect(
             lambda: self.change_filter("filter_status", status_filter.currentData())
         )

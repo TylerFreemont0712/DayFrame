@@ -54,7 +54,6 @@ class SettingsPage:
         # Selections, filters, Undo and cached repository state all point at deleted records.
         self.selected = None
         self.project_id = None
-        self.filter_project = None
         self.filter_status = "all"
         self.filter_label = ""
         self.undo_action = None

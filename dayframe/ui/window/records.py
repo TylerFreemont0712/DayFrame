@@ -46,6 +46,21 @@ class RecordLookups:
             return list(tickets)
         return [t for t in tickets if t["project_id"] not in hidden or t["id"] == keep]
 
+    def shown_data(self):
+        """The snapshot without the tickets of hidden projects (the timer's ticket stays), for
+        planning views such as Home and the calendar. Kept until the data or the choice changes."""
+        hidden = self.hidden_projects()
+        if not hidden:
+            return self.data
+        timer = next((x for x in self.data["timer"] if x["id"] == "active"), None) or {}
+        key = (id(self.data), tuple(sorted(hidden)), timer.get("ticket_id") or "")
+        cached = self.__dict__.get("_shown_data")
+        if not cached or cached[0] != key or cached[1] is not self.data:
+            shown = {**self.data, "ticket": self.shown_tickets(self.data["ticket"], keep=key[2])}
+            cached = (key, self.data, shown)
+            self.__dict__["_shown_data"] = cached
+        return cached[2]
+
     def set_hidden_projects(self, project_ids):
         """Keep these projects' tickets out of "All projects" lists on this device."""
         known = {p["id"] for p in self.data["project"]}

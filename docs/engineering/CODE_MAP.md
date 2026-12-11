@@ -61,7 +61,7 @@ dayframe/
     ├── views/           self-contained painted widgets
     ├── dialogs.py       Add (AddDialog: one Type list for tickets and events, Details and Advanced tabs, codes), SectionDialog, ConflictDialog, ClearWorkspaceDialog
     ├── book_dialog.py   BookWorkDialog: check each event's or work block's PJCD and 業務CD (best guesses for unset ones) before putting them on the timesheet
-    ├── project_filter.py ProjectFilterButton: the Projects shown menu that hides projects' tickets from All projects lists on this device
+    ├── project_filter.py ProjectFilterButton: the Projects shown check-box menu that leaves projects' tickets off Today, All tickets, Tickets and the calendar on this device
     ├── code_dialogs.py  Code page dialogs: RepoDialog, CommitDialog, SwitchDialog, GitHub forms, confirm()
     ├── link_dialogs.py  LinkChoiceDialog (the link chosen after a Map link drag) and TicketPickerDialog
     ├── ticket_editor.py TicketEditor (every editable ticket field) and TicketEditDialog

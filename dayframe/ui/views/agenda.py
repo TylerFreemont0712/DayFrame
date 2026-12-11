@@ -26,7 +26,7 @@ class Agenda(QWidget):
         p.setFont(QApplication.font())
         veil(p, self.rect())
         self.regions = []
-        items = [x for x in P.day_items(self.window.data, self.day) if not x["all_day"]]
+        items = [x for x in P.day_items(self.window.shown_data(), self.day) if not x["all_day"]]
         first = min([9] + [x["start_min"] // 60 for x in items])
         last = max([19] + [(x["end_min"] + 59) // 60 for x in items])
         left, top = max(43, p.fontMetrics().horizontalAdvance("00:00") + 10), 12

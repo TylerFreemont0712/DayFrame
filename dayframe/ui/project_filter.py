@@ -1,7 +1,8 @@
-"""The Projects shown drop-down: which projects' tickets "All projects" lists include.
+"""The Projects shown drop-down: check boxes for the projects whose tickets the pages show.
 
-A device preference (hiddenProjects) keeps, say, personal tool projects out of the work lists on
-Tickets and Home. Choosing such a project by name still shows its tickets.
+A device preference (hiddenProjects) keeps, say, personal tool projects out of Home, the All
+tickets board and table on Projects, the Tickets lists and the calendar's deadlines and work
+blocks. Choosing such a project by name still shows its tickets.
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ class StayOpenMenu(QMenu):
 
 
 class ProjectFilterButton(QToolButton):
-    """Projects shown ▾: check the projects whose tickets "All projects" lists include."""
+    """Projects shown ▾: check the projects whose tickets the pages show."""
 
     def __init__(self, window):
         super().__init__()
@@ -52,7 +53,7 @@ class ProjectFilterButton(QToolButton):
         self.actions_ = {}
         projects = [p for p in window.data["project"] if not p["archived"]]
         hidden = window.hidden_projects()
-        title = self.menu_.addAction("Tickets shown in All projects")
+        title = self.menu_.addAction("Projects shown")
         title.setEnabled(False)
         for p in projects:
             action = self.menu_.addAction(p["name"])
@@ -65,8 +66,8 @@ class ProjectFilterButton(QToolButton):
         self.setText("Projects: all" if not count else "Projects: %d hidden" % count)
         self.setIcon(icon("eye-slash" if count else "eye"))
         self.setToolTip(
-            "Choose which projects' tickets show under All projects on Tickets and Home. "
-            "Picking a project in the list still shows its tickets."
+            "Untick projects to leave their tickets off Today, All tickets, Tickets and the calendar. "
+            "Opening a project by name still shows its tickets."
         )
 
     def chosen(self):

@@ -245,6 +245,15 @@ class BookingWindowTests(unittest.TestCase):
         kept = {t["id"] for t in self.w.shown_tickets(self.w.data["ticket"], keep=mine["id"])}
         self.assertIn(mine["id"], kept)
         self.assertEqual(ProjectFilterButton(self.w).text(), "Projects: 1 hidden")
+        # The All tickets board and the calendar leave the project out too; opening the project
+        # by name still shows its tickets.
+        self.w.project_id = None
+        mine_and_job = {mine["id"], job["id"]}
+        self.assertEqual({t["id"] for t in self.w.filtered_tickets()} & mine_and_job, {job["id"]})
+        self.assertEqual({t["id"] for t in self.w.shown_data()["ticket"]} & mine_and_job, {job["id"]})
+        self.w.project_id = tools["id"]
+        self.assertIn(mine["id"], {t["id"] for t in self.w.filtered_tickets()})
+        self.w.project_id = None
         # Unknown ids are dropped; showing every project clears the list.
         self.w.set_hidden_projects([tools["id"], "gone"])
         self.assertEqual(self.s.settings()["hiddenProjects"], [tools["id"]])

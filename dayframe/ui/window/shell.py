@@ -292,7 +292,7 @@ class ShellMixin:
             return
         kind = self.quick_type.currentData()
         projects = [p for p in self.data["project"] if not p["archived"]]
-        project_id = self.project_id or self.filter_project
+        project_id = self.project_id
         if kind == "ticket" and (not projects or (not project_id and len(projects) > 1)):
             if self.quick_add(kind, title=title, project_id=project_id):
                 self.quick_input.clear()
