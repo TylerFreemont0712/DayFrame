@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- Double-clicking a column or bar on the Tickets overview lists the tickets behind it in the table under the charts; Show all clears the list.
-- Ukiyo-e's pages, the Tickets Current view, the calendar and Home's blocks sit in solid background windows with ink outlines, and their paper is more opaque. Home's blocks no longer have dividers to drag.
+## 0.9.6 — 2026-12-11
 
 - Ukiyo-e's Assistant paper is only as wide as its message box, so the print shows at the sides. Fields sit flush in the boxes they are in, and panels, headers and the Coding banner have a darker ink outline.
+- Ukiyo-e's pages, the Tickets Current view, the calendar and Home's blocks sit in solid background windows with ink outlines, and their paper is more opaque. Home's blocks no longer have dividers to drag.
+- Double-clicking a column or bar on the Tickets overview lists the tickets behind it in the table under the charts; Show all clears the list.
 
 ## 0.9.5 — 2026-12-11
 
