@@ -31,6 +31,7 @@ from . import filetext as F
 from . import llm
 from . import ocr as OCR
 from . import pdfpages as PP
+from . import skills as SK
 from . import trace as T
 from . import web as WEB
 
@@ -174,6 +175,7 @@ TOOL_VERBS = {
     "search_code": "Searching the code",
     "git_info": "Asking git",
     "take_screenshot": "Taking a screenshot",
+    "use_skill": "Reading a skill",
 }
 
 
@@ -242,8 +244,13 @@ class Context:
         code=None,
         auto=(),
         camera=None,
+        skills=(),
     ):
         self.data = snapshot
+        # Skills (D-129): every one found, and the few that fit the owner's request, which the
+        # system message names.
+        self.skills = list(skills)
+        self.suggested = []
         # The tools whose proposals are saved without asking (AUTO_TOOLS when the owner allows it).
         self.auto = frozenset(auto)
         # Takes screenshots (D-128): take(what, number) gives {"picture": an attachment-sized
@@ -3270,6 +3277,72 @@ def _with(files):
     return " (with %d picture%s)" % (len(files), "" if len(files) == 1 else "s") if files else ""
 
 
+# Skills (D-129) -------------------------------------------------------------------------
+
+
+@tool(
+    "use_skill",
+    "Read a skill: instructions for doing one kind of work well, such as writing notes or making a "
+    "presentation. Read the skill before doing work it covers, then follow it. Name a skill to read "
+    "its instructions (long ones come in pieces; next_offset continues), add file to read one of "
+    "its reference files, or give a few words to find skills.",
+    {
+        "skill": {"type": "string", "description": "A skill's name, or words to look for"},
+        "file": {"type": "string", "description": "One of the skill's files, such as references/guide.md"},
+        "offset": {"type": "integer"},
+    },
+    ("skill",),
+)
+def use_skill(ctx, args):
+    if not ctx.skills:
+        raise ToolError(
+            "No skills are set up. The owner adds them in Settings > Integrations > Local AI > Skills."
+        )
+    skill = SK.named(ctx.skills, args.get("skill"))
+    if skill is None:
+        found = SK.relevant(ctx.skills, [str(args.get("skill") or "")], 5)
+        if not found:
+            names = [s["name"] for s in ctx.skills][:30]
+            return {"found": 0, "skills": names, "hint": "use_skill with one of these names reads it"}
+        return {
+            "found": len(found),
+            "skills": [SK.brief(s) for s in found],
+            "hint": "use_skill with one of these names reads it",
+        }
+    try:
+        return SK.read(skill, args.get("file") or "", args.get("offset") or 0)
+    except (SK.SkillError, OSError) as exc:
+        raise ToolError(str(exc)) from None
+
+
+def used_skills(history):
+    """The skills this conversation has read, from its tool calls."""
+    names = []
+    for message in history:
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") or {}
+            if function.get("name") != "use_skill":
+                continue
+            try:
+                name = json.loads(function.get("arguments") or "{}").get("skill")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(name, str) and name.strip().casefold() not in names:
+                names.append(name.strip().casefold())
+    return names
+
+
+def owner_texts(history, count=3):
+    """The latest owner messages, newest first."""
+    texts = []
+    for message in reversed(history):
+        if message.get("role") == "user" and isinstance(message.get("content"), str):
+            texts.append(message["content"])
+            if len(texts) == count:
+                break
+    return texts
+
+
 # Modes ------------------------------------------------------------------------------------
 
 # A conversation's mode picks what the model is told to focus on and which tools it is sent.
@@ -3494,11 +3567,11 @@ MODES["code"] = {
 }
 
 
-# Every mode can read and write Knowledge and take screenshots (D-128); answer() leaves out
-# the ones an answer cannot use (Knowledge or screenshots not allowed).
+# Every mode can read and write Knowledge, take screenshots (D-128) and read skills (D-129);
+# answer() leaves out the ones an answer cannot use (not allowed, or no skills).
 for _mode in MODES.values():
     if _mode["tools"] is not None:
-        _mode["tools"] = tuple(dict.fromkeys(_mode["tools"] + NOTE_TOOLS + ("take_screenshot",)))
+        _mode["tools"] = tuple(dict.fromkeys(_mode["tools"] + NOTE_TOOLS + ("take_screenshot", "use_skill")))
 
 
 def mode_of(chat):
@@ -3560,6 +3633,13 @@ def activity_line(name, arguments, output):
         )
     if name == "view_image":
         return "Looked at " + output.get("image", "an image")
+    if name == "use_skill":
+        if "text" in output:
+            return "Read the skill %s%s" % (
+                output.get("skill", ""),
+                " › " + output["file"] if output.get("file") else "",
+            )
+        return "Looked for skills (%d found)" % output.get("found", 0)
     if name == "take_screenshot":
         return "Took a screenshot of " + (
             "DayFrame's window" if arguments.get("of") == "window" else "screen %s" % output.get("screen", 1)
@@ -3676,6 +3756,18 @@ def system_message(ctx, notes=""):
         )
     elif ctx.vision:
         text += "\n- write_note and add_comment can keep images you looked at as pictures."
+    if ctx.skills:
+        text += (
+            "\n- Skills are instructions for doing particular kinds of work well. When a request is that "
+            "kind of work, read the skill with use_skill first and follow it; read a skill's other files "
+            "only when its instructions point to them."
+        )
+        if ctx.suggested:
+            text += " Skills that may fit this request:" + "".join(
+                "\n  - %(name)s: %(description)s" % SK.brief(s) for s in ctx.suggested
+            )
+        else:
+            text += " use_skill with a few words finds one (%d set up)." % len(ctx.skills)
     return {"role": "system", "content": text + ("\n" + notes if notes else "")}
 
 
@@ -3748,14 +3840,16 @@ def answer(
     rounds=MAX_ROUNDS,
     auto=(),
     camera=None,
+    skills=(),
 ):
     """Run the model until it answers the latest owner message. knowledge (a knowledge.Reader)
     lets it search and read Knowledge; files (see Context) lets it read the files on tickets,
     vision says the model reads the images view_image shows it, web (a web.Web) lets it
     search the web and read public pages, ocr (an ocr.Reader) reads scanned PDF pages, and code
     (a coding.Folder) is the folder a coding conversation works in. rounds caps the tool rounds.
-    auto names the tools whose changes are saved without asking (see AUTO_TOOLS) and camera
-    takes screenshots (see Context).
+    auto names the tools whose changes are saved without asking (see AUTO_TOOLS), camera
+    takes screenshots (see Context) and skills are the skills found (skills.find); only the few
+    that fit the request are named to the model.
 
     history ends with that message. Returns {"messages": the new assistant and tool messages,
     "proposals", "activity", "reply", "outcome", "run": the run's record}. The answer is
@@ -3765,7 +3859,9 @@ def answer(
     """
     trace = trace or Trace()
     trace.client = client
-    ctx = Context(snapshot, now_ms, knowledge, files, vision, web, ocr, code, auto, camera)
+    ctx = Context(snapshot, now_ms, knowledge, files, vision, web, ocr, code, auto, camera, skills)
+    if ctx.skills:
+        ctx.suggested = SK.relevant(ctx.skills, owner_texts(history), used=used_skills(history))
     names = [
         n
         for n in (tools or list(TOOLS))
@@ -3774,6 +3870,7 @@ def answer(
         and (web is not None or n not in WEB_TOOLS)
         and (code is not None or n not in CODE_TOOLS)
         and (camera is not None or n != "take_screenshot")
+        and (ctx.skills or n != "use_skill")
     ]
     tool_list = schemas(names)
     system = system_message(ctx, notes)

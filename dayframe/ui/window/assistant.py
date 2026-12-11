@@ -58,6 +58,7 @@ from ...integrations import llm
 from ...integrations import trace as T
 from ...integrations import ocr as OCR
 from ...integrations import pdfpages as PP
+from ...integrations import skills as SK
 from ...integrations import web as WEB
 from ..theme import CURRENT, icon
 from ..labels import FlowLayout
@@ -2229,6 +2230,7 @@ class AssistantPage:
         rounds = A.MODES[mode].get("rounds", A.MAX_ROUNDS)
         auto = A.AUTO_TOOLS if settings["aiAutoApply"] else ()
         camera = self.screen_camera() if settings["aiScreenshots"] else None
+        skill_folders = self.skill_folders() if settings["aiSkills"] else []
         web_setup = (
             (settings["aiSearchEngine"], settings["aiSearchUrl"], self.store.account["id"])
             if settings["aiWeb"]
@@ -2244,6 +2246,9 @@ class AssistantPage:
                     # Looking at the folder runs git, so it happens here rather than on the GUI thread.
                     code = CG.Folder(code_folder)
                     run_notes = A.code_notes(code) + "\n\n" + notes
+                # Skills are looked for again for each answer, so a skill dropped into the
+                # folder works at once; only their front matter is read here (D-129).
+                skills = SK.find(skill_folders) if skill_folders else []
                 web = None
                 if web_setup:
                     engine, searx, account = web_setup
@@ -2289,6 +2294,7 @@ class AssistantPage:
                     rounds=rounds,
                     auto=auto,
                     camera=camera,
+                    skills=skills,
                 )
                 return {**result, **found}
             except (llm.Aborted, A.Cancelled):
@@ -2305,6 +2311,14 @@ class AssistantPage:
             timer.timeout.connect(self.follow_answer)
         timer.start(FOLLOW_EVERY)
         self.refresh_page()
+
+    def skills_folder(self):
+        """The profile's own skills folder (D-129), beside the database and outside backups."""
+        return Path(self.store.root) / "skills"
+
+    def skill_folders(self):
+        """Where skills come from: DayFrame's own, then the owner's, which win on a name."""
+        return [(SK.builtin_folder(), "DayFrame"), (self.skills_folder(), "yours")]
 
     def screen_camera(self):
         camera = self.__dict__.get("_camera")

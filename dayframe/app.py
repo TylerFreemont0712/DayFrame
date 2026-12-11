@@ -15,6 +15,7 @@ from .ui.window import DayFrame
 from .ui.dialogs import AddDialog
 from .ui.theme import apply_theme
 from .core.palettes import THEME_ORDER
+from .integrations import skills as SK
 from . import __version__
 
 
@@ -264,6 +265,10 @@ def main():
                 if not window.knowledge_search(selected["title"]):
                     raise RuntimeError("Knowledge search found nothing for a ticket's title.")
                 window.close_knowledge()
+                # The local AI's built-in skills are packaged files (D-129).
+                skills = {s["name"] for s in SK.find(window.skill_folders())}
+                if not {"knowledge-notes", "presentations"} <= skills:
+                    raise RuntimeError("The built-in skills are missing; found: " + ", ".join(sorted(skills)))
                 for theme in ("graphite", "terminal"):
                     window.store.settings({"theme": theme})
                     apply_theme(window.store.settings())

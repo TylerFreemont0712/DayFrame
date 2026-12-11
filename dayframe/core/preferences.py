@@ -85,6 +85,9 @@ DEFAULTS = {
     # this computer's screen. Deleting, time, the timesheet and commands always wait.
     "aiAutoApply": True,
     "aiScreenshots": True,
+    # Skills (D-129): whether the assistant reads the skills DayFrame ships and those in the
+    # profile's skills folder.
+    "aiSkills": True,
     # Translation (Settings > Integrations, D-096): LocForge's folder and workspace on this
     # computer, and the name LocForge records for the owner ("" = human:<user name>).
     "locforgeFolder": "",
@@ -265,7 +268,7 @@ def validate(patch):
         raise ValueError("Invalid thinking level.")
     if "aiThinkingDisplay" in patch and patch["aiThinkingDisplay"] not in dict(AI_DISPLAYS):
         raise ValueError("Invalid thinking display.")
-    for key in ("aiKeepThinking", "aiInspector", "aiWeb", "aiAutoApply", "aiScreenshots"):
+    for key in ("aiKeepThinking", "aiInspector", "aiWeb", "aiAutoApply", "aiScreenshots", "aiSkills"):
         if key in patch and not isinstance(patch[key], bool):
             raise ValueError("Invalid local AI switch.")
     if "aiSearchEngine" in patch and patch["aiSearchEngine"] not in AI_SEARCH_ENGINES:

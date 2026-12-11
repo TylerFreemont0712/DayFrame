@@ -34,6 +34,7 @@ from ...integrations import llm
 from ...integrations import trace as T
 from ...integrations import locforge as LF
 from ...integrations import outlook as OL
+from ...integrations import skills as SK
 from ...integrations import web as WEB
 from ...core import preferences as PREFS
 from ...core import receipts as RC
@@ -1178,6 +1179,7 @@ class SettingsPanel(QWidget):
         )
         self.build_ai_thinking(body)
         self.build_ai_permissions(body)
+        self.build_ai_skills(body)
         self.build_ai_web(body)
 
     def build_ai_permissions(self, body):
@@ -1201,6 +1203,51 @@ class SettingsPanel(QWidget):
         body.addWidget(
             row(button("Apply assistant permissions", self.apply_ai_permissions, "check", True), None)
         )
+
+    def build_ai_skills(self, body):
+        """Skills (D-129): on or off, the folder they come from and the ones found there."""
+        settings = self.window.data["settings"]
+        layout, form = self.form(body, "Assistant skills")
+        used = self.field(form, "", "aiSkills", QCheckBox("Let the assistant use skills"))
+        used.setChecked(settings["aiSkills"])
+        found = SK.find(self.window.skill_folders())
+        names = label(
+            ", ".join(s["name"] + ("" if s["source"] == "DayFrame" else " (yours)") for s in found)
+            or "No skills found.",
+        )
+        names.setObjectName("aiSkillNames")
+        names.setWordWrap(True)
+        form.addRow("Skills", names)
+        layout.addWidget(
+            label(
+                "A skill is a folder holding a SKILL.md, in the Agent Skills format: a name and a "
+                "description at the top, then instructions, with any reference files beside it. Add "
+                "your own, or skills from others, to the skills folder; one with the same name as "
+                "DayFrame's replaces it. Each answer is told only the names and descriptions of the "
+                "few skills that fit what you asked, and the assistant reads a skill's instructions "
+                "only when it needs them, so skills cost little room. Scripts in skills are not run.",
+                "muted",
+            )
+        )
+        body.addWidget(
+            row(
+                button("Apply skills settings", self.apply_ai_skills, "check", True),
+                button("Open skills folder", self.open_skills_folder, "folder-open"),
+                None,
+            )
+        )
+
+    def apply_ai_skills(self):
+        self.save_preferences({"aiSkills": self.fields["aiSkills"].isChecked()})
+
+    def open_skills_folder(self):
+        folder = self.window.skills_folder()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            self.window.toast.setText("The skills folder could not be made: " + str(exc))
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder.resolve())))
 
     def apply_ai_permissions(self):
         self.save_preferences(

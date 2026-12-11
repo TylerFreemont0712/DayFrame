@@ -2424,6 +2424,9 @@ class WindowTests(unittest.TestCase):
         sent = json.dumps(self.fake.requests[0]["tools"])
         self.assertIn("take_screenshot", sent)
         self.assertIn('"pictures"', sent)
+        # DayFrame's own skills reach the answer (D-129), named only when they fit the request.
+        self.assertIn('"use_skill"', sent)
+        self.assertNotIn("presentations:", self.fake.requests[0]["messages"][0]["content"])
         statuses = [(p["tool"], p["status"]) for p in chat["proposals"]]
         self.assertEqual(
             statuses,
@@ -2459,8 +2462,8 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.s.read("post", comment["record_id"])["archived"], 1)
         self.assertEqual([p["status"] for p in chat["proposals"]][:3], ["undone"] * 3)
 
-        # Turned off, screenshots are not offered and every change waits.
-        self.s.settings({"aiAutoApply": False, "aiScreenshots": False})
+        # Turned off, screenshots and skills are not offered and every change waits.
+        self.s.settings({"aiAutoApply": False, "aiScreenshots": False, "aiSkills": False})
         self.w.refresh()
         self.fake.script = [
             {"tool_calls": [("update_ticket", {"ticket": key, "priority": "low"})]},
@@ -2468,7 +2471,9 @@ class WindowTests(unittest.TestCase):
         ]
         self.w.send_assistant("Lower it")
         self.wait(lambda: self.w.assistant_job is None)
-        self.assertNotIn("take_screenshot", [t["function"]["name"] for t in self.fake.requests[-1]["tools"]])
+        offered = [t["function"]["name"] for t in self.fake.requests[-1]["tools"]]
+        self.assertNotIn("take_screenshot", offered)
+        self.assertNotIn("use_skill", offered)
         self.assertEqual(chat["proposals"][-1]["status"], "pending")
         self.assertEqual(self.s.read("ticket", self.report["id"])["priority"], "medium")
 

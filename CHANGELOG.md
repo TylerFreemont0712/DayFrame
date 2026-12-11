@@ -4,6 +4,7 @@
 
 - The local AI can use up to 24 tools in one answer instead of 8, and when it runs out it says what is left and offers Continue. Every conversation mode can now read and write notes in Knowledge.
 - The local AI makes notes, tickets, comments, events and work blocks itself when its answer ends, each with Undo (Ctrl+Z undoes all of them); deleting, time, the timesheet, codes, the timer and commands still wait for your Apply. Settings > Integrations > Local AI > What the assistant may do turns this off.
+- The local AI has skills: instructions for doing a kind of work well, which it reads only when a request needs them, so they take little room. DayFrame comes with one for writing notes (meetings, decisions, checklists, links, tags) and one for presentations (a storyline, one point per slide, speaker notes, Marp slides that export to PowerPoint or PDF). Add your own or others' in the Agent Skills format with Settings > Integrations > Local AI > Assistant skills > Open skills folder.
 - The local AI can take a screenshot of your screen (DayFrame steps aside for it) or of DayFrame's window, look at it with a model that reads images, and put screenshots and images it looked at into notes and comments.
 
 ## 0.10.0 — 2026-12-11
