@@ -1,9 +1,12 @@
 """Focused settings pages with a shared category menu."""
 
+import json
+import sys
 import time
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QSize, QTime, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QWidget,
     QHBoxLayout,
@@ -127,6 +130,20 @@ def write_field(widget, value):
         widget.setValue(value)
     else:
         widget.setText(value)
+
+
+def mcp_command(root):
+    """The command that starts DayFrame's MCP server for this profile, and the folder holding
+    the dayframe package, which Python must be able to import it from."""
+    python = sys.executable
+    if getattr(sys, "frozen", False):
+        python = "python"
+    checkout = str(Path(__file__).resolve().parents[3])
+    return [python, "-m", "dayframe.notes_mcp", "--data-dir", str(root)], checkout
+
+
+def quoted(part):
+    return '"' + part + '"' if " " in part else part
 
 
 class SettingsPanel(QWidget):
@@ -826,7 +843,7 @@ class SettingsPanel(QWidget):
             self.build_outlook(body)
         self.build_receipts(body)
         self.build_translation(body)
-        self.build_notes(body)
+        self.build_knowledge(body)
         self.build_local_ai(body)
 
     def build_outlook(self, body):
@@ -978,54 +995,70 @@ class SettingsPanel(QWidget):
             )
         )
 
-    def build_notes(self, body):
+    def build_knowledge(self, body):
+        """Knowledge (D-120 to D-127): what the local AI may read, which tags make a note private,
+        the one-time import of a Markdown folder, and how Claude reaches the notes."""
         settings = self.window.data["settings"]
-        layout, form = self.form(body, "Notes")
-        vault = QLineEdit(settings["notesVault"])
-        vault.setPlaceholderText("The Obsidian vault folder (the one with .obsidian in it)")
-        vault.setAccessibleName("Notes vault")
-        self.fields["notesVault"] = vault
-        form.addRow(
-            "Vault",
-            row(vault, button("Browse…", lambda: self.browse_folder(vault, "notes vault"), "folder-open")),
+        layout, form = self.form(body, "Knowledge")
+        reads = self.field(
+            form,
+            "",
+            "notesAssistant",
+            QCheckBox("Let the local AI read Knowledge (private notes too)"),
         )
-        exclude = QLineEdit(", ".join(settings["notesExclude"]))
-        exclude.setPlaceholderText("Folder names or paths, separated by commas")
-        exclude.setAccessibleName("Folders to leave out")
-        self.fields["notesExclude"] = exclude
-        form.addRow("Leave out", exclude)
-        folder = self.field(form, "DayFrame's folder", "notesFolder", QLineEdit(settings["notesFolder"]))
-        folder.setPlaceholderText("DayFrame")
-        reads = self.field(form, "", "notesAssistant", QCheckBox("Let the local AI search and read notes"))
         reads.setChecked(settings["notesAssistant"])
-        auto = self.field(form, "", "notesAuto", QCheckBox("Save a note when a ticket is finished"))
-        auto.setChecked(settings["notesAuto"])
+        private = QLineEdit(", ".join(settings["knowledgePrivateTags"]))
+        private.setPlaceholderText("private")
+        private.setAccessibleName("Private tags")
+        private.setToolTip("Notes with one of these tags are private: Claude never sees them.")
+        self.fields["knowledgePrivateTags"] = private
+        form.addRow("Private tags", private)
+        command, checkout = mcp_command(self.window.store.root)
         for text in (
-            "The Notes page shows the vault's notes, and tickets can be saved to it or found in it. "
-            "DayFrame writes new notes, and finished tickets when asked, in its own folder; it never "
-            "moves or renames your notes.",
-            "Dot folders, .obsidian and .trash, anything named like password, secret or credential, "
-            "and the folders left out above are never indexed, shown or sent to the local AI. The "
-            "search index is kept in the DayFrame profile on this device, not in the vault.",
-            "Other tools can search the same notes through DayFrame's notes server: "
-            "python -m dayframe.notes_mcp --vault <folder> (see SPEC NOTES-04).",
+            "Every ticket, meeting, working day, week, month, project and person has a note in "
+            "Knowledge that DayFrame keeps up to date; your own text sits under it.",
+            "Claude reads Knowledge through DayFrame's MCP server, without private notes and without "
+            "text that looks like a password or key. Add it to Claude Code or Claude Desktop with "
+            "the command below; it only reads, and works while DayFrame is open or closed.",
         ):
             note = label(text, "muted")
             note.setWordWrap(True)
             layout.addWidget(note)
-        body.addWidget(row(button("Apply notes settings", self.apply_notes, "check", True), None))
+        shown = QLineEdit(" ".join(quoted(part) for part in command) + "   (PYTHONPATH=" + checkout + ")")
+        shown.setReadOnly(True)
+        shown.setAccessibleName("MCP server command")
+        layout.addWidget(shown)
+        if getattr(sys, "frozen", False):
+            note = label(
+                "The server runs from a source checkout of DayFrame with its Python, not from the "
+                "packaged program.",
+                "warning",
+            )
+            note.setWordWrap(True)
+            layout.addWidget(note)
+        layout.addWidget(
+            row(
+                button("Copy Claude setup", lambda: self.copy_mcp_setup(command, checkout), "copy"),
+                button("Import a Markdown folder…", self.window.import_markdown_folder, "file-import"),
+                None,
+            )
+        )
+        body.addWidget(row(button("Apply Knowledge settings", self.apply_knowledge, "check", True), None))
 
-    def apply_notes(self):
-        names = [" ".join(n.split()) for n in self.fields["notesExclude"].text().split(",")]
+    def apply_knowledge(self):
+        tags = [t.strip().lstrip("#") for t in self.fields["knowledgePrivateTags"].text().split(",")]
         self.save_preferences(
             {
-                "notesVault": self.fields["notesVault"].text().strip(),
-                "notesExclude": [n for n in names if n][:50],
-                "notesFolder": self.fields["notesFolder"].text().strip().strip("/\\") or "DayFrame",
                 "notesAssistant": self.fields["notesAssistant"].isChecked(),
-                "notesAuto": self.fields["notesAuto"].isChecked(),
+                "knowledgePrivateTags": [t for t in dict.fromkeys(tags) if t][:20],
             }
         )
+
+    def copy_mcp_setup(self, command, checkout):
+        server = {"command": command[0], "args": command[1:], "env": {"PYTHONPATH": checkout}}
+        setup = {"mcpServers": {"dayframe": server}}
+        QGuiApplication.clipboard().setText(json.dumps(setup, indent=2))
+        self.window.toast.setText("Copied the MCP server setup for Claude")
 
     def browse_folder(self, edit, title):
         folder = QFileDialog.getExistingDirectory(

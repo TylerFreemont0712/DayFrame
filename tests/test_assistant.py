@@ -2582,10 +2582,9 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: self.w.assistant_job is None)
         sent = self.fake.requests[-1]
         names = [t["function"]["name"] for t in sent["tools"]]
-        # Without a notes vault the notes tools are left out.
-        self.assertEqual(
-            names, [n for n in A.mode_tools("translation") if n not in A.NOTE_TOOLS and n != "view_image"]
-        )
+        # Knowledge is open to the local AI by default, so its tools stay; a model that does
+        # not read images gets no view_image.
+        self.assertEqual(names, [n for n in A.mode_tools("translation") if n != "view_image"])
         self.assertIn("Mode: translation", sent["messages"][0]["content"])
         # A new chat starts in the same mode.
         self.w.new_assistant_chat()

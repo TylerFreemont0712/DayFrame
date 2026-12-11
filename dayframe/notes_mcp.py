@@ -1,15 +1,16 @@
-"""Notes server for other tools: ``python -m dayframe.notes_mcp --vault FOLDER``.
+"""Knowledge for Claude and other MCP clients: ``python -m dayframe.notes_mcp`` (D-125).
 
-A Model Context Protocol server over standard input and output (one JSON-RPC 2.0 message
-per line), so an MCP client such as Claude Code or Claude Desktop can search and read the
-same Obsidian vault the Notes page and the local AI use, with the same private-folder rules
-and the same small, bounded results. It writes only with --allow-write, and then only new
-notes and additions in DayFrame's folder. No Qt and no DayFrame database: it reads the vault
-and keeps its own search index.
+A Model Context Protocol server over standard input and output (one JSON-RPC 2.0 message per
+line). It opens DayFrame's database read-only, never migrating or writing it, and serves the
+Brain without private notes (marked private, or tagged with a private tag) and with anything
+that looks like a password or key hidden, plus today's state, tickets, the calendar and time
+reports read-only. Results stay short on purpose: snippets, one section or a bounded piece.
+No Qt; it works whether the DayFrame window is open or not.
 
-Example client entry:
+Example client entry (Settings > Integrations > Knowledge copies one):
     {"command": "<checkout>/.venv/Scripts/python.exe",
-     "args": ["-m", "dayframe.notes_mcp", "--vault", "<vault folder>"]}
+     "args": ["-m", "dayframe.notes_mcp", "--data-dir", "<profile folder>"],
+     "env": {"PYTHONPATH": "<checkout>"}}
 """
 
 from __future__ import annotations
@@ -21,21 +22,30 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .integrations import notes as N
+from .core import knowledge as KN
+from .data import knowledge as KD
+from .data.store import Store
+from .integrations import assistant as A
 
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MAX_RESULT_CHARS = 16000
+INDEX_FILE = "knowledge-index-mcp.db"
+NOTE_TYPES = ", ".join(KN.TYPE_NAMES)
+# Read-only tools of the local assistant that Claude may use as they are.
+LIVE_TOOLS = ("overview", "find_tickets", "get_ticket", "calendar", "time_report")
+READ_ONLY = {"readOnlyHint": True}
 
-TOOLS = [
+NOTE_TOOLS = [
     {
         "name": "search_notes",
-        "description": "Search the owner's notes (an Obsidian vault) for words or a phrase, in any "
-        "language. Returns short snippets with each note's path and heading; read_note reads more.",
+        "description": "Search Knowledge, the owner's notes in DayFrame, for words or a phrase in any "
+        "language. Every ticket, meeting, working day, week, month, project and person has a note, "
+        "so this also finds what happened when. Returns short snippets; read_note reads more.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
-                "folder": {"type": "string", "description": "Only notes in this vault folder"},
+                "type": {"type": "string", "description": "Only notes of this type: " + NOTE_TYPES},
                 "limit": {
                     "type": "integer",
                     "description": "At most this many results (default 8, up to 20)",
@@ -43,114 +53,145 @@ TOOLS = [
             },
             "required": ["query"],
         },
-        "annotations": {"readOnlyHint": True},
+        "annotations": READ_ONLY,
     },
     {
         "name": "read_note",
-        "description": "Read part of a note: one section by heading, or the text from an offset. "
-        "Long notes come in pieces; next_offset continues where a piece ended.",
+        "description": "Read part of a note: one section by heading, or the text from an offset. A "
+        "note is named by its id, its title, a ticket key, a date (2026-12-11 is that day's note), a "
+        "month (2026-12), or a person's or project's name. Long notes come in pieces; next_offset "
+        "continues where a piece ended.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "note": {"type": "string", "description": "The note's path or name"},
+                "note": {"type": "string"},
                 "section": {"type": "string", "description": "A heading in the note"},
                 "offset": {"type": "integer"},
                 "max_chars": {"type": "integer", "description": "Up to 12000 (default 3000)"},
             },
             "required": ["note"],
         },
-        "annotations": {"readOnlyHint": True},
+        "annotations": READ_ONLY,
     },
     {
         "name": "list_notes",
-        "description": "List notes and folders in the vault, by path or the most recently changed first.",
+        "description": "List notes by type, tag, project and date range, newest first. Without any of "
+        "them it says how many notes there are of each type and lists the folders and the most used tags.",
         "inputSchema": {
             "type": "object",
-            "properties": {"folder": {"type": "string"}, "recent": {"type": "boolean"}},
+            "properties": {
+                "type": {"type": "string", "description": NOTE_TYPES},
+                "tag": {"type": "string", "description": "A tag, without #"},
+                "project": {"type": "string", "description": "A project's name or key"},
+                "since": {"type": "string", "description": "YYYY-MM-DD"},
+                "until": {"type": "string", "description": "YYYY-MM-DD"},
+                "limit": {"type": "integer", "description": "Up to 200 (default 40)"},
+            },
         },
-        "annotations": {"readOnlyHint": True},
+        "annotations": READ_ONLY,
     },
 ]
-WRITE_TOOL = {
-    "name": "write_note",
-    "description": "Create a note in DayFrame's folder of the vault, or add to an existing note with "
-    "append_to. Never put passwords or other secrets in notes.",
-    "inputSchema": {
-        "type": "object",
-        "properties": {
-            "title": {"type": "string"},
-            "text": {"type": "string", "description": "Markdown"},
-            "tags": {"type": "array", "items": {"type": "string"}},
-            "append_to": {"type": "string", "description": "Path or name of a note to add to"},
-            "heading": {"type": "string"},
-        },
-        "required": ["text"],
-    },
-}
 
 
-def default_index():
-    """The index file in the DayFrame profile folder (the stable TimeManager path), kept apart
-    from the desktop app's own index so the two never wait on each other."""
-    if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-    else:
-        base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-    return base / "TimeManager" / "notes-index-mcp.db"
+def live_tools():
+    """The assistant's read-only tools, described the way MCP lists tools."""
+    return [
+        {
+            "name": name,
+            "description": A.TOOLS[name]["description"] + " Read-only.",
+            "inputSchema": A.TOOLS[name]["parameters"],
+            "annotations": READ_ONLY,
+        }
+        for name in LIVE_TOOLS
+    ]
 
 
-def call_tool(vault, name, args, allow_write=False):
-    """A tool's result as a dict; raises N.NotesError for problems the caller can fix."""
+class Knowledge:
+    """The workspace as Claude may see it, read again whenever the database changed."""
+
+    def __init__(self, root, account=""):
+        self.store = Store.reader(root)
+        self.store.use_account(account)
+        self.index = KD.Index(Path(root) / INDEX_FILE)
+        self._version = None
+        self._snapshot = None
+        self._reader = None
+
+    def close(self):
+        self.index.close()
+        self.store.db.close()
+
+    def fresh(self):
+        """(snapshot, Reader over the public Brain), built again after any change."""
+        # data_version changes whenever another connection (the DayFrame window) commits.
+        version = self.store.db.execute("PRAGMA data_version").fetchone()[0]
+        if version != self._version or self._reader is None:
+            self._snapshot = self.store.snapshot()
+            brain = KD.brain(self.store, public=True, snapshot=self._snapshot)
+            self._reader = KD.Reader(brain, self.index, self.store.account["id"])
+            self._version = version
+        return self._snapshot, self._reader
+
+
+def call_tool(knowledge, name, args):
+    """A tool's result as a dict; raises KD.KnowledgeError for problems the caller can fix."""
+    snapshot, reader = knowledge.fresh()
     if name == "search_notes":
         limit = max(1, min(int(args.get("limit") or 8), 20))
-        found = vault.search(args.get("query", ""), limit, args.get("folder", ""))
-        return {"count": len(found), "results": found}
+        kind = str(args.get("type") or "").strip().lower()
+        found = reader.search(str(args.get("query") or ""), limit, [kind] if kind else None)
+        return {"count": len(found), "results": [{"note": r.pop("id"), **r} for r in found]}
     if name == "read_note":
-        return vault.read(
+        found = reader.read(
             args.get("note"),
             args.get("section") or "",
             args.get("offset") or 0,
-            args.get("max_chars") or N.READ_CHARS,
+            args.get("max_chars") or KD.READ_CHARS,
         )
+        found["note"] = found.pop("id")
+        return found
     if name == "list_notes":
-        folder = args.get("folder") or ""
-        found = vault.notes(folder, 100, bool(args.get("recent")))
-        out = {
-            "count": len(found),
-            "notes": [{k: n[k] for k in ("path", "title", "modified")} for n in found],
-        }
-        if not folder:
-            out["folders"] = vault.folders()[:100]
-        return out
-    if name == "write_note" and allow_write:
-        text = str(args.get("text") or "").strip()
-        if not text:
-            raise N.NotesError("Say what the note should contain.")
-        if args.get("append_to"):
-            path, _ = vault.append(args["append_to"], text, str(args.get("heading") or ""))
-            return {"appended": path}
-        title = " ".join(str(args.get("title") or "").split())
-        if not title:
-            raise N.NotesError("Give the note a title.")
-        path = vault.new_path(title)
-        vault.write(
-            path,
-            vault.compose(
-                title, text, ["dayframe"] + list(args.get("tags") or []), source="DayFrame notes server"
-            ),
+        filters = {k: str(args.get(k) or "").strip() for k in ("type", "tag", "project", "since", "until")}
+        if not any(filters.values()):
+            return reader.summary()
+        found = reader.listing(
+            filters["type"].lower(),
+            filters["tag"].lstrip("#"),
+            filters["project"],
+            filters["since"],
+            filters["until"],
+            args.get("limit") or 40,
         )
-        return {"created": path}
-    raise N.NotesError("There is no tool called %s." % name)
+        return {"count": len(found), "notes": [{"note": n.pop("id"), **n} for n in found]}
+    if name in LIVE_TOOLS:
+        result = A.run_tool(A.Context(snapshot), name, args)
+        if "error" in result:
+            raise KD.KnowledgeError(result["error"])
+        return result
+    raise KD.KnowledgeError("There is no tool called %s." % name)
+
+
+def scrubbed(value):
+    """value with every text in it passed through KN.scrub (ticket descriptions and comments
+    from the live tools can hold secrets too)."""
+    if isinstance(value, str):
+        return KN.scrub(value)
+    if isinstance(value, dict):
+        return {k: scrubbed(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [scrubbed(v) for v in value]
+    return value
 
 
 def bounded(result):
-    text = json.dumps(result, ensure_ascii=False, indent=1)
+    """The result as text for the client: secrets hidden and cut at MAX_RESULT_CHARS."""
+    text = json.dumps(scrubbed(result), ensure_ascii=False, indent=1, default=str)
     if len(text) > MAX_RESULT_CHARS:
         text = text[:MAX_RESULT_CHARS] + "\n…(cut: ask for less, or read a section)"
     return text
 
 
-def handle(vault, message, allow_write=False):
+def handle(knowledge, message):
     """The response to one JSON-RPC message, or None for a notification."""
     method = message.get("method")
     ident = message.get("id")
@@ -170,29 +211,31 @@ def handle(vault, message, allow_write=False):
             {
                 "protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0],
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "dayframe-notes", "version": __version__},
-                "instructions": "Search first, then read only the sections you need. Results are "
-                "short on purpose; next_offset continues a long note.",
+                "serverInfo": {"name": "dayframe-knowledge", "version": __version__},
+                "instructions": "DayFrame's Knowledge: the owner's notes and a note for every ticket, "
+                "meeting, working day, week, month, project and person, plus tickets, the calendar and "
+                "time. Search first, then read only the sections you need; results are short on "
+                "purpose and next_offset continues a long note. Private notes are never shown.",
             }
         )
     if method == "ping":
         return reply({})
     if method == "tools/list":
-        return reply({"tools": TOOLS + ([WRITE_TOOL] if allow_write else [])})
+        return reply({"tools": NOTE_TOOLS + live_tools()})
     if method == "tools/call":
         name = params.get("name")
         args = params.get("arguments") or {}
         if not isinstance(args, dict):
             return fail(-32602, "arguments must be an object")
         try:
-            result = call_tool(vault, name, args, allow_write)
-        except (N.NotesError, OSError, ValueError, TypeError) as exc:
+            result = call_tool(knowledge, name, args)
+        except (KD.KnowledgeError, OSError, ValueError, TypeError, KeyError) as exc:
             return reply({"content": [{"type": "text", "text": str(exc)}], "isError": True})
         return reply({"content": [{"type": "text", "text": bounded(result)}], "isError": False})
     return fail(-32601, "Unknown method: %s" % method)
 
 
-def serve(vault, reader, writer, allow_write=False):
+def serve(knowledge, reader, writer):
     """Answer messages from reader (bytes lines) on writer (bytes) until the input ends."""
     for raw in reader:
         line = raw.decode("utf-8", errors="replace").strip()
@@ -204,7 +247,7 @@ def serve(vault, reader, writer, allow_write=False):
             response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         else:
             batch = message if isinstance(message, list) else [message]
-            answers = [a for a in (handle(vault, m, allow_write) for m in batch if isinstance(m, dict)) if a]
+            answers = [a for a in (handle(knowledge, m) for m in batch if isinstance(m, dict)) if a]
             if not answers:
                 continue
             response = answers if isinstance(message, list) else answers[0]
@@ -212,23 +255,27 @@ def serve(vault, reader, writer, allow_write=False):
         writer.flush()
 
 
+def default_profile():
+    """The DayFrame profile folder (the stable TimeManager path, docs/operations/BRANDING.md)."""
+    if sys.platform == "win32":
+        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "TimeManager"
+    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "TimeManager"
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="DayFrame notes server (MCP over stdio)")
-    parser.add_argument("--vault", required=True, type=Path, help="The Obsidian vault folder")
-    parser.add_argument("--index", type=Path, default=None, help="Search index file (kept outside the vault)")
-    parser.add_argument("--exclude", action="append", default=[], help="Folder name or path to leave out")
-    parser.add_argument("--folder", default="DayFrame", help="Folder for notes written with --allow-write")
-    parser.add_argument("--allow-write", action="store_true", help="Offer write_note")
+    parser = argparse.ArgumentParser(description="DayFrame Knowledge server (MCP over stdio, read-only)")
+    parser.add_argument("--data-dir", type=Path, default=None, help="The DayFrame profile folder")
+    parser.add_argument("--account", default="", help="Account name, when the profile has several")
     args = parser.parse_args(argv)
     try:
-        vault = N.Vault(args.vault, args.index or default_index(), args.exclude, args.folder)
-    except N.NotesError as exc:
+        knowledge = Knowledge(args.data_dir or default_profile(), args.account)
+    except ValueError as exc:
         print(exc, file=sys.stderr)
         raise SystemExit(2) from exc
     try:
-        serve(vault, sys.stdin.buffer, sys.stdout.buffer, args.allow_write)
+        serve(knowledge, sys.stdin.buffer, sys.stdout.buffer)
     finally:
-        vault.close()
+        knowledge.close()
 
 
 if __name__ == "__main__":

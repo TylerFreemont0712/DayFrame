@@ -2113,7 +2113,7 @@ class AssistantPage:
             if n
         )
         inspect = settings["aiInspector"]
-        vault = self.assistant_vault()
+        knowledge = self.assistant_knowledge()
         files = TicketFiles(self.store)
         kept = dict(settings.get("aiCapabilities") or {})
         where = (settings["aiUrl"], settings["aiLauncher"])
@@ -2172,7 +2172,7 @@ class AssistantPage:
                     level=level,
                     caps=caps,
                     inspect=inspect,
-                    vault=vault,
+                    knowledge=knowledge,
                     files=files,
                     vision=bool(found.pop("vision", False)),
                     web=web,
@@ -2506,10 +2506,8 @@ class AssistantPage:
         return next((p for p in chat["proposals"] if p["id"] == proposal_id), None)
 
     def _apply(self, p):
-        """Run one proposal's command; returns the record before and after (for undo). A note
-        is written to the vault, with its own undo plan in place of the records."""
-        if p["method"].startswith("notes."):
-            return "note", self.apply_note_proposal(p)
+        """Run one proposal's command; returns the record before and after (for undo). A code
+        change is written to its file, with its own undo plan in place of the records."""
         if p["method"] == "code.change":
             # A file in the coding folder: its undo plan puts the old text back (D-116).
             return "note", CG.apply_change(p["payload"])
@@ -2556,9 +2554,9 @@ class AssistantPage:
             return
         results = []
         failed = None
-        # Notes and code are files, outside the transaction: they are written once the rest
+        # Code changes are files, outside the transaction: they are written once the rest
         # succeeded. Commands run one at a time, from their own cards.
-        notes = [p for p in pending if p["method"].startswith(("notes.", "code.change"))]
+        notes = [p for p in pending if p["method"] == "code.change"]
         pending = [p for p in pending if p not in notes and p["method"] != "code.run"]
         try:
             with self.store.atomic():
@@ -2598,12 +2596,9 @@ class AssistantPage:
         if not p or p["status"] != "applied":
             return
         plan = p.get("undo")
-        if plan and plan["method"] in ("notes.restore", "code.restore"):
+        if plan and plan["method"] == "code.restore":
             try:
-                if plan["method"] == "code.restore":
-                    CG.restore(plan)
-                else:
-                    self.undo_note_proposal(plan)
+                CG.restore(plan)
             except Exception as exc:
                 error(self, exc)
                 return

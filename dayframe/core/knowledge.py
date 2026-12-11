@@ -18,6 +18,7 @@ import re
 import unicodedata
 from datetime import date, datetime, timedelta
 from pathlib import PurePosixPath
+from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo
 
 from . import domain as D
@@ -98,14 +99,18 @@ PRIVATE_WORDS = (
 SECRETS = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
     re.compile(
-        r"(?im)^(\s*[-*]?\s*(?:password|passwd|pwd|passcode|pin|secret|token|api[ _-]?key|"
-        r"パスワード|暗証番号)\s*[:=：]\s*)\S.*$"
+        r"(?im)((?:(?<!\w)(?:password|passwd|pwd|passcode|pin|secret|token|api[ _-]?key)|パスワード|暗証番号)"
+        r"\s*[:=：]\s*)\S.*$"
     ),
     re.compile(r"\b(?:ghp|gho|ghs|github_pat|glpat|xox[abp]|sk|pk|rk)[-_][A-Za-z0-9_\-]{16,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"),
 )
 HIDDEN = "[hidden]"
+
+
+class KnowledgeError(ValueError):
+    """A problem the owner or a model can act on, worded for them."""
 
 
 def private_name(name, extra=()):
@@ -367,9 +372,15 @@ def week_title(sunday):
 
 
 def note_link(note_id, title):
-    """A Markdown link to a note, which the Knowledge page and the AI follow."""
+    """A Markdown link to a note, which the Knowledge page and the AI follow. The id is
+    percent-encoded: a person's id has spaces, which would end a Markdown link."""
     shown = title.replace("[", "(").replace("]", ")")
-    return "[%s](note:%s)" % (shown, note_id)
+    return "[%s](note:%s)" % (shown, quote(note_id, safe=":-_.~"))
+
+
+def linked_ids(text):
+    """The note ids of the note: links in text."""
+    return [unquote(n) for n in NOTE_LINK.findall(text or "")]
 
 
 class Brain:
@@ -648,6 +659,10 @@ class Brain:
             return ref
         if ref.startswith("note:") and ref[5:] in self.headers:
             return ref[5:]
+        shown_key = re.fullmatch(r"([A-Z][A-Z0-9]{1,9})\s*·\s*([0-9A-F]{6})", ref)
+        if shown_key:
+            # The key as the ticket views show it, WRK · 1A2B3C.
+            ref = shown_key.group(1) + "-" + shown_key.group(2)
         if TICKET_KEY.fullmatch(ref):
             prefix, _, short = ref.rpartition("-")
             for t in self.tickets.values():
@@ -684,7 +699,7 @@ class Brain:
             note_id = self.resolve(name)
             if note_id:
                 found.append(note_id)
-        found += [n for n in NOTE_LINK.findall(text or "") if n in self.headers]
+        found += [n for n in linked_ids(text) if n in self.headers]
         for key in ticket_keys(text):
             note_id = self.resolve(key)
             if note_id:

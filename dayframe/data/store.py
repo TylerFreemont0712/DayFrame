@@ -322,6 +322,56 @@ class Store:
         self.failed_logins = {}
         self.session_error = None
 
+    @classmethod
+    def reader(cls, root):
+        """A Store that only reads the database in root, for tools outside the window (the
+        MCP server). It never creates, migrates or writes the database, and refuses one from
+        another DayFrame version."""
+        path = Path(root) / "timemanager.db"
+        if not path.is_file():
+            raise ValueError("There is no DayFrame database in %s." % root)
+        store = cls.__new__(cls)
+        store.root = Path(root)
+        store.lock = threading.RLock()
+        store.db = sqlite3.connect(
+            path.resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False, isolation_level=None
+        )
+        store.db.row_factory = sqlite3.Row
+        store.db.execute("PRAGMA busy_timeout=5000")
+        try:
+            version = store.db.execute("SELECT coalesce(max(version),0) FROM schema_migrations").fetchone()[0]
+        except sqlite3.DatabaseError as exc:
+            store.db.close()
+            raise ValueError("The DayFrame database could not be read: %s" % exc) from exc
+        if version != SCHEMA_VERSION:
+            store.db.close()
+            raise ValueError(
+                "This database is from another DayFrame version (schema %d, this one reads %d). "
+                "Open it in DayFrame first, or update this checkout." % (version, SCHEMA_VERSION)
+            )
+        store.account = None
+        store.failed_logins = {}
+        store.session_error = None
+        return store
+
+    def use_account(self, username=""):
+        """Sign a reader in without a password: the named account, else the one this profile
+        remembers, else the only one."""
+        with self.lock:
+            rows = [dict(r) for r in self.db.execute("SELECT * FROM accounts").fetchall()]
+            if username:
+                found = [r for r in rows if r["username"].casefold() == username.casefold()]
+                if not found:
+                    raise ValueError("There is no account called %s in this profile." % username)
+                self.account = found[0]
+                return self.account
+            if self.restore_session():
+                return self.account
+            if len(rows) == 1:
+                self.account = rows[0]
+                return self.account
+            raise ValueError("Choose the account with --account; this profile has %d." % len(rows))
+
     def _migrate(self):
         version = self.db.execute("SELECT coalesce(max(version),0) FROM schema_migrations").fetchone()[0]
         if version > SCHEMA_VERSION:
@@ -949,8 +999,21 @@ class Store:
             p["title"] = p.get("subject_id") or "Untitled"
         return p
 
+    def _revive_note(self, p, old):
+        """A fixed-id note left archived (moved away, or taken back by Undo) starts over empty
+        when it is written to again, instead of bringing its old text back."""
+        if old and old["archived"] and "archived" not in p:
+            p["archived"] = 0
+            for field, empty in (("body", ""), ("summary", ""), ("tags", []), ("private", 0), ("pinned", 0)):
+                p.setdefault(field, empty)
+            return {**old, "body": "", "summary": "", "tags": []}
+        return old
+
     def save_note(self, payload, source=""):
-        return self._save("note", self._note_defaults(payload), source=source)
+        p = self._note_defaults(payload)
+        if p.get("id"):
+            self._revive_note(p, self.read("note", p["id"]))
+        return self._save("note", p, source=source)
 
     def append_note(self, payload, source=""):
         """Add text at the end of a note's own text, under a heading when given; the note is
@@ -958,7 +1021,7 @@ class Store:
         p = self._note_defaults(payload)
         text = D.text(p.pop("text", ""), 100000, True)
         heading = " ".join(str(p.pop("heading", "") or "").split())
-        old = self.read("note", p["id"]) if p.get("id") else None
+        old = self._revive_note(p, self.read("note", p["id"]) if p.get("id") else None)
         body = (old or {}).get("body", "").rstrip()
         addition = ("## " + heading + "\n\n" if heading else "") + text.strip()
         p["body"] = (body + "\n\n" if body else "") + addition + "\n"
@@ -1038,7 +1101,20 @@ class Store:
                 ids.append(self.save_note(item, source="import")["id"])
         return ids
 
-    # Trash ------------------------------------------------------------------------------------
+    def unimport_notes(self, notes):
+        """Undo an import: each item gives a note's id and the text it had before (None for a
+        note the import made, which is archived again)."""
+        if not isinstance(notes, list) or len(notes) > 20000:
+            raise ValueError("Undo at most 20,000 notes at a time.")
+        for item in notes:
+            current = self.read("note", item["id"])
+            if not current:
+                continue
+            if item.get("body") is None:
+                self._save("note", {"id": item["id"], "archived": 1}, source="import")
+            else:
+                self._save("note", {"id": item["id"], "body": item["body"]}, source="import")
+        return len(notes)
 
     # Event tickets (D-110) ------------------------------------------------------------------
 
@@ -2309,6 +2385,8 @@ class Store:
                 return save(fields, str(p.get("source", ""))[:20])
             if method == "note.import":
                 return self.import_notes(p["notes"])
+            if method == "note.unimport":
+                return self.unimport_notes(p["notes"])
             direct = {
                 "project.save": "project",
                 "block.save": "block",

@@ -174,6 +174,7 @@ class AccountMixin:
             self.toast.setText("Wait for the current operation before logging out.")
             return
         self.keep_unfinished_answer("logout")
+        self.close_knowledge()
         try:
             self.store.logout()
         except Exception as exc:
@@ -182,10 +183,10 @@ class AccountMixin:
         self.stop_notifications()
         self.reset_assistant()
         self.reset_translate()
-        self.close_notes_vault()
-        self.notes_open = ""
-        self.notes_query = ""
-        self.notes_tag = ""
+        self.knowledge_open = ""
+        self.knowledge_query = ""
+        self.knowledge_tag = ""
+        self.knowledge_history = []
         self.sync.token = None
         self.selected = None
         self.search_text = ""

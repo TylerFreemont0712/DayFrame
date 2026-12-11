@@ -8,6 +8,7 @@ from __future__ import annotations
 from PySide6.QtCore import QThreadPool, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QMainWindow, QMessageBox
+from shiboken6 import isValid
 from datetime import datetime
 from ...sync.client import Sync
 from ...core import domain as D
@@ -36,11 +37,11 @@ from .translate import TranslatePage
 from .workcodes import WorkCodesMixin
 from .trash import TrashMixin
 from .meetings import MeetingsMixin
-from .notes import NotesPage
+from .knowledge import KnowledgePage
 
 
 # Pages with the side pane next to the work area.
-CONTEXT_PAGES = ("Projects", "Tickets", "Code", "Assistant", "Notes")
+CONTEXT_PAGES = ("Projects", "Tickets", "Code", "Assistant", "Knowledge")
 
 
 class DayFrame(
@@ -57,7 +58,7 @@ class DayFrame(
     ReceiptsPage,
     TranslatePage,
     AssistantPage,
-    NotesPage,
+    KnowledgePage,
     SettingsPage,
     CodePage,
     CodeRepoViews,
@@ -167,13 +168,16 @@ class DayFrame(
         self.tick()
 
     def refresh_page(self):
-        if not self.data or not hasattr(self, "work_layout"):
+        # A deferred refresh can arrive after the window is gone (closed at logout or in tests).
+        if not self.data or not hasattr(self, "work_layout") or not isValid(self):
             return
         if self.has_draft():
             self.toast.setText("Your editor draft stays open.")
             return
         self.draft_reader = None
         self.draft_save = None
+        # Note text typed a moment ago is stored before its editor goes away.
+        self.flush_note_editors()
         self.rebuilding = True
         self.clear_layout(self.work_layout)
         self.clear_layout(self.context_layout)
@@ -188,8 +192,8 @@ class DayFrame(
             self.tickets_context()
         elif self.page == "Assistant":
             self.assistant_context()
-        elif self.page == "Notes":
-            self.notes_context()
+        elif self.page == "Knowledge":
+            self.knowledge_context()
         title = self.page
         if self.page == "Projects":
             title = self.project_name(self.project_id) if self.project_id else "All tickets"
@@ -211,17 +215,12 @@ class DayFrame(
 
     def execute(self, method, payload=None, refresh=True):
         try:
-            before = self.data
             result = self.store.command(method, payload)
             self.data = self.store.snapshot()
             if refresh:
                 self.refresh_page()
             self.tick()
             self.toast.setText("Saved locally")
-            try:
-                self.auto_notes(before, self.data)
-            except Exception:  # noqa: BLE001 - a note is never worth failing a saved change
-                pass
             return result or True
         except Exception as exc:
             error(self, exc)
@@ -261,7 +260,7 @@ class DayFrame(
         # what it had so far.
         self.keep_unfinished_answer("closed")
         self.abort_assistant()
-        self.close_notes_vault()
+        self.close_knowledge()
         self.stop_draft(quiet=True)
         if self.jobs:
             self.toast.setText(

@@ -87,7 +87,9 @@ With Let the local AI read notes on (the default), the assistant searches notes 
 `python -m dayframe.notes_mcp` runs a Model Context Protocol server over standard input and output for Claude Code, Claude Desktop and other MCP clients. It opens DayFrame's database read-only (it never migrates it; a database from another DayFrame version is refused with a note to update) and offers:
 
 - `search_notes`, `read_note`, `list_notes`: the Brain, without private notes.
-- `overview`, `find_tickets`, `get_ticket`, `calendar`, `week`: today's state, tickets, the calendar and time, read-only.
+- `overview`, `find_tickets`, `get_ticket`, `calendar`, `time_report`: today's state, tickets, the calendar and time, read-only.
+
+It takes `--data-dir` (the profile folder; the usual one by default) and `--account` when a profile has several accounts, otherwise it uses the account the profile remembers. Settings › Integrations › Knowledge shows the command and copies a setup for Claude Code or Claude Desktop.
 
 In phase 2 it can also propose note and ticket changes. They wait in a Review queue in DayFrame (with a count on the rail) until the owner applies or skips them.
 

@@ -15,10 +15,10 @@ from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableWidget, QTab
 
 from ...core import domain as D
 from ...core import planning as P
-from ..code_dialogs import confirm
+from ..code_dialogs import confirm, confirm_with_option
 from ..widgets import button, column, label, panel, row
 
-KIND_NAMES = {"project": "Project", "ticket": "Ticket", "event": "Event"}
+KIND_NAMES = {"project": "Project", "ticket": "Ticket", "event": "Event", "note": "Note"}
 
 
 def plural(count, word):
@@ -118,17 +118,55 @@ class TrashMixin:
             what += " and " + plural(
                 item["tickets"], "ticket" if item["kind"] == "project" else "child ticket"
             )
+        warning = (
+            "This cannot be undone. Comments, screenshots, files and work blocks on it are "
+            "removed. Time tracked on it stays on the timesheet as General work with its codes "
+            "and the ticket's title as the note. Other devices keep it in their Trash."
+        )
+        if item["kind"] == "note":
+            warning = "This cannot be undone. Other devices keep it in their Trash."
+        notes = self.purged_notes(item)
+        if notes:
+            # Notes about a ticket stay in Knowledge unless the owner lets them go (D-126).
+            choice = confirm_with_option(
+                self,
+                "Delete permanently",
+                "Delete " + what + " permanently from this device?",
+                "Delete your " + ("note" if notes == 1 else "%d notes" % notes) + " on it in Knowledge too",
+                warning=warning,
+                action="Delete permanently",
+            )
+            if choice is None:
+                return None
+            return self.execute("trash.purge", {"kind": item["kind"], "id": item["id"], "notes": choice})
         if not confirm(
             self,
             "Delete permanently",
             "Delete " + what + " permanently from this device?",
-            warning="This cannot be undone. Comments, screenshots, files and work blocks on it are "
-            "removed. Time tracked on it stays on the timesheet as General work with its codes "
-            "and the ticket's title as the note. Other devices keep it in their Trash.",
+            warning=warning,
             action="Delete permanently",
         ):
             return None
         return self.execute("trash.purge", {"kind": item["kind"], "id": item["id"]})
+
+    def purged_notes(self, item):
+        """How many tickets going for good with item have a note with the owner's text."""
+        if item["kind"] not in ("ticket", "project", "event"):
+            return 0
+        texts = self.store.note_texts()
+        if item["kind"] == "project":
+            ids = [t["id"] for t in self.data["ticket"] if t["project_id"] == item["id"]]
+        elif item["kind"] == "event":
+            event = next((e for e in self.data["event"] if e["id"] == item["id"]), {})
+            ids = [event.get("ticket_id")] if event.get("ticket_id") else []
+        else:
+            stamp = (self.find_ticket(item["id"]) or {}).get("deleted_at")
+            ids = [item["id"]] + [
+                t["id"]
+                for t in self.data["ticket"]
+                if stamp and t["deleted_at"] == stamp and t["id"] != item["id"]
+            ]
+        return sum(1 for i in ids if texts.get(D.note_id("ticket", i), "").strip())
 
     def trash_count(self):
         return len(self.store.trash())
@@ -142,7 +180,7 @@ class TrashMixin:
                 label("Trash", "section"),
                 label(plural(len(items), "item"), "count"),
                 label(
-                    "Deleted projects, tickets and events. Restore brings back everything that was "
+                    "Deleted projects, tickets, events and notes. Restore brings back everything that was "
                     "deleted with it.",
                     "muted",
                 ),

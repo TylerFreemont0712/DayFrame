@@ -339,7 +339,7 @@ class BrainTests(unittest.TestCase):
             "**Stage:** In Progress",
             "**Due:** 2026-12-20",
             "1h 30m tracked",
-            "**Client:** [Contoso Ltd](note:person:contoso ltd)",
+            "**Client:** [Contoso Ltd](note:person:contoso%20ltd)",
             "- [x] Glossary",
             "## Summary\n\nDone in two passes.",
             "Stage: Not Started → In Progress",

@@ -151,6 +151,14 @@ class InspectorMixin:
             checklist = label("\n".join(steps), "muted")
             checklist.setWordWrap(True)
             l.addWidget(checklist)
+        first = self.ticket_note_line(t)
+        if first:
+            note = button(first, lambda: self.open_ticket_note(t), "brain")
+            note.setFlat(True)
+            note.setStyleSheet("text-align: left")
+            note.setToolTip("Your note on this ticket · open it in Knowledge")
+            note.setAccessibleName("Your note: " + first)
+            l.addWidget(note)
         l.addStretch()
         actions = QGridLayout()
         actions.setSpacing(5)
@@ -171,12 +179,14 @@ class InspectorMixin:
             ),
         )
         more.addAction(
-            icon("book"), "Save to notes", lambda: QTimer.singleShot(0, lambda: self.save_ticket_note(t))
+            icon("brain"),
+            "Open note in Knowledge",
+            lambda: QTimer.singleShot(0, lambda: self.open_ticket_note(t)),
         )
         more.addAction(
             icon("search"),
-            "Find in notes",
-            lambda: QTimer.singleShot(0, lambda: self.find_ticket_in_notes(t)),
+            "Find in Knowledge",
+            lambda: QTimer.singleShot(0, lambda: self.find_in_knowledge(t)),
         )
         more.addAction(icon("archive"), "Archive ticket", lambda: self.archive_ticket(t))
         more.addAction(

@@ -56,6 +56,31 @@ def confirm(parent, title, text, details="", action="Continue", warning=""):
     return d.exec() == FormDialog.Accepted
 
 
+def confirm_with_option(parent, title, text, option, warning="", action="Continue"):
+    """confirm() with one checkbox: None when cancelled, else whether the box was ticked."""
+    d = FormDialog(parent, title)
+    d.resize(480, 240)
+    message = label(text)
+    message.setWordWrap(True)
+    d.layout.addWidget(message)
+    if warning:
+        caution = label(warning, "warning")
+        caution.setWordWrap(True)
+        d.layout.addWidget(caution)
+    box = QCheckBox(option)
+    d.layout.addWidget(box)
+    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    ok = buttons.button(QDialogButtonBox.Ok)
+    ok.setText(action)
+    ok.setObjectName("accent")
+    buttons.accepted.connect(d.accept)
+    buttons.rejected.connect(d.reject)
+    d.set_footer(buttons)
+    d.buttons = buttons
+    d.option = box
+    return box.isChecked() if d.exec() == FormDialog.Accepted else None
+
+
 class RepoDialog(FormDialog):
     """Connect a project to version control and choose this device's checkout folder."""
 

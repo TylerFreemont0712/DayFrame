@@ -250,12 +250,9 @@ class FilesMixin:
             "Folder on disk…",
             lambda: QTimer.singleShot(0, lambda: self.pick_reference(t, "folder")),
         )
-        note = menu.addAction(
-            icon("book"), "Note…", lambda: QTimer.singleShot(0, lambda: self.pick_reference(t, "note"))
+        menu.addAction(
+            icon("brain"), "Note…", lambda: QTimer.singleShot(0, lambda: self.pick_reference(t, "note"))
         )
-        note.setEnabled(self.notes_vault() is not None)
-        if not note.isEnabled():
-            note.setToolTip("Set up a notes vault in Settings > Integrations first.")
         menu.addAction(
             icon("globe"), "Web link…", lambda: QTimer.singleShot(0, lambda: self.pick_reference(t, "url"))
         )
@@ -273,21 +270,28 @@ class FilesMixin:
             folder = QFileDialog.getExistingDirectory(self, "Link a folder to " + t["title"])
             refs = [{"kind": "path", "target": str(Path(folder)), "title": ""}] if folder else []
         elif kind == "note":
-            vault = self.notes_vault()
-            if vault is None:
-                return
-            try:
-                paths = [n["path"] for n in vault.notes(limit=5000, recent=True)]
-            except Exception as exc:
-                error(self, exc)
-                return
-            if not paths:
-                self.toast.setText("The vault has no notes yet")
-                return
-            path, ok = QInputDialog.getItem(
-                self, "Link a note", "Note in the vault (newest first)", paths, 0, True
+            brain = self.brain()
+            own = D.note_id("ticket", t["id"])
+            notes = sorted(
+                (
+                    h
+                    for h in brain.headers.values()
+                    if h["id"] != own and h["type"] not in ("weekly", "monthly")
+                ),
+                key=lambda h: (h["type"] not in ("note", "reference", "person"), -h["updated"]),
             )
-            refs = [{"kind": "note", "target": path.strip(), "title": ""}] if ok and path.strip() else []
+            titles = list(dict.fromkeys(h["title"] for h in notes))
+            title, ok = QInputDialog.getItem(
+                self, "Link a note", "Note in Knowledge (your own notes first)", titles, 0, True
+            )
+            note_id = brain.resolve(title) if ok and title.strip() else None
+            if ok and title.strip() and note_id is None:
+                self.toast.setText("There is no note called " + title.strip())
+            refs = (
+                [{"kind": "note", "target": note_id, "title": brain.headers[note_id]["title"]}]
+                if note_id
+                else []
+            )
         else:
             address = ask_text(self, "Link a web page", "Address, starting with https://")
             if address and "://" not in address:
@@ -320,8 +324,8 @@ class FilesMixin:
             self.undo_action = lambda: self.execute("ticket.save", {"id": t["id"], "refs": before})
 
     def open_reference(self, ref):
-        """Open a reference where it is: a file or folder on disk, a note on the Notes page, or a
-        web page in the browser."""
+        """Open a reference where it is: a file or folder on disk, a note on the Knowledge page,
+        or a web page in the browser."""
         target = ref["target"]
         if ref["kind"] == "note":
             self.open_note(target)

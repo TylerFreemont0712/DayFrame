@@ -32,17 +32,17 @@ MAX_IMPORT_BYTES = 2_000_000
 MAX_NOTE_CHARS = 100_000
 
 
-class KnowledgeError(ValueError):
-    """A problem the owner or a model can act on, worded for them."""
+KnowledgeError = KN.KnowledgeError
 
 
 def private_tags(settings):
     return [t for t in settings.get("knowledgePrivateTags", ["private"]) if t]
 
 
-def brain(store, public=False, now_ms=None):
-    """The Brain for the signed-in account as it is now."""
-    snapshot = store.snapshot()
+def brain(store, public=False, now_ms=None, snapshot=None):
+    """The Brain for the signed-in account as it is now (or as snapshot, a Store.snapshot()
+    the caller already has, shows it)."""
+    snapshot = snapshot if snapshot is not None else store.snapshot()
     return KN.Brain(
         snapshot,
         store.note_texts(),
@@ -118,6 +118,13 @@ class Index:
                 raise
         return changed
 
+    def ensure(self, brain, account):
+        """Bring the index up to date for brain once (a Brain does not change)."""
+        with self.lock:
+            if getattr(self, "_fresh", None) is not brain:
+                self.refresh(brain, account)
+                self._fresh = brain
+
     def _forget(self, account, note_id):
         self.db.execute("DELETE FROM docs WHERE account=? AND id=?", (account, note_id))
         self.db.execute("DELETE FROM chunks WHERE account=? AND id=?", (account, note_id))
@@ -179,6 +186,42 @@ class Index:
             if len(out) >= limit:
                 break
         return out
+
+
+class Reader:
+    """What a model may read of Knowledge: one Brain, searched through the index. The local AI
+    gets the whole Brain, Claude a public one (D-125)."""
+
+    def __init__(self, brain, index, account):
+        self.brain = brain
+        self.index = index
+        self.account = account
+
+    def search(self, query, limit=8, kinds=None):
+        self.index.ensure(self.brain, self.account)
+        return self.index.search(self.brain, self.account, query, limit, kinds)
+
+    def read(self, reference, section="", offset=0, max_chars=READ_CHARS):
+        return read(self.brain, reference, section, offset, max_chars)
+
+    def listing(self, kind="", tag="", project="", since="", until="", limit=40):
+        return listing(self.brain, kind, tag, project, since, until, limit)
+
+    def resolve(self, reference):
+        return self.brain.resolve(reference)
+
+    def summary(self):
+        """How many notes of each type, the folders and the most used tags."""
+        counts = {}
+        for h in self.brain.headers.values():
+            counts[h["type"]] = counts.get(h["type"], 0) + 1
+        folders = sorted({h["folder"] for h in self.brain.headers.values() if h["folder"]})
+        return {
+            "notes": counts,
+            "folders": folders[:40],
+            "tags": [{"tag": t, "notes": n} for t, n in self.brain.tags()[:30]],
+            "today": self.brain.today,
+        }
 
 
 def _heading(title, heading):

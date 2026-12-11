@@ -850,6 +850,7 @@ class TicketsPage:
         else:
             self.ticket_opening_post(main, ticket)
             self.ticket_checklist(main, ticket)
+            self.ticket_notes_panel(main, ticket)
         self.ticket_activity(main, ticket)
         self.ticket_composer_card(main, ticket)
         main.addStretch()
@@ -904,15 +905,14 @@ class TicketsPage:
             lambda: QTimer.singleShot(0, lambda: self.save_as_template(t)),
         )
         menu.addAction(
-            icon("book"), "Save to notes", lambda: QTimer.singleShot(0, lambda: self.save_ticket_note(t))
+            icon("brain"),
+            "Open note in Knowledge",
+            lambda: QTimer.singleShot(0, lambda: self.open_ticket_note(t)),
         )
         menu.addAction(
             icon("search"),
-            "Find in notes",
-            lambda: QTimer.singleShot(0, lambda: self.find_ticket_in_notes(t)),
-        )
-        menu.addAction(
-            icon("users"), "Meeting note…", lambda: QTimer.singleShot(0, lambda: self.meeting_note(t))
+            "Find in Knowledge",
+            lambda: QTimer.singleShot(0, lambda: self.find_in_knowledge(t)),
         )
         menu.addSeparator()
         menu.addAction(icon("archive"), "Archive ticket…", lambda: self.archive_from_page(t))

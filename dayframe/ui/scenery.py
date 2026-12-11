@@ -49,7 +49,7 @@ PAGE_NAMES = {
     "Calendar": "暦",
     "Time": "時間",
     "Assistant": "助手",
-    "Notes": "帳面",
+    "Knowledge": "知識",
     "Receipts": "領収",
     "Settings": "設定",
 }
