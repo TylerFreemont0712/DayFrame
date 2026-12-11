@@ -45,7 +45,19 @@ from ..views.current import CurrentRow
 from ..views.files import FileList
 from ..views.kanban import project_color
 from ..views.ticket_thread import MarkdownView, PasteEdit, Thumb, avatar, pending_thumb, prepare_image
-from ..widgets import ElidingLabel, button, column, combo, counted_list, error, label, panel, row, scroll
+from ..widgets import (
+    ElidingLabel,
+    background_window,
+    button,
+    column,
+    combo,
+    counted_list,
+    error,
+    label,
+    panel,
+    row,
+    scroll,
+)
 
 TICKET_COLUMNS = (
     "Ticket",
@@ -121,6 +133,9 @@ class TicketsPage:
             self.tickets_status = "any"
             self.tickets_priority = "any"
             self.tickets_search = ""
+            # A chart mark's tickets, listed under the charts (double-click on a chart).
+            self.tickets_drill = None
+            self.tickets_drill_scroll = False
             self.tickets_sort = (-1, Qt.AscendingOrder)
             self.ticket_editing = False
             self.ticket_editor = None
@@ -196,12 +211,14 @@ class TicketsPage:
     def change_tickets_view(self, view):
         if self.tickets_view != view and self.leave_editor():
             self.tickets_view = view
+            self.tickets_drill = None
             self.ticket_editing = False
             QTimer.singleShot(0, self.refresh_page)
 
     def choose_tickets_view(self, key):
         if self.leave_editor():
             self.tickets_quick = key
+            self.tickets_drill = None
             if self.tickets_view == "Details":
                 self.tickets_view = "Overview"
             QTimer.singleShot(0, self.refresh_page)
@@ -209,6 +226,7 @@ class TicketsPage:
     def choose_tickets_project(self, project_id):
         if self.leave_editor():
             self.tickets_project = project_id
+            self.tickets_drill = None
             if self.tickets_view == "Details":
                 self.tickets_view = "Overview"
             QTimer.singleShot(0, self.refresh_page)
@@ -315,7 +333,7 @@ class TicketsPage:
             if len(items) > 40:
                 pl.addWidget(label("+ %d more in the Overview table" % (len(items) - 40), "muted"))
         pl.addStretch()
-        self.work_layout.addWidget(scroll(page, fit_width=True), 1)
+        self.work_layout.addWidget(background_window(scroll(page, fit_width=True)), 1)
         if self.tickets_search:
             search.setFocus()
             search.setCursorPosition(len(self.tickets_search))
@@ -333,6 +351,8 @@ class TicketsPage:
             result = [t for t in result if t["project_id"] == self.tickets_project]
         else:
             result = self.shown_tickets(result)
+        if self.tickets_drill:
+            result = S.chart_tickets(self.tickets_drill["spec"], result, self.data["entry"], zone)
         if self.tickets_status != "any":
             result = [t for t in result if t["status"] == self.tickets_status]
         if self.tickets_priority != "any":
@@ -437,71 +457,116 @@ class TicketsPage:
             return box
 
         day_label = lambda d: d[5:].replace("-", "/")  # noqa: E731
-        charts.addWidget(
-            chart_panel(
-                "Completed per day",
-                "last 14 days",
-                ColumnChart(
-                    [d for d, _ in stats["completed_days"]],
-                    [("Completed", [n for _, n in stats["completed_days"]])],
-                    slot_text=day_label,
-                ),
+
+        def listed(chart, pick):
+            """Double-clicking a mark lists the tickets behind it: pick(slot, series) gives the
+            filter spec and the caption that names it."""
+            chart.activated.connect(lambda *index: self.open_chart_tickets(*pick(*index)))
+            return chart
+
+        days = stats["completed_days"]
+        completed = listed(
+            ColumnChart(
+                [d for d, _ in days],
+                [("Completed", [n for _, n in days])],
+                slot_text=day_label,
             ),
-            0,
-            0,
-        )
-        charts.addWidget(
-            chart_panel(
-                "Tracked time per day",
-                "last 14 days",
-                ColumnChart(
-                    [d for d, _ in stats["tracked_days"]],
-                    # Plotted in hours so the axis gets round ticks (2h, 4h and so on).
-                    [("Tracked", [ms / 3_600_000 for _, ms in stats["tracked_days"]])],
-                    value_text=lambda h: hours(h * 3_600_000),
-                    slot_text=day_label,
-                    axis_text=axis_hours,
-                ),
+            lambda slot, _series: (
+                ("completed_day", days[slot][0]),
+                "Completed on " + day_label(days[slot][0]),
             ),
-            0,
-            1,
         )
-        charts.addWidget(
-            chart_panel(
-                "Created and completed",
-                "per week, Sunday start",
-                ColumnChart(
-                    [w for w, _, _ in stats["weekly"]],
-                    [
-                        ("Created", [c for _, c, _ in stats["weekly"]]),
-                        ("Completed", [d for _, _, d in stats["weekly"]]),
-                    ],
-                    slot_text=day_label,
-                ),
+        charts.addWidget(chart_panel("Completed per day", "last 14 days", completed), 0, 0)
+        days = stats["tracked_days"]
+        tracked = listed(
+            ColumnChart(
+                [d for d, _ in days],
+                # Plotted in hours so the axis gets round ticks (2h, 4h and so on).
+                [("Tracked", [ms / 3_600_000 for _, ms in days])],
+                value_text=lambda h: hours(h * 3_600_000),
+                slot_text=day_label,
+                axis_text=axis_hours,
             ),
-            0,
-            2,
-        )
-        charts.addWidget(chart_panel("Open by stage", "", BarList(stats["by_status"])), 1, 0)
-        charts.addWidget(chart_panel("Open by project", "", BarList(stats["by_project"][:7])), 1, 1)
-        charts.addWidget(
-            chart_panel(
-                "Estimate and tracked",
-                "by project",
-                BarList(
-                    [(name, (estimate, tracked)) for name, (estimate, tracked) in stats["effort"]],
-                    value_text=hours,
-                    series=("Estimate", "Tracked"),
-                ),
+            lambda slot, _series: (
+                ("tracked_day", days[slot][0]),
+                "Tracked on " + day_label(days[slot][0]),
             ),
-            1,
-            2,
         )
+        charts.addWidget(chart_panel("Tracked time per day", "last 14 days", tracked), 0, 1)
+        weeks = stats["weekly"]
+        weekly = listed(
+            ColumnChart(
+                [w for w, _, _ in weeks],
+                [
+                    ("Created", [c for _, c, _ in weeks]),
+                    ("Completed", [d for _, _, d in weeks]),
+                ],
+                slot_text=day_label,
+            ),
+            lambda slot, series: (
+                ("created_week" if series == 0 else "completed_week", weeks[slot][0]),
+                ("Created" if series == 0 else "Completed") + " in the week of " + day_label(weeks[slot][0]),
+            ),
+        )
+        charts.addWidget(chart_panel("Created and completed", "per week, Sunday start", weekly), 0, 2)
+        stages = stats["by_status"]
+        by_stage = listed(
+            BarList(stages),
+            lambda row, _series=None: (("status", S.OPEN_STAGES[row]), "Stage: " + stages[row][0]),
+        )
+        charts.addWidget(chart_panel("Open by stage", "", by_stage), 1, 0)
+        projects = stats["by_project"][:7]
+        project_ids = stats["by_project_ids"]
+        by_project = listed(
+            BarList(projects),
+            lambda row, _series=None: (
+                ("open_project", project_ids[row]),
+                "Open in " + projects[row][0],
+            ),
+        )
+        charts.addWidget(chart_panel("Open by project", "", by_project), 1, 1)
+        efforts = stats["effort"]
+        effort_ids = stats["effort_ids"]
+        effort = listed(
+            BarList(
+                [(name, (estimate, tracked)) for name, (estimate, tracked) in efforts],
+                value_text=hours,
+                series=("Estimate", "Tracked"),
+            ),
+            lambda row, _series=None: (
+                ("project", effort_ids[row]),
+                efforts[row][0] + ", all tickets",
+            ),
+        )
+        charts.addWidget(chart_panel("Estimate and tracked", "by project", effort), 1, 2)
         for column_index in range(3):
             charts.setColumnStretch(column_index, 1)
         pl.addLayout(charts)
-        pl.addWidget(self.ticket_table_panel())
-        self.work_layout.addWidget(scroll(page), 1)
+        table = self.ticket_table_panel()
+        pl.addWidget(table)
+        area = scroll(page)
+        self.work_layout.addWidget(background_window(area), 1)
+        if self.tickets_drill_scroll:
+            # A chart's list opens at the table under the charts, filtered to what was clicked.
+            self.tickets_drill_scroll = False
+            QTimer.singleShot(0, lambda: area.ensureWidgetVisible(table))
+
+    def open_chart_tickets(self, spec, caption):
+        """List the tickets behind a chart mark in the table under the charts. The quick view,
+        stage, priority and search reset so the list shows every ticket the mark counts."""
+        self.tickets_drill = {"spec": spec, "caption": caption}
+        self.tickets_quick = "all"
+        self.tickets_status = "any"
+        self.tickets_priority = "any"
+        self.tickets_search = ""
+        self.tickets_view = "Overview"
+        self.tickets_drill_scroll = True
+        # Deferred: the chart that was double-clicked is rebuilt by the refresh.
+        QTimer.singleShot(0, self.refresh_page)
+
+    def clear_chart_tickets(self):
+        self.tickets_drill = None
+        QTimer.singleShot(0, self.refresh_page)
 
     def ticket_table_panel(self):
         box, bl = panel()
@@ -519,7 +584,12 @@ class TicketsPage:
             [("any", "Any priority")] + [(p, p.title()) for p in D.PRIORITIES], self.tickets_priority
         )
         count = label(str(len(tickets)), "count")
-        bl.addWidget(row(label("Tickets · " + quick, "section"), count, None, search, status, priority))
+        drill = self.tickets_drill
+        title = label("Tickets · " + (drill["caption"] if drill else quick), "section")
+        head = [title, count, None]
+        if drill:
+            head.append(button("Show all", self.clear_chart_tickets, "times"))
+        bl.addWidget(row(*head, search, status, priority))
         table = QTableWidget(len(tickets), len(TICKET_COLUMNS))
         table.setObjectName("ticketTable")
         table.setAccessibleName("Tickets")

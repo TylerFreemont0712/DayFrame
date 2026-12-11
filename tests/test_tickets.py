@@ -292,6 +292,42 @@ class TicketsUiTests(unittest.TestCase):
         self.settle()
         self.assertEqual((self.w.tickets_view, self.w.tickets_ticket), ("Details", first))
 
+    def test_double_clicking_a_chart_lists_the_tickets_behind_it(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+        from dayframe.core import ticket_stats as S
+        from dayframe.ui.views.charts import BarList, ColumnChart
+
+        self.w.navigate("Tickets")
+        self.w.change_tickets_view("Overview")
+        self.settle()
+        charts = self.w.workspace.findChildren(BarList)
+        stages = charts[0]  # Open by stage: the first bar list on the overview
+        row = next(i for i, (_, count) in enumerate(stages.rows) if count)
+        # A double-click on the bar itself, not a direct signal.
+        QTest.mouseDClick(stages, Qt.LeftButton, Qt.NoModifier, QPoint(20, row * BarList.ROW + 4))
+        self.settle()
+        self.assertEqual(self.w.tickets_view, "Overview")
+        expected = {
+            t["id"] for t in self.s.list("ticket") if not t["archived"] and t["status"] == S.OPEN_STAGES[row]
+        }
+        table = self.w.ticket_table
+        shown = {table.item(r, 0).data(Qt.UserRole) for r in range(table.rowCount())}
+        self.assertTrue(expected)
+        self.assertEqual(shown, expected)
+        self.assertIn("Stage:", self.w.tickets_drill["caption"])
+        # The completed-per-day chart lists the tickets finished that day.
+        completed = self.w.workspace.findChildren(ColumnChart)[0]
+        slot = next(i for i, value in enumerate(completed.series[0][1]) if value)
+        spec = ("completed_day", completed.slots[slot])
+        completed.activated.emit(slot, 0)
+        self.settle()
+        self.assertEqual(self.w.tickets_drill["spec"], spec)
+        self.assertEqual(self.w.ticket_table.rowCount(), completed.series[0][1][slot])
+        self.w.clear_chart_tickets()
+        self.settle()
+        self.assertIsNone(self.w.tickets_drill)
+
     def test_current_view_lists_work_with_actions(self):
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest

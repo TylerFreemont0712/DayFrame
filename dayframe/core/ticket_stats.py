@@ -79,8 +79,9 @@ def overview(snapshot, today, zone, now_ms):
     counts = {}
     for t in open_tickets:
         counts[t["project_id"]] = counts.get(t["project_id"], 0) + 1
-    by_project = sorted(
-        ((projects.get(pid, {}).get("name", "Project"), n) for pid, n in counts.items()),
+    # Project rows keep their ids beside their names, so a click can list that project's tickets.
+    project_rows = sorted(
+        ((projects.get(pid, {}).get("name", "Project"), n, pid) for pid, n in counts.items()),
         key=lambda x: (-x[1], x[0]),
     )
     tracked_by_ticket = {}
@@ -90,10 +91,15 @@ def overview(snapshot, today, zone, now_ms):
         )
     effort = {}
     for t in tickets:
-        name = projects.get(t["project_id"], {}).get("name", "Project")
-        estimate, tracked = effort.get(name, (0, 0))
-        effort[name] = (estimate + t["estimate_min"] * 60_000, tracked + tracked_by_ticket.get(t["id"], 0))
+        estimate, tracked = effort.get(t["project_id"], (0, 0))
+        effort[t["project_id"]] = (
+            estimate + t["estimate_min"] * 60_000,
+            tracked + tracked_by_ticket.get(t["id"], 0),
+        )
     effort_rows = sorted(effort.items(), key=lambda kv: -(kv[1][0] + kv[1][1]))[:6]
+    effort_names = [
+        (projects.get(pid, {}).get("name", "Project"), values, pid) for pid, values in effort_rows
+    ]
     return {
         "open": len(open_tickets),
         "active": sum(t["status"] in ("ready", "doing", "review") for t in open_tickets),
@@ -111,10 +117,38 @@ def overview(snapshot, today, zone, now_ms):
         "tracked_days": tracked_by_day,
         "weekly": weekly,
         "by_status": by_status,
-        "by_project": by_project,
-        "effort": effort_rows,
+        "by_project": [(name, n) for name, n, _ in project_rows],
+        "by_project_ids": [pid for _, _, pid in project_rows],
+        "effort": [(name, values) for name, values, _ in effort_names],
+        "effort_ids": [pid for _, _, pid in effort_names],
         "week_start": this_week.isoformat(),
     }
+
+
+def chart_tickets(spec, tickets, entries, zone):
+    """The tickets behind one mark of the Tickets overview. spec is (kind, value), where value is
+    a day, a week's Sunday, a stage or a project id, matching the chart it came from."""
+    kind, value = spec
+    if kind == "completed_day":
+        return [t for t in tickets if t["completed_at"] and day_of(t["completed_at"], zone) == value]
+    if kind == "tracked_day":
+        start, end = D.day_bounds(value, zone)
+        ids = {e["ticket_id"] for e in entries if overlap(e, start, end)}
+        return [t for t in tickets if t["id"] in ids]
+    if kind in ("created_week", "completed_week"):
+        start_day = date.fromisoformat(value)
+        start = D.day_bounds(start_day.isoformat(), zone)[0]
+        end = D.day_bounds((start_day + timedelta(days=7)).isoformat(), zone)[0]
+        if kind == "created_week":
+            return [t for t in tickets if t["created_at"] and start <= t["created_at"] < end]
+        return [t for t in tickets if t["completed_at"] and start <= t["completed_at"] < end]
+    if kind == "status":
+        return [t for t in tickets if t["status"] != "done" and t["status"] == value]
+    if kind == "open_project":
+        return [t for t in tickets if t["status"] != "done" and t["project_id"] == value]
+    if kind == "project":
+        return [t for t in tickets if t["project_id"] == value]
+    return []
 
 
 QUICK_VIEWS = (

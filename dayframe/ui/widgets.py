@@ -236,6 +236,31 @@ def panel(title=None):
     return w, l
 
 
+def background_window(widget, margins=10):
+    """A page or a block of Home set in its own background window. Under Ukiyo-e the window is
+    solid paper with an ink outline, so its contents read against the print; other themes draw
+    nothing around it."""
+    frame = QFrame()
+    frame.setObjectName("pageWindow")
+    layout = QVBoxLayout(frame)
+    layout.setContentsMargins(margins, margins, margins, margins)
+    layout.setSpacing(0)
+    layout.addWidget(widget)
+    return frame
+
+
+def fixed_row(*blocks, spacing=8):
+    """Blocks side by side in fixed proportions, given as (widget, stretch) pairs. There are no
+    dividers to drag, so the sizes stay where the page sets them."""
+    holder = QWidget()
+    layout = QHBoxLayout(holder)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(spacing)
+    for widget, stretch in blocks:
+        layout.addWidget(widget, stretch)
+    return holder
+
+
 def scroll(w, fit_width=False):
     """A frameless scroll area. fit_width keeps the content to the area's width (no sideways
     scrolling), for narrow panes whose content can shrink."""
