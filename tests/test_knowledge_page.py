@@ -124,6 +124,13 @@ class AssistantKnowledgeTests(unittest.TestCase):
         # Only notes that exist can be added to: a day long before any work has none.
         self.assertIn("error", A.run_tool(ctx, "write_note", {"append_to": "2020-01-01", "text": "y"}))
 
+    def test_write_note_files_a_new_note_under_a_project(self):
+        ctx = self.context()
+        A.run_tool(ctx, "write_note", {"title": "Debrief", "text": "All of it.", "project": self.p["name"]})
+        self.apply(ctx.proposals[0])
+        self.assertEqual(self.s.read("note", ctx.proposals[0]["record_id"])["project_id"], self.p["id"])
+        self.assertIn("error", A.run_tool(ctx, "write_note", {"title": "X", "text": "y", "project": "Nope"}))
+
     def test_write_note_keeps_pictures_as_the_notes_files(self):
         ctx = self.context()
         ctx.keep_picture("chart.png", b"\x89PNG fake", "image/png", 3, 2)

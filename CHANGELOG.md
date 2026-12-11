@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Notes and references filed under a project are listed under that project in Knowledge's By date view, whatever their date, instead of under their day.
+- The local AI can file a new note under a project when it writes one.
+
 ## 0.11.1 — 2026-12-11
 
 - Knowledge's By date view lists projects under Projects instead of Other dates, each with the notes filed under it; other undated notes are under Other notes.

@@ -3227,6 +3227,10 @@ def list_notes(ctx, args):
         "text": {"type": "string", "description": "Markdown; link other notes as [[Note title]]"},
         "type": {"type": "string", "description": "note (default) or reference, for a new note"},
         "folder": {"type": "string", "description": "Folder for a new note, such as Work/How-tos"},
+        "project": {
+            "type": "string",
+            "description": "Project name or key to file a new note under, when the note is about one",
+        },
         "tags": {"type": "array", "items": TEXT},
         "append_to": {"type": "string", "description": "A note's id, title, ticket key, date or name"},
         "heading": {"type": "string", "description": "Heading for the added part, with append_to"},
@@ -3281,11 +3285,13 @@ def write_note(ctx, args):
     folder = "/".join(
         p.strip() for p in str(args.get("folder") or "").replace("\\", "/").split("/") if p.strip()
     )
+    project_id = ctx.project(args["project"])["id"] if args.get("project") else ""
     note_id = new_id()
     text, files = _note_pictures(text, note_id, pictures)
     payload = {
         "id": note_id,
         "title": title,
+        "project_id": project_id,
         "note_type": kind,
         "body": text + "\n",
         "tags": tags,

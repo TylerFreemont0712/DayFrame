@@ -288,12 +288,18 @@ class KnowledgePage:
 
     def knowledge_date_tree(self, tree, brain):
         """Year › Month › Day: a month opens its note and lists its weeks and days; a day opens
-        its note and lists the notes dated that day."""
+        its note and lists the notes dated that day. Projects follow, each listing the notes and
+        references filed under it whatever their date, then the other undated notes."""
         open_id = self.current_note_id()
         current = None
+        project_ids = {h["project_id"] for h in brain.headers.values() if h["type"] == "project"}
+
+        def filed(h):
+            return h["type"] in KN.FREE_TYPES and h["project_id"] in project_ids
+
         dated = {}
         for h in brain.headers.values():
-            if h["type"] in ("daily", "weekly", "monthly") or not h["date"]:
+            if h["type"] in ("daily", "weekly", "monthly") or not h["date"] or filed(h):
                 continue
             dated.setdefault(h["date"][:10], []).append(h)
         months = sorted(
@@ -349,11 +355,11 @@ class KnowledgePage:
             h
             for h in brain.headers.values()
             if h["type"] not in ("daily", "weekly", "monthly")
-            and (not h["date"] or D.note_id("daily", h["date"][:10]) not in brain.headers)
+            and (filed(h) or not h["date"] or D.note_id("daily", h["date"][:10]) not in brain.headers)
         ]
-        # Undated notes: each project with the notes filed under it, then everything else.
+        # Each project with the notes filed under it, then the other undated notes.
         projects = sorted(
-            (h for h in undated if h["type"] == "project"),
+            (h for h in brain.headers.values() if h["type"] == "project"),
             key=lambda h: (h["state"] != "", h["title"].casefold()),
         )
         project_items = {}
@@ -367,8 +373,11 @@ class KnowledgePage:
                 if h["id"] == open_id:
                     current = item
         rest = [h for h in undated if h["type"] != "project"]
+        # Notes and references first (the newest on top), then ticket and meeting notes.
+        rest.sort(key=lambda x: (x["date"], x["title"].casefold()), reverse=True)
+        rest.sort(key=lambda x: x["type"] not in KN.FREE_TYPES)
         other = None
-        for h in sorted(rest, key=lambda x: (x["date"], x["title"].casefold()), reverse=True):
+        for h in rest:
             parent = project_items.get(h["project_id"]) if h["project_id"] else None
             if parent is None:
                 if other is None:
