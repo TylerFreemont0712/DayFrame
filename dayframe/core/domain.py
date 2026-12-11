@@ -332,6 +332,15 @@ def blocking_summary(blockers):
     return "Blocked" if len(blockers) == 1 else "Blocked · %d of %d open" % (waiting, len(blockers))
 
 
+# The Kanban Complete lane keeps a day of finished tickets in view and folds older ones away.
+RECENT_DONE_MS = 24 * 3600 * 1000
+
+
+def recently_done(ticket, now_ms):
+    """True for a ticket finished within the last day (so also any finished today)."""
+    return ticket.get("status") == "done" and ticket.get("completed_at", 0) > now_ms - RECENT_DONE_MS
+
+
 def blockers_text(blockers, key):
     """Tooltip lines naming every blocker; finished ones are ticked."""
     if not blockers:

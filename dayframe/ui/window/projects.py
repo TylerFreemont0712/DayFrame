@@ -1,6 +1,8 @@
 """Projects page: project tree, Map/Kanban/Details views, sections and filters."""
 
 from __future__ import annotations
+import time
+
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -309,13 +311,23 @@ class ProjectsPage:
             lanes = QHBoxLayout(board)
             lanes.setContentsMargins(0, 0, 0, 0)
             lanes.setSpacing(5)
+            now = int(time.time() * 1000)
             for status in D.STATUSES:
                 col, cl = column(spacing=3)
                 group = [t for t in tickets if t["status"] == status]
+                older = []
+                if status == "done":
+                    # A day of finished tickets stays; older ones fold into a badge below.
+                    older = [t for t in group if not D.recently_done(t, now)]
+                    if not getattr(self, "kanban_older_open", False):
+                        group = [t for t in group if D.recently_done(t, now)]
                 header = row(
                     status_label(status),
                     label(D.STATUS_NAMES[status], "section"),
-                    label(str(len(group)), "count"),
+                    label(
+                        str(len(group) + (0 if getattr(self, "kanban_older_open", False) else len(older))),
+                        "count",
+                    ),
                     None,
                 )
                 cl.addWidget(header)
@@ -332,6 +344,8 @@ class ProjectsPage:
                     item.setToolTip(t["title"] + ("\n\n" + blockers if blockers else ""))
                     lst.addItem(item)
                 cl.addWidget(lst, 1)
+                if older:
+                    cl.addWidget(self.older_done_badge(len(older)))
                 lanes.addWidget(col, 1)
             self.work_layout.addWidget(scroll(board), 1)
         else:
@@ -375,6 +389,26 @@ class ProjectsPage:
             table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
             table.cellClicked.connect(lambda r, c: self.select_ticket(table.item(r, 0).data(Qt.UserRole)))
             self.work_layout.addWidget(table, 1)
+
+    def older_done_badge(self, count):
+        """The badge under the Complete lane that opens (or folds again) tickets finished more
+        than a day ago."""
+        shown = getattr(self, "kanban_older_open", False)
+        text = "Hide older tickets" if shown else "%d older ticket%s" % (count, "" if count == 1 else "s")
+        badge = button(
+            text, lambda: QTimer.singleShot(0, self.toggle_older_done), "angle-up" if shown else "history"
+        )
+        badge.setObjectName("olderTickets")
+        badge.setToolTip(
+            "Fold away tickets finished more than a day ago"
+            if shown
+            else "Open the %d ticket%s finished more than a day ago" % (count, "" if count == 1 else "s")
+        )
+        return badge
+
+    def toggle_older_done(self):
+        self.kanban_older_open = not getattr(self, "kanban_older_open", False)
+        self.refresh_page()
 
     def change_project_view(self, view):
         if self.leave_editor():

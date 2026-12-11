@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Complete lane on the Kanban keeps only tickets finished within the last day. Older ones fold into a badge under the lane, "6 older tickets", that opens them when clicked.
 - Projects shown is now a check-box menu on the All tickets board (in place of the single-project drop-down) and on the Calendar as well as Tickets and Today: untick projects to leave their tickets, deadlines and work blocks off those pages.
 - Ukiyo-e's panels, lanes and lists are more opaque, so text reads more easily over the print.
 - A new Ukiyo-e theme that goes all out: real woodblock prints hang behind the pages, one per scheme, from The Met's public-domain collection. Ai-zuri shows Hokusai's Great Wave, Matsu the pines of Hodogaya, Sumi-e the lake at Misaka in grayscale, Yoru Hiroshige's snowy evening at Kanbara dimmed for night, and the new Aka-Fuji scheme the Red Fuji. The navigation rail is printed indigo seigaiha with a vermilion seal, and the top bar carries a title slip naming the page in Japanese with today's date in kanji. Headings, hints and tabs that sit on the print get a paper backing so they stay readable.

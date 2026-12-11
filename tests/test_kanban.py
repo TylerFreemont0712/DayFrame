@@ -91,6 +91,36 @@ class KanbanTests(unittest.TestCase):
         self.window.undo()
         self.assertEqual(self.store.read("ticket", tickets[1]["id"])["status"], "ready")
 
+    def test_complete_lane_folds_tickets_finished_over_a_day_ago(self):
+        now = int(time.time() * 1000)
+        self.assertTrue(D.recently_done({"status": "done", "completed_at": now - 3600_000}, now))
+        self.assertFalse(D.recently_done({"status": "done", "completed_at": now - 25 * 3600_000}, now))
+        self.assertFalse(D.recently_done({"status": "done", "completed_at": 0}, now))
+        self.assertFalse(D.recently_done({"status": "doing", "completed_at": now}, now))
+        fresh = self.ticket(title="Finished this morning", status="done")
+        old = self.ticket(title="Finished last week", status="done", completed_at=now - 3 * 24 * 3600_000)
+
+        def lane_ids():
+            APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            done = next(lane for lane in self.window.findChildren(TicketList) if lane.status == "done")
+            return [done.item(i).data(Qt.UserRole) for i in range(done.count())]
+
+        def badge():
+            return next(
+                b for b in self.window.workspace.findChildren(QPushButton) if b.objectName() == "olderTickets"
+            )
+
+        self.board()
+        self.assertEqual(lane_ids(), [fresh["id"]])
+        self.assertEqual(badge().text(), "1 older ticket")
+        badge().click()
+        APP.processEvents()
+        self.assertEqual(set(lane_ids()), {fresh["id"], old["id"]})
+        self.assertEqual(badge().text(), "Hide older tickets")
+        badge().click()
+        APP.processEvents()
+        self.assertEqual(lane_ids(), [fresh["id"]])
+
     def test_every_stage_has_its_own_symbol_on_lanes_menus_and_choices(self):
         from dayframe.ui.status import status_color, status_pixmap
 

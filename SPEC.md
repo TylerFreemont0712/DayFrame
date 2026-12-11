@@ -110,7 +110,7 @@ Pinning a priority does not change its project or workflow status. Marking a tic
 
 ### TKT-01: Projects landing
 
-Projects opens an all-ticket Kanban, with project filters and optional grouping. The Projects shown menu (check boxes, kept per device) leaves unticked projects' tickets off Today, the All tickets board and table, the Tickets lists and the calendar's deadlines and work blocks; opening such a project by name still shows its tickets. An individual project opens its Map; its Kanban and Details views remain available.
+Projects opens an all-ticket Kanban, with project filters and optional grouping. The Projects shown menu (check boxes, kept per device) leaves unticked projects' tickets off Today, the All tickets board and table, the Tickets lists and the calendar's deadlines and work blocks; opening such a project by name still shows its tickets. The Complete lane keeps tickets finished within the last day; older ones fold into a badge under the lane ("6 older tickets") that opens them, and folds them away again. An individual project opens its Map; its Kanban and Details views remain available.
 
 ### TKT-02: workflow
 
