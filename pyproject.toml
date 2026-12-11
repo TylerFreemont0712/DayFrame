@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dayframe-desktop"
-version = "0.9.3"
+version = "0.9.4"
 description = "Private native desktop planning, tickets, and time tracking"
 readme = "README.md"
 license = "Apache-2.0"

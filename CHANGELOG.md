@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.4 — 2026-12-11
+
 - The Complete lane on the Kanban keeps only tickets finished within the last day. Older ones fold into a badge under the lane, "6 older tickets", that opens them when clicked.
 - Projects shown is now a check-box menu on the All tickets board (in place of the single-project drop-down) and on the Calendar as well as Tickets and Today: untick projects to leave their tickets, deadlines and work blocks off those pages.
 - Ukiyo-e's panels, lanes and lists are more opaque, so text reads more easily over the print.
