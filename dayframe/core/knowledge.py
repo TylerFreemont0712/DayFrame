@@ -383,6 +383,8 @@ def linked_ids(text):
     return [unquote(n) for n in NOTE_LINK.findall(text or "")]
 
 
+# The most notes the graph shows at once (KNW-10).
+GRAPH_LIMIT = 150
 # The owner's templates are notes and references in this folder (D-124).
 TEMPLATE_FOLDER = "Templates"
 PLACEHOLDER = re.compile(r"\{\{\s*(date|time|weekday|title|month|week)\s*\}\}", re.I)
@@ -776,6 +778,67 @@ class Brain:
             found.append(h)
         found.sort(key=lambda h: (h["date"] or "", h["updated"]), reverse=True)
         return found
+
+    def neighbours(self, note_id):
+        """Notes this one links to (in DayFrame's part and the owner's), the notes linking to it,
+        and the project it is filed under."""
+        found = set(self.links_in(self.text(note_id))) | set(self.backlinks(note_id))
+        project = self.headers[note_id]["project_id"]
+        if project and D.note_id("project", project) in self.headers:
+            found.add(D.note_id("project", project))
+        found.discard(note_id)
+        return {n for n in found if n in self.headers}
+
+    def graph(self, center=None, depth=1, limit=GRAPH_LIMIT):
+        """{"nodes": [{"id", "title", "type", "detail"}], "edges": [(a, b)], "center", "cut"}.
+
+        Around center: the notes up to depth links away. Without one: every note the owner
+        linked or that links to another in its own text, with the projects they are filed
+        under. At most limit notes, the most linked kept; cut says whether some were left out.
+        """
+        edges = set()
+        if center and center in self.headers:
+            picked = {center: 0}
+            ring = [center]
+            for step in range(1, max(1, depth) + 1):
+                following = []
+                for note_id in ring:
+                    for other in sorted(self.neighbours(note_id)):
+                        edges.add(tuple(sorted((note_id, other))))
+                        if other not in picked:
+                            picked[other] = step
+                            following.append(other)
+                ring = following
+        else:
+            picked = {}
+            for source, n in self.stored.items():
+                if source not in self.headers:
+                    continue
+                for target in self.links_in(n["body"]):
+                    if target != source and target in self.headers:
+                        edges.add(tuple(sorted((source, target))))
+                        picked.setdefault(source, 1)
+                        picked.setdefault(target, 1)
+            for note_id in list(picked):
+                project = self.headers[note_id]["project_id"]
+                if project and D.note_id("project", project) in self.headers:
+                    edges.add(tuple(sorted((note_id, D.note_id("project", project)))))
+                    picked.setdefault(D.note_id("project", project), 1)
+        degree = {}
+        for a, b in edges:
+            degree[a] = degree.get(a, 0) + 1
+            degree[b] = degree.get(b, 0) + 1
+        cut = len(picked) > limit
+        if cut:
+            keep = sorted(picked, key=lambda n: (n != center, picked[n], -degree.get(n, 0), n))[:limit]
+            picked = {n: picked[n] for n in keep}
+        nodes = []
+        for note_id in picked:
+            h = self.headers[note_id]
+            detail = TYPE_NAMES.get(h["type"], "Note") + (" · " + h["date"] if h.get("date") else "")
+            nodes.append({"id": note_id, "title": h["title"], "type": h["type"], "detail": detail})
+        kept = [(a, b) for a, b in sorted(edges) if a in picked and b in picked]
+        return {"nodes": nodes, "edges": kept, "center": center if center in picked else None, "cut": cut}
 
     def templates(self):
         """The owner's templates: notes and references in the Templates folder."""

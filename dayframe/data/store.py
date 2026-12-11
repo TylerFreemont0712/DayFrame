@@ -18,6 +18,7 @@ from importlib.resources import files
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from ..core import domain as D
+from ..core import knowledge as KN
 from ..core import map_layout as ML
 from ..core import meeting_import as MI
 from ..core import planning as P
@@ -1103,6 +1104,82 @@ class Store:
             else:
                 ids.append(self.save_note(item, source="import")["id"])
         return ids
+
+    def merge_people(self, p):
+        """Merge one person or client page into another (KNW-11): the target gets the source's
+        names as aliases, its tags and its text under "From <name>", and the source is archived.
+        Returns the target and what Undo needs to put both back."""
+        source, target = p.get("source", ""), p.get("target", "")
+        if not (source.startswith("person:") and target.startswith("person:")) or source == target:
+            raise ValueError("Choose two different person or client pages.")
+        old_source, old_target = self.read("note", source), self.read("note", target)
+        if old_target and old_target["archived"]:
+            old_target = None
+        source_title = (old_source or {}).get("title") or " ".join(str(p.get("source_title", "")).split())
+        target_title = (old_target or {}).get("title") or " ".join(str(p.get("target_title", "")).split())
+        if not source_title or not target_title:
+            raise ValueError("Both pages need a name.")
+        keep = ("body", "details", "tags", "title", "archived")
+        undo = {
+            "source": source,
+            "target": target,
+            "source_before": {k: old_source[k] for k in keep}
+            if old_source and not old_source["archived"]
+            else None,
+            "target_before": {k: old_target[k] for k in keep} if old_target else None,
+        }
+        details = dict((old_target or {}).get("details") or {})
+        names = list(details.get("aliases", []))
+        moved = [source_title] + list(((old_source or {}).get("details") or {}).get("aliases", []))
+        seen = {KN.person_key(n) for n in names} | {KN.person_key(target_title)}
+        for name in moved:
+            if KN.person_key(name) and KN.person_key(name) not in seen:
+                names.append(name)
+                seen.add(KN.person_key(name))
+        details["aliases"] = names[:40]
+        body = (old_target or {}).get("body", "")
+        if old_source and not old_source["archived"] and old_source["body"].strip():
+            body = (
+                body.rstrip()
+                + ("\n\n" if body.strip() else "")
+                + "## From "
+                + source_title
+                + "\n\n"
+                + old_source["body"].strip()
+                + "\n"
+            )
+        tags = list(
+            dict.fromkeys(
+                list((old_target or {}).get("tags") or []) + list((old_source or {}).get("tags") or [])
+            )
+        )
+        merged = self.save_note(
+            {
+                "id": target,
+                "title": target_title,
+                "details": details,
+                "body": body,
+                "tags": tags[:40],
+                "archived": 0,
+            },
+            source="merge",
+        )
+        if old_source and not old_source["archived"]:
+            self.save_note({"id": source, "archived": 1}, source="merge")
+        return {"id": merged["id"], "undo": undo}
+
+    def unmerge_people(self, undo):
+        """Put both pages back as they were before merge_people."""
+        for key, before in (("target", undo.get("target_before")), ("source", undo.get("source_before"))):
+            note_id = undo.get(key, "")
+            if not note_id.startswith("person:"):
+                raise ValueError("That is not a merge to undo.")
+            if before is None:
+                if key == "target" and self.read("note", note_id):
+                    self.save_note({"id": note_id, "archived": 1}, source="merge")
+                continue
+            self.save_note({"id": note_id, **before}, source="merge")
+        return {"id": undo["source"]}
 
     def unimport_notes(self, notes):
         """Undo an import: each item gives a note's id and the text it had before (None for a
@@ -2490,6 +2567,10 @@ class Store:
                 return self.import_notes(p["notes"])
             if method == "note.unimport":
                 return self.unimport_notes(p["notes"])
+            if method == "note.merge":
+                return self.merge_people(p)
+            if method == "note.unmerge":
+                return self.unmerge_people(p)
             if method == "review.add":
                 return self.review_add(p)
             if method == "review.decide":

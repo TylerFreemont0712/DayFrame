@@ -515,7 +515,9 @@ class KnowledgePage:
             back.setToolTip("Back to " + (brain.headers.get(history[-1], {}).get("title") or "the last note"))
             back.setAccessibleName("Back")
             header.insertWidget(0, back)
-        if self.knowledge_mode == "review":
+        if self.knowledge_mode == "graph":
+            self.show_graph()
+        elif self.knowledge_mode == "review":
             self.show_review()
         elif self.knowledge_mode == "inbox":
             self.show_inbox()
@@ -624,6 +626,9 @@ class KnowledgePage:
             )
         )
         header.addWidget(pin)
+        graph = button("Graph", lambda: self.open_graph(note_id), "project-diagram")
+        graph.setToolTip("The notes linked with this one")
+        header.addWidget(graph)
         more = button("", None, "ellipsis-h")
         more.setToolTip("More actions")
         more.setAccessibleName("More actions for this note")
@@ -764,6 +769,17 @@ class KnowledgePage:
         menu.addAction(
             icon("history"), "History…", lambda: QTimer.singleShot(0, lambda: self.note_history(note_id))
         )
+        if h["type"] == "person":
+            menu.addAction(
+                icon("user-tag"),
+                "Other names…",
+                lambda: QTimer.singleShot(0, lambda: self.edit_aliases(note_id)),
+            )
+            menu.addAction(
+                icon("compress-alt"),
+                "Merge into…",
+                lambda: QTimer.singleShot(0, lambda: self.merge_person(note_id)),
+            )
         if h["inbox"]:
             menu.addAction(icon("check"), "Filed (out of the Inbox)", lambda: self.mark_filed(note_id))
         elif h["type"] in KN.FREE_TYPES:

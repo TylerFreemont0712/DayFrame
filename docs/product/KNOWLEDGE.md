@@ -47,7 +47,7 @@ Every Meeting event has a note. When the meeting is a ticket (D-110), the meetin
 
 ### People and clients
 
-Person and client pages come from translation clients (the Client field of Translation tickets) and the Attendees line of meeting notes, and the owner can add more. A page lists the tickets, translation jobs, meetings and notes that name the person, with the owner's own text (contact details, preferences). Two pages can be merged into one; the merged name is kept as an alias so the same name never makes a new page (phase 3).
+Person and client pages come from translation clients (the Client field of Translation tickets) and the Attendees line of meeting notes, and the owner can add more. A page lists the tickets, translation jobs, meetings and notes that name the person, with the owner's own text (contact details, preferences). Two pages can be merged into one with Merge into…; the merged name is kept as an alias so the same name never makes a new page, and Other names… edits a page's aliases.
 
 ## Organization
 
@@ -108,5 +108,7 @@ Knowledge › Import a Markdown folder… reads a folder of Markdown notes once:
 | 1 | Database notes and change log, notes that exist on their own (ticket, meeting, daily, weekly, monthly, project, person), the Knowledge page with its views and the live editor, notes on the ticket page, private notes, the import, the local AI's notes tools and the MCP server on the database |
 | 2 | Inbox with filing suggestions, the owner's templates, images and files in notes, version history, the Review queue for Claude's proposals and the summaries drafted when a ticket is finished |
 | 3 | Graph view, merging people and clients |
+
+All three phases are in. The graph shows the notes linked with the open one (one or two steps away) or every note the owner linked, colored by type; a click opens a note.
 
 Semantic search with a local embedding model is an idea for later ([IDEAS.md](../status/IDEAS.md)).

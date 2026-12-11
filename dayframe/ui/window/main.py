@@ -38,6 +38,7 @@ from .workcodes import WorkCodesMixin
 from .trash import TrashMixin
 from .meetings import MeetingsMixin
 from .knowledge import KnowledgePage
+from .knowledge_graph import KnowledgeGraphMixin
 from .knowledge_review import KnowledgeReviewMixin
 
 
@@ -61,6 +62,7 @@ class DayFrame(
     AssistantPage,
     KnowledgePage,
     KnowledgeReviewMixin,
+    KnowledgeGraphMixin,
     SettingsPage,
     CodePage,
     CodeRepoViews,
