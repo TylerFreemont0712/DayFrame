@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.5 — 2026-12-11
+
 - Ukiyo-e fits together more smoothly: the top and bottom bars leave room for their double rules, the page name slip is larger, page titles sit on one paper strip with their buttons, small labels have rounded paper backings, and the Projects shown filter looks like the drop-downs beside it.
 
 ## 0.9.4 — 2026-12-11
