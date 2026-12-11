@@ -191,7 +191,7 @@ class KnowledgePage:
         l.addWidget(row(new, today, None))
         inbox = sum(1 for h in self.brain().headers.values() if h["inbox"])
         waiting = self.review_count()
-        if inbox or waiting or self.knowledge_mode:
+        if inbox or waiting or self.knowledge_mode in ("inbox", "review"):
             for mode, glyph, name, count, tip in (
                 ("inbox", "inbox", "Inbox", inbox, "Notes waiting to be filed"),
                 ("review", "check-double", "Review", waiting, "Proposals from Claude and the local AI"),
