@@ -38,6 +38,7 @@ from .workcodes import WorkCodesMixin
 from .trash import TrashMixin
 from .meetings import MeetingsMixin
 from .knowledge import KnowledgePage
+from .knowledge_review import KnowledgeReviewMixin
 
 
 # Pages with the side pane next to the work area.
@@ -59,6 +60,7 @@ class DayFrame(
     TranslatePage,
     AssistantPage,
     KnowledgePage,
+    KnowledgeReviewMixin,
     SettingsPage,
     CodePage,
     CodeRepoViews,
@@ -215,8 +217,10 @@ class DayFrame(
 
     def execute(self, method, payload=None, refresh=True):
         try:
+            before = self.data
             result = self.store.command(method, payload)
             self.data = self.store.snapshot()
+            self.knowledge_changed(before, self.data)
             if refresh:
                 self.refresh_page()
             self.tick()

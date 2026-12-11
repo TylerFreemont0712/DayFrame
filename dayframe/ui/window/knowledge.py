@@ -30,6 +30,7 @@ from ...data import knowledge as KD
 from ..code_dialogs import confirm
 from ..labels import LabelsEditor
 from ..theme import icon
+from ..views.files import FileList
 from ..views.note_editor import NoteEditor, NoteText, names_pattern
 from ..widgets import FormDialog, ask_text, button, column, combo, error, label, panel, row, scroll
 
@@ -160,6 +161,9 @@ class KnowledgePage:
         )
         new = button("New", None, "plus", True)
         menu = QMenu(new)
+        menu.addAction(
+            icon("inbox"), "Quick note to the Inbox", lambda: QTimer.singleShot(0, self.quick_note)
+        )
         menu.addAction(type_icon("note"), "Note", lambda: QTimer.singleShot(0, lambda: self.new_note("note")))
         menu.addAction(
             type_icon("reference"),
@@ -171,6 +175,8 @@ class KnowledgePage:
             "Person or client",
             lambda: QTimer.singleShot(0, lambda: self.new_note("person")),
         )
+        templates = menu.addMenu(icon("clipboard"), "From a template")
+        templates.aboutToShow.connect(lambda: self.template_menu(templates))
         menu.addSeparator()
         menu.addAction(
             icon("file-import"),
@@ -183,6 +189,23 @@ class KnowledgePage:
         )
         today.setToolTip("Today's note")
         l.addWidget(row(new, today, None))
+        inbox = sum(1 for h in self.brain().headers.values() if h["inbox"])
+        waiting = self.review_count()
+        if inbox or waiting or self.knowledge_mode:
+            for mode, glyph, name, count, tip in (
+                ("inbox", "inbox", "Inbox", inbox, "Notes waiting to be filed"),
+                ("review", "check-double", "Review", waiting, "Proposals from Claude and the local AI"),
+            ):
+                # One per line: side by side, the counts would be cut off in a narrow pane.
+                entry = button(
+                    "%s · %d" % (name, count), lambda _=False, m=mode: self.set_knowledge_mode(m), glyph
+                )
+                entry.setCheckable(True)
+                entry.setChecked(self.knowledge_mode == mode)
+                entry.setFlat(True)
+                entry.setToolTip(tip)
+                entry.setAccessibleName("%s, %d" % (name, count))
+                l.addWidget(row(entry, None))
         search = QLineEdit(self.knowledge_query)
         search.setPlaceholderText("Search Knowledge")
         search.setAccessibleName("Search Knowledge")
@@ -462,6 +485,17 @@ class KnowledgePage:
             current = None
         return current
 
+    def set_knowledge_mode(self, mode):
+        """Show the Inbox or the Review queue; choosing the one shown goes back to the note."""
+        self.flush_note_editors()
+        self.knowledge_mode = "" if mode == self.knowledge_mode else mode
+        if self.knowledge_mode == "review":
+            self.collect_reviews(force=True)
+        if self.page != "Knowledge":
+            self.navigate("Knowledge")
+        else:
+            self.refresh_page()
+
     def set_knowledge_view(self, view):
         if view and view != self.knowledge_view:
             self.knowledge_view = view
@@ -481,7 +515,11 @@ class KnowledgePage:
             back.setToolTip("Back to " + (brain.headers.get(history[-1], {}).get("title") or "the last note"))
             back.setAccessibleName("Back")
             header.insertWidget(0, back)
-        if self.knowledge_query.strip():
+        if self.knowledge_mode == "review":
+            self.show_review()
+        elif self.knowledge_mode == "inbox":
+            self.show_inbox()
+        elif self.knowledge_query.strip():
             self.knowledge_results()
         elif self.knowledge_tag:
             self.knowledge_tagged()
@@ -609,6 +647,9 @@ class KnowledgePage:
         info = label("  ·  ".join(meta), "muted")
         info.setWordWrap(True)
         body.addWidget(info)
+        if h["inbox"]:
+            body.addWidget(label("IN THE INBOX", "section"))
+            body.addWidget(self.filing_row(note_id))
         if h["tags"]:
             tags = []
             for tag in h["tags"][:12]:
@@ -627,12 +668,25 @@ class KnowledgePage:
                 row(
                     button(
                         "Start from the %s template" % ("meeting" if h["type"] == "meeting" else "contact"),
-                        lambda: editor.setPlainText(note["template"]),
+                        lambda: editor.setPlainText(self.note_template_text(h["type"], note["template"])),
                         "clipboard",
                     ),
                     None,
                 )
             )
+        files = [
+            f
+            for f in self.data.get("file", [])
+            if f["owner_kind"] == "note" and f["owner_id"] == note_id and not f["archived"]
+        ]
+        add_files = button("Add files…", lambda: self.pick_files("note", note_id, False), "paperclip")
+        add_files.setToolTip("Attach files to this note; paste a picture into the text to keep it here too")
+        if files:
+            body.addWidget(label("FILES", "section"))
+            listing = FileList(self, "note", note_id)
+            listing.setMaximumHeight(min(220, 46 * len(files) + 8))
+            body.addWidget(listing)
+        body.addWidget(row(add_files, None))
         links = brain.backlinks(note_id)
         if links:
             body.addWidget(label("LINKED FROM", "section"))
@@ -675,6 +729,7 @@ class KnowledgePage:
             names = [h["title"] for h in self.brain().headers.values() if h["type"] in ("person", "project")]
         editor = NoteEditor(
             text,
+            paste_image=lambda image: self.paste_note_image(note_id, image),
             save=lambda value: self.save_note_text(note_id, value),
             open_link=self.knowledge_link,
             titles=lambda: [h["title"] for h in self.brain().headers.values()],
@@ -706,6 +761,17 @@ class KnowledgePage:
         menu.addAction(
             icon("tags"), "Tags…", lambda: QTimer.singleShot(0, lambda: self.edit_note_tags(note_id))
         )
+        menu.addAction(
+            icon("history"), "History…", lambda: QTimer.singleShot(0, lambda: self.note_history(note_id))
+        )
+        if h["inbox"]:
+            menu.addAction(icon("check"), "Filed (out of the Inbox)", lambda: self.mark_filed(note_id))
+        elif h["type"] in KN.FREE_TYPES:
+            menu.addAction(
+                icon("inbox"),
+                "Back to the Inbox",
+                lambda: self.set_note_field(note_id, "inbox", 1, "In the Inbox"),
+            )
         stored = self.brain().stored.get(note_id) or {}
         menu.addAction(
             icon("lock-open" if stored.get("private") else "lock"),
@@ -762,6 +828,9 @@ class KnowledgePage:
         if kind == "url":
             QDesktopServices.openUrl(QUrl(target))
             return
+        if kind == "file":
+            self.open_file(target)
+            return
         note_id = self.brain().resolve(target)
         if kind == "key" and note_id and note_id.startswith("ticket:"):
             self.open_ticket_details(note_id.partition(":")[2])
@@ -791,6 +860,7 @@ class KnowledgePage:
         self.knowledge_section = section
         self.knowledge_query = ""
         self.knowledge_tag = ""
+        self.knowledge_mode = ""
         if self.page != "Knowledge":
             self.navigate("Knowledge")
         else:
@@ -822,6 +892,7 @@ class KnowledgePage:
             return
         self.flush_note_editors()
         self.knowledge_query = text
+        self.knowledge_mode = ""
         focus = getattr(self, "knowledge_search_field", None)
         try:
             had_focus = focus is not None and focus.hasFocus()
@@ -842,6 +913,7 @@ class KnowledgePage:
         listed = self.page == "Knowledge" and self.knowledge_tag and not self.knowledge_query.strip()
         self.knowledge_tag = "" if listed and tag.casefold() == self.knowledge_tag.casefold() else tag
         self.knowledge_query = ""
+        self.knowledge_mode = ""
         if self.knowledge_tag:
             self.knowledge_view = "tag"
         if self.page != "Knowledge":

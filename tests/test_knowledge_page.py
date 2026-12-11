@@ -158,8 +158,9 @@ class McpTests(unittest.TestCase):
         tools = M.handle(self.k, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
         names = {t["name"] for t in tools}
         self.assertTrue({"search_notes", "read_note", "list_notes", "overview", "get_ticket"} <= names)
-        self.assertNotIn("write_note", names)
-        self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in tools))
+        # Only the proposal tools change anything, and only through the Review queue.
+        reads = [t for t in tools if t["name"] not in M.PROPOSE_TOOLS]
+        self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in reads))
         found, failed = self.call("search_notes", {"query": "portal"})
         self.assertFalse(failed)
         self.assertEqual(found["results"][0]["title"], "Ordering at Acme")

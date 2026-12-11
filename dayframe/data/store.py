@@ -219,6 +219,9 @@ SCHEMA19_TABLES = (
     "state TEXT NOT NULL,decided_at REAL NOT NULL,result TEXT NOT NULL,PRIMARY KEY(account_id,id))",
     "CREATE INDEX IF NOT EXISTS review_items_time ON review_items(account_id,created_at)",
 )
+# Commands a proposal in the Review queue may run, and how many decided items are kept.
+REVIEW_METHODS = ("note.save", "note.append", "ticket.save", "ticket.capture")
+MAX_REVIEW_DONE = 200
 # A version is kept when a note's text changes after this long without a save, so typing
 # saved every few seconds leaves one version per sitting (D-124).
 NOTE_VERSION_GAP_MS = 10 * 60 * 1000
@@ -1116,6 +1119,90 @@ class Store:
                 self._save("note", {"id": item["id"], "body": item["body"]}, source="import")
         return len(notes)
 
+    # Review queue (D-125) ------------------------------------------------------------------
+
+    def review_add(self, item):
+        """Add proposals waiting for the owner: {"source", "summary", "proposals": [{"method",
+        "payload", "summary", "kind", "record_id"}]}. Device-only, like the Assistant's chats."""
+        account = self.auth()
+        proposals = item.get("proposals")
+        if not isinstance(proposals, list) or not 1 <= len(proposals) <= 20:
+            raise ValueError("A review item holds one to twenty proposals.")
+        for p in proposals:
+            if (
+                not isinstance(p, dict)
+                or p.get("method") not in REVIEW_METHODS
+                or not isinstance(p.get("payload"), dict)
+            ):
+                raise ValueError("Only note and ticket changes can wait for review.")
+        text = json.dumps(proposals, ensure_ascii=False)
+        if len(text) > 200_000:
+            raise ValueError("That review item is too large.")
+        review_id = str(item.get("id") or uuid.uuid4())
+        if self.db.execute(
+            "SELECT 1 FROM review_items WHERE account_id=? AND id=?", (account["id"], review_id)
+        ).fetchone():
+            return {"id": review_id}
+        self.db.execute(
+            "INSERT INTO review_items VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                account["id"],
+                review_id,
+                int(item.get("created_at") or time.time() * 1000),
+                " ".join(str(item.get("source") or "")[:40].split()) or "Claude",
+                " ".join(str(item.get("summary") or "")[:300].split())
+                or proposals[0].get("summary", "")[:300],
+                text,
+                "pending",
+                0,
+                "",
+            ),
+        )
+        rows = self.db.execute(
+            "SELECT id FROM review_items WHERE account_id=? AND state!='pending' ORDER BY created_at DESC",
+            (account["id"],),
+        ).fetchall()
+        for row in rows[MAX_REVIEW_DONE:]:
+            self.db.execute("DELETE FROM review_items WHERE account_id=? AND id=?", (account["id"], row[0]))
+        return {"id": review_id}
+
+    def review_items(self, state=None):
+        """Review items, newest first: [{id, created_at, source, summary, proposals, state,
+        decided_at, result}]."""
+        with self.lock:
+            account = self.auth()
+            sql = "SELECT * FROM review_items WHERE account_id=?"
+            args = [account["id"]]
+            if state:
+                sql += " AND state=?"
+                args.append(state)
+            rows = self.db.execute(sql + " ORDER BY created_at DESC", args).fetchall()
+            out = []
+            for r in rows:
+                item = {k: r[k] for k in r.keys() if k != "account_id"}
+                item["proposals"] = json.loads(item["proposals"])
+                item["result"] = json.loads(item["result"]) if item["result"] else None
+                out.append(item)
+            return out
+
+    def review_decide(self, review_id, state, result=None):
+        if state not in ("pending", "applied", "skipped", "undone"):
+            raise ValueError("Unknown review state.")
+        account = self.auth()
+        changed = self.db.execute(
+            "UPDATE review_items SET state=?, decided_at=?, result=? WHERE account_id=? AND id=?",
+            (
+                state,
+                0 if state == "pending" else int(time.time() * 1000),
+                json.dumps(result, ensure_ascii=False, default=str) if result is not None else "",
+                account["id"],
+                review_id,
+            ),
+        ).rowcount
+        if not changed:
+            raise ValueError("That review item is gone.")
+        return {"id": review_id, "state": state}
+
     # Event tickets (D-110) ------------------------------------------------------------------
 
     def _calendar_project(self):
@@ -1828,6 +1915,22 @@ class Store:
         self.db.execute(
             "DELETE FROM note_versions WHERE account_id=? AND note_id=?", (account["id"], note_id)
         )
+        files = [f for f in self.list("file") if f["owner_kind"] == "note" and f["owner_id"] == note_id]
+        for f in files:
+            self._forget("file", f["id"])
+        if files:
+            self._forget_unused_parts()
+
+    def _forget_unused_parts(self):
+        account = self.auth()
+        used = {
+            D.part_id(f["sha256"], i, f["device_only"]) for f in self.list("file") for i in range(f["parts"])
+        }
+        for row in self.db.execute(
+            "SELECT id FROM file_parts WHERE account_id=?", (account["id"],)
+        ).fetchall():
+            if row[0] not in used:
+                self._forget("file_part", row[0])
 
     def purge_record(self, kind, record_id, notes=False):
         """Delete a record in the Trash for good, on this device only. Other devices keep it in
@@ -2387,6 +2490,10 @@ class Store:
                 return self.import_notes(p["notes"])
             if method == "note.unimport":
                 return self.unimport_notes(p["notes"])
+            if method == "review.add":
+                return self.review_add(p)
+            if method == "review.decide":
+                return self.review_decide(p["id"], p["state"], p.get("result"))
             direct = {
                 "project.save": "project",
                 "block.save": "block",

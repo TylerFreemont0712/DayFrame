@@ -3959,6 +3959,21 @@ SUMMARY_PROMPT = {
 }
 
 
+TICKET_SUMMARY_PROMPT = (
+    "Write the summary of this finished ticket from its note below, in English: two to four "
+    "sentences on what was done, decided and delivered, and anything left open. Use only facts "
+    "from the note. No heading, no preamble."
+)
+
+
+def ticket_summary_messages(note_text):
+    """Messages asking the model for a finished ticket's summary from its note (D-125)."""
+    return [
+        {"role": "system", "content": "You write short, factual summaries of finished work."},
+        {"role": "user", "content": TICKET_SUMMARY_PROMPT + "\n\n" + (note_text or "")[:12000]},
+    ]
+
+
 def summary_messages(sheet_text, lang="en"):
     """Messages asking the model for a weekly summary draft from the sheet's text."""
     return [

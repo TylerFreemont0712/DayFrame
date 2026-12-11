@@ -187,6 +187,9 @@ class AccountMixin:
         self.knowledge_query = ""
         self.knowledge_tag = ""
         self.knowledge_history = []
+        self.knowledge_mode = ""
+        self._summary_queue = []
+        self._review_checked = 0.0
         self.sync.token = None
         self.selected = None
         self.search_text = ""

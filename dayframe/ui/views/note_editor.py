@@ -129,7 +129,8 @@ class MarkdownHighlighter(QSyntaxHighlighter):
 
 def links_in_line(text, names=None):
     """[(start, end, kind, target)] for the links in one line of a note: note links, web links,
-    ticket keys, dates and the names in names. kind is "note", "url", "key", "date" or "name"."""
+    ticket keys, dates and the names in names. kind is "note", "file" (a file kept with the note),
+    "url", "key", "date" or "name"."""
     found = []
     taken = []
 
@@ -146,12 +147,14 @@ def links_in_line(text, names=None):
         kind = (
             "note"
             if target.startswith("note:")
+            else "file"
+            if target.startswith("file:")
             else "url"
             if target.startswith(("http://", "https://"))
             else ""
         )
         if kind:
-            add(m.start(), m.end(), kind, unquote(target[5:]) if kind == "note" else target)
+            add(m.start(), m.end(), kind, unquote(target[5:]) if kind in ("note", "file") else target)
     for m in URL.finditer(text):
         add(m.start(), m.end(), "url", m.group(0))
     for m in KN.TICKET_KEY.finditer(text):
@@ -178,8 +181,20 @@ class NoteEditor(QPlainTextEdit):
 
     saved = Signal(str)
 
-    def __init__(self, text="", save=None, open_link=None, titles=None, names=None, grow=False, parent=None):
+    def __init__(
+        self,
+        text="",
+        save=None,
+        open_link=None,
+        titles=None,
+        names=None,
+        grow=False,
+        parent=None,
+        paste_image=None,
+    ):
         super().__init__(parent)
+        # paste_image(QImage) keeps a pasted picture and returns the Markdown to insert, or None.
+        self.paste_image = paste_image
         self.setObjectName("noteEditor")
         self.setAccessibleName("Your notes")
         self.save_callback = save
@@ -322,6 +337,17 @@ class NoteEditor(QPlainTextEdit):
         after = cursor.block().text()[cursor.positionInBlock() + len(prefix) :]
         cursor.insertText(title + ("" if after.startswith("]]") else "]]"))
         self.setTextCursor(cursor)
+
+    def canInsertFromMimeData(self, source):
+        return (source.hasImage() and self.paste_image is not None) or super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source):
+        if source.hasImage() and self.paste_image is not None:
+            markdown = self.paste_image(source.imageData())
+            if markdown:
+                self.textCursor().insertText(markdown)
+            return
+        super().insertFromMimeData(source)
 
     def keyPressEvent(self, event):
         popup = self.completer.popup()

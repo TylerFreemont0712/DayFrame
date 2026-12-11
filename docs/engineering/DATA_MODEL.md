@@ -133,7 +133,7 @@ The hub pages `/pull` responses at about 2.5 MB, so a page of file parts and scr
 
 `activity` (kind `activity`, not in the snapshot) keeps a ticket's changes to stage, priority, due date, title, project, archive and Trash state: `ticket_id`, `at`, `field`, `old_value`, `new_value`. Only local edits write it; it syncs, so a change from another device arrives with its rows. `trash.purge` of a ticket forgets its rows, and its note only when asked.
 
-`note_versions` (device-only) keeps up to 60 earlier texts per note: one per sitting of typing (10 minutes apart) and one before every change from sync, an AI, an import, a move or a restore, with `source`. `review_items` (device-only) is ready for the Review queue. Version 18 profiles migrate by adding the columns and tables. The note fields and `activity` sync, so the hub must be updated before a client sends them.
+`note_versions` (device-only) keeps up to 60 earlier texts per note: one per sitting of typing (10 minutes apart) and one before every change from sync, an AI, an import, a move or a restore, with `source`. `review_items` (device-only) is the Review queue: each item has its `source` (Claude or Local AI), a `summary`, its `proposals` as JSON (`note.save`, `note.append`, `ticket.save` or `ticket.capture` with their payloads), a `state` (pending, applied, skipped, undone), `decided_at` and, once applied, the undo plans in `result`; the 200 newest decided items are kept. Files can belong to notes (`owner_kind` note) and go with a note deleted permanently. Version 18 profiles migrate by adding the columns and tables. The note fields and `activity` sync, so the hub must be updated before a client sends them.
 
 ## Event tickets in schema 18
 

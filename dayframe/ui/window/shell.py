@@ -220,6 +220,7 @@ class ShellMixin:
     def tick(self):
         if not self.data or not hasattr(self, "timer_title"):
             return
+        self.collect_reviews()
         now = int(time.time() * 1000)
         t = next((t for t in self.data["timer"] if t["id"] == "active"), None)
         ticket = self.find_ticket(t["ticket_id"]) if t else None

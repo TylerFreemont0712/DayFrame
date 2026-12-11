@@ -91,7 +91,11 @@ With Let the local AI read notes on (the default), the assistant searches notes 
 
 It takes `--data-dir` (the profile folder; the usual one by default) and `--account` when a profile has several accounts, otherwise it uses the account the profile remembers. Settings › Integrations › Knowledge shows the command and copies a setup for Claude Code or Claude Desktop.
 
-In phase 2 it can also propose note and ticket changes. They wait in a Review queue in DayFrame (with a count on the rail) until the owner applies or skips them.
+It can also propose notes and ticket changes with write_note, create_ticket and update_ticket. It never writes the database: proposals are left in the profile's `review-inbox` folder, and DayFrame moves them into its Review queue (Knowledge › Review, with the count in the rail button's tooltip) until the owner applies or skips them. A note Claude writes starts in the Inbox.
+
+## The Inbox, Review, templates and files
+
+Quick note to the Inbox drops a note there to file later. The Inbox suggests a project, folder or tag for each note from what it mentions and which tags it shares with filed notes, and says why; Filed takes it out. The Review queue holds what Claude proposes and the summaries the local AI drafts when a ticket is finished (only while it is in use: the Assistant has found its model loaded this session). Templates are notes in the Templates folder, filled in with {{date}}, {{time}}, {{weekday}}, {{week}}, {{month}} and {{title}}; ones named Meeting or Person replace DayFrame's. Notes hold files, and a pasted picture is kept as one. History… shows a note's kept versions and restores one.
 
 ## Importing the Obsidian vault
 
@@ -102,7 +106,7 @@ Knowledge › Import a Markdown folder… reads a folder of Markdown notes once:
 | Phase | Contents |
 |---|---|
 | 1 | Database notes and change log, notes that exist on their own (ticket, meeting, daily, weekly, monthly, project, person), the Knowledge page with its views and the live editor, notes on the ticket page, private notes, the import, the local AI's notes tools and the MCP server on the database |
-| 2 | Inbox with filing suggestions, the owner's templates, images and files in notes, version history, the Review queue for Claude's proposals |
+| 2 | Inbox with filing suggestions, the owner's templates, images and files in notes, version history, the Review queue for Claude's proposals and the summaries drafted when a ticket is finished |
 | 3 | Graph view, merging people and clients |
 
 Semantic search with a local embedding model is an idea for later ([IDEAS.md](../status/IDEAS.md)).

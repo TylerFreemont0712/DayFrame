@@ -383,6 +383,27 @@ def linked_ids(text):
     return [unquote(n) for n in NOTE_LINK.findall(text or "")]
 
 
+# The owner's templates are notes and references in this folder (D-124).
+TEMPLATE_FOLDER = "Templates"
+PLACEHOLDER = re.compile(r"\{\{\s*(date|time|weekday|title|month|week)\s*\}\}", re.I)
+
+
+def fill_template(text, title="", moment=None):
+    """A template's text with {{date}}, {{time}}, {{weekday}}, {{month}}, {{week}} and
+    {{title}} filled in."""
+    moment = moment or datetime.now()
+    sunday = P.sunday(moment.date().isoformat())
+    values = {
+        "date": moment.strftime("%Y-%m-%d"),
+        "time": moment.strftime("%H:%M"),
+        "weekday": moment.strftime("%A"),
+        "month": moment.strftime("%B %Y"),
+        "week": week_title(sunday.isoformat()),
+        "title": title,
+    }
+    return PLACEHOLDER.sub(lambda m: values[m.group(1).lower()], text or "")
+
+
 class Brain:
     """Every note of a workspace at one moment.
 
@@ -755,6 +776,83 @@ class Brain:
             found.append(h)
         found.sort(key=lambda h: (h["date"] or "", h["updated"]), reverse=True)
         return found
+
+    def templates(self):
+        """The owner's templates: notes and references in the Templates folder."""
+        return sorted(
+            (
+                h
+                for h in self.headers.values()
+                if h["type"] in FREE_TYPES
+                and (h["folder"] == TEMPLATE_FOLDER or h["folder"].startswith(TEMPLATE_FOLDER + "/"))
+            ),
+            key=lambda h: h["title"].casefold(),
+        )
+
+    def template_for(self, kind):
+        """The owner's template named like a note type ("Meeting", "Person"), if there is one."""
+        names = {"meeting": ("meeting",), "person": ("person", "person or client", "client", "contact")}
+        wanted = names.get(kind, (kind,))
+        return next((h for h in self.templates() if h["title"].casefold() in wanted), None)
+
+    def filing_suggestions(self, note_id, limit=6):
+        """Where an Inbox note could go: [{"field", "value", "label", "why"}], field being
+        project_id, folder or tags. Rules only: the projects and tickets it names, the folders
+        that hold notes with its tags or named in it, and tags used elsewhere whose word it uses."""
+        header = self.headers.get(note_id)
+        stored = self.stored.get(note_id)
+        if header is None or stored is None:
+            return []
+        text = header["title"] + "\n" + stored["body"]
+        folded = text.casefold()
+        words = set(WORD.findall(folded))
+        found = []
+
+        def add(field, value, label, why):
+            if value and not any(f["field"] == field and f["value"] == value for f in found):
+                found.append({"field": field, "value": value, "label": label, "why": why})
+
+        if not header["project_id"]:
+            for key in ticket_keys(text):
+                target = self.resolve(key)
+                if target and target.startswith("ticket:"):
+                    t = self.tickets[target.partition(":")[2]]
+                    project = self.projects.get(t["project_id"])
+                    if project and not project["deleted_at"]:
+                        add("project_id", project["id"], "File under " + project["name"], "it names " + key)
+            for project in self.projects.values():
+                if project["archived"] or project["deleted_at"]:
+                    continue
+                name = project["name"].casefold()
+                if (len(name) > 2 and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", folded)) or project[
+                    "project_key"
+                ].casefold() in words:
+                    add("project_id", project["id"], "File under " + project["name"], "it names the project")
+        if not header["folder"]:
+            by_tag = {}
+            for other in self.headers.values():
+                if (
+                    other["id"] == note_id
+                    or not other["folder"]
+                    or other["folder"].startswith(TEMPLATE_FOLDER)
+                ):
+                    continue
+                for tag in other["tags"]:
+                    if tag.casefold() in {t.casefold() for t in header["tags"]}:
+                        by_tag[other["folder"]] = by_tag.get(other["folder"], 0) + 1
+            for folder, _count in sorted(by_tag.items(), key=lambda x: -x[1])[:2]:
+                add("folder", folder, "Move to " + folder, "notes with the same tags are there")
+            folders = {h["folder"] for h in self.headers.values() if h["folder"]}
+            for folder in sorted(folders):
+                last = folder.rsplit("/", 1)[-1].casefold()
+                if len(last) > 2 and last in words and not folder.startswith(TEMPLATE_FOLDER):
+                    add("folder", folder, "Move to " + folder, "it mentions " + last)
+        own = {t.casefold() for t in header["tags"]}
+        for tag, count in self.tags():
+            key = tag.casefold()
+            if key not in own and key in words and count >= 1 and key not in self.private_tags:
+                add("tags", tag, "Tag #" + tag, "%d other notes have it" % count)
+        return found[:limit]
 
     # Rendering ----------------------------------------------------------------------------------
 

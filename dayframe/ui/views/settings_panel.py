@@ -1007,6 +1007,17 @@ class SettingsPanel(QWidget):
             QCheckBox("Let the local AI read Knowledge (private notes too)"),
         )
         reads.setChecked(settings["notesAssistant"])
+        summaries = self.field(
+            form,
+            "",
+            "knowledgeSummaries",
+            QCheckBox("Draft a summary when a ticket is finished"),
+        )
+        summaries.setChecked(settings["knowledgeSummaries"])
+        summaries.setToolTip(
+            "Only while the local AI is in use (the Assistant has found its model loaded); the "
+            "draft waits in Knowledge > Review until you apply it."
+        )
         private = QLineEdit(", ".join(settings["knowledgePrivateTags"]))
         private.setPlaceholderText("private")
         private.setAccessibleName("Private tags")
@@ -1019,7 +1030,8 @@ class SettingsPanel(QWidget):
             "Knowledge that DayFrame keeps up to date; your own text sits under it.",
             "Claude reads Knowledge through DayFrame's MCP server, without private notes and without "
             "text that looks like a password or key. Add it to Claude Code or Claude Desktop with "
-            "the command below; it only reads, and works while DayFrame is open or closed.",
+            "the command below; it works while DayFrame is open or closed. What Claude proposes "
+            "waits in Knowledge > Review until you apply it.",
         ):
             note = label(text, "muted")
             note.setWordWrap(True)
@@ -1050,6 +1062,7 @@ class SettingsPanel(QWidget):
         self.save_preferences(
             {
                 "notesAssistant": self.fields["notesAssistant"].isChecked(),
+                "knowledgeSummaries": self.fields["knowledgeSummaries"].isChecked(),
                 "knowledgePrivateTags": [t for t in dict.fromkeys(tags) if t][:20],
             }
         )

@@ -88,6 +88,7 @@ DEFAULTS = {
     # Knowledge (Settings > Integrations, D-120, D-125): whether the local AI may search and
     # read notes, and the tags that make a note private, so Claude never sees it.
     "notesAssistant": True,
+    "knowledgeSummaries": True,
     "knowledgePrivateTags": ["private"],
     # Work codes (D-098) that General work (the timer with no ticket) books on this device.
     "generalPjCode": "",
@@ -307,7 +308,7 @@ def validate(patch):
         )
     ):
         raise ValueError("Private tags are single words such as private, without #.")
-    for key in ("notesAssistant",):
+    for key in ("notesAssistant", "knowledgeSummaries"):
         if key in patch and not isinstance(patch[key], bool):
             raise ValueError("Invalid notes switch.")
     if "githubUser" in patch and not (

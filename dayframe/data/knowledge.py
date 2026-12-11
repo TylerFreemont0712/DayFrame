@@ -12,11 +12,13 @@ No Qt here: the window, the local AI and the MCP server share this module.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sqlite3
 import threading
 import unicodedata
+import uuid
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
@@ -186,6 +188,53 @@ class Index:
             if len(out) >= limit:
                 break
         return out
+
+
+# Claude's proposals wait as files here until DayFrame moves them into its Review queue: the MCP
+# server never writes the database (D-125).
+REVIEW_INBOX = "review-inbox"
+MAX_WAITING = 200
+MAX_REVIEW_FILE = 300_000
+
+
+def send_for_review(root, account_id, item):
+    """Leave a review item ({"source", "summary", "proposals"}) for DayFrame; returns its id."""
+    folder = Path(root) / REVIEW_INBOX
+    folder.mkdir(parents=True, exist_ok=True)
+    if sum(1 for _ in folder.glob("*.json")) >= MAX_WAITING:
+        raise KnowledgeError("Too many proposals are waiting; the owner needs to open DayFrame first.")
+    review_id = str(uuid.uuid4())
+    record = {
+        **item,
+        "id": review_id,
+        "account": account_id,
+        "created_at": int(datetime.now().timestamp() * 1000),
+    }
+    text = json.dumps(record, ensure_ascii=False)
+    if len(text) > MAX_REVIEW_FILE:
+        raise KnowledgeError("That proposal is too large; split it.")
+    partial = folder / (review_id + ".part")
+    partial.write_text(text, encoding="utf-8")
+    partial.replace(folder / (review_id + ".json"))
+    return review_id
+
+
+def waiting_reviews(root, account_id):
+    """[(path, item)] left for this account, oldest first. Unreadable files are skipped."""
+    folder = Path(root) / REVIEW_INBOX
+    if not folder.is_dir():
+        return []
+    found = []
+    for path in sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime):
+        try:
+            if path.stat().st_size > MAX_REVIEW_FILE:
+                continue
+            item = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(item, dict) and item.get("account") == account_id:
+            found.append((path, item))
+    return found
 
 
 class Reader:

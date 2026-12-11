@@ -4,6 +4,7 @@
 
 - Notes become Knowledge, DayFrame's own notes in its database, synced and backed up like tickets. Every ticket has a note from the start, and so do meetings, working days, weeks, months, projects and people: DayFrame keeps their facts, plan, hours, timeline and links up to date, and your own notes sit below, saving as you type. Find notes by date (year, month, day), project, type, folder or tag, or search them; link them with [[links]], tag them with #tags, pin them and mark them private. A ticket's page has a Notes panel, and a finished ticket can get a summary from the local AI. Import a Markdown folder… brings your Obsidian vault in once, with Undo; the vault page, Open in Obsidian and the vault settings are gone.
 - The local AI searches and reads Knowledge and proposes notes, additions and ticket summaries. `python -m dayframe.notes_mcp` lets Claude read Knowledge, tickets, the calendar and time reports read-only, never seeing private notes or anything that looks like a password (Settings > Integrations > Knowledge copies the setup).
+- Knowledge has an Inbox for quick notes, with suggestions of where to file each one, and a Review queue: notes and ticket changes Claude proposes, and summaries the local AI drafts when a ticket is finished, wait there until you apply them, with Undo. Notes can start from your own templates, hold files and pasted pictures, and show their history with Restore.
 
 ## 0.9.6 — 2026-12-11
 

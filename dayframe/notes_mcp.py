@@ -5,7 +5,9 @@ line). It opens DayFrame's database read-only, never migrating or writing it, an
 Brain without private notes (marked private, or tagged with a private tag) and with anything
 that looks like a password or key hidden, plus today's state, tickets, the calendar and time
 reports read-only. Results stay short on purpose: snippets, one section or a bounded piece.
-No Qt; it works whether the DayFrame window is open or not.
+Proposals (write_note, create_ticket, update_ticket) are left as files in the profile's
+review-inbox folder, which DayFrame moves into its Review queue for the owner to apply or
+skip. No Qt; it works whether the DayFrame window is open or not.
 
 Example client entry (Settings > Integrations > Knowledge copies one):
     {"command": "<checkout>/.venv/Scripts/python.exe",
@@ -93,6 +95,14 @@ NOTE_TOOLS = [
 ]
 
 
+# The assistant's write tools; here each proposal goes to the owner's Review queue (D-125).
+PROPOSE_TOOLS = ("write_note", "create_ticket", "update_ticket")
+REVIEW_NOTE = (
+    " Nothing changes until the owner applies it in DayFrame's Review queue. Never put passwords or "
+    "other secrets in notes."
+)
+
+
 def live_tools():
     """The assistant's read-only tools, described the way MCP lists tools."""
     return [
@@ -103,6 +113,18 @@ def live_tools():
             "annotations": READ_ONLY,
         }
         for name in LIVE_TOOLS
+    ]
+
+
+def propose_tools():
+    """The proposal tools, described the way MCP lists tools."""
+    return [
+        {
+            "name": name,
+            "description": A.TOOLS[name]["description"] + REVIEW_NOTE,
+            "inputSchema": A.TOOLS[name]["parameters"],
+        }
+        for name in PROPOSE_TOOLS
     ]
 
 
@@ -163,6 +185,8 @@ def call_tool(knowledge, name, args):
             args.get("limit") or 40,
         )
         return {"count": len(found), "notes": [{"note": n.pop("id"), **n} for n in found]}
+    if name in PROPOSE_TOOLS:
+        return propose(knowledge, reader, snapshot, name, args)
     if name in LIVE_TOOLS:
         result = A.run_tool(A.Context(snapshot), name, args)
         if "error" in result:
@@ -181,6 +205,41 @@ def scrubbed(value):
     if isinstance(value, (list, tuple)):
         return [scrubbed(v) for v in value]
     return value
+
+
+def propose(knowledge, reader, snapshot, name, args):
+    """Run one of the assistant's write tools and leave what it proposes for the Review queue."""
+    ctx = A.Context(snapshot, knowledge=reader)
+    result = A.run_tool(ctx, name, args)
+    if "error" in result:
+        raise KD.KnowledgeError(result["error"])
+    if not ctx.proposals:
+        return result
+    proposals = []
+    for p in ctx.proposals:
+        payload = dict(p["payload"])
+        if "source" in payload:
+            payload["source"] = "Claude"
+        if p["method"] == "note.save" and "body" in payload and p["record_id"] not in reader.brain.stored:
+            # A note Claude wrote waits in the Inbox until the owner files it.
+            payload["inbox"] = 1
+        proposals.append(
+            {
+                "method": p["method"],
+                "payload": payload,
+                "summary": p["summary"],
+                "kind": p["kind"],
+                "record_id": p["record_id"],
+            }
+        )
+    KD.send_for_review(
+        knowledge.store.root,
+        knowledge.store.account["id"],
+        {"source": "Claude", "summary": proposals[0]["summary"], "proposals": proposals},
+    )
+    result = {k: v for k, v in result.items() if k != "status"}
+    result["status"] = "waiting in DayFrame's Review queue for the owner"
+    return result
 
 
 def bounded(result):
@@ -221,7 +280,7 @@ def handle(knowledge, message):
     if method == "ping":
         return reply({})
     if method == "tools/list":
-        return reply({"tools": NOTE_TOOLS + live_tools()})
+        return reply({"tools": NOTE_TOOLS + live_tools() + propose_tools()})
     if method == "tools/call":
         name = params.get("name")
         args = params.get("arguments") or {}

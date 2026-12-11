@@ -44,7 +44,7 @@ BASE64 = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
 # which keeps one part, like one screenshot, inside a single sync operation.
 FILE_PART_BYTES = 222_000
 MAX_FILE_BYTES = 400 * 1024 * 1024
-FILE_OWNERS = ("ticket", "event", "receipt")
+FILE_OWNERS = ("ticket", "event", "receipt", "note")
 # Receipts (D-091) stay on the device that holds them: the record and its files are device-only.
 RECEIPT_STATES = ("to_submit", "submitted", "reimbursed")
 RECEIPT_LINKS = ("", "ticket", "event", "project")
