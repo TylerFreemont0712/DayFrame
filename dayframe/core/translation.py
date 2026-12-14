@@ -23,10 +23,12 @@ from . import planning
 from . import workhours as WH
 
 KIND = "translation"
+# Pictures and scans, which next-ocr reads (D-133); they have no text to sample beforehand.
+SCANS = (".png", ".jpg", ".jpeg", ".tif", ".tiff")
 # File types the translation workbench reads (dayframe/translate/formats).
 SUPPORTED = (
     ".xlsx", ".csv", ".tsv", ".json", ".txt", ".md", ".docx", ".pptx", ".pdf", ".html", ".htm",
-    ".srt", ".vtt", ".po", ".xliff", ".xlf", ".odt", ".odp", ".ods",
+    ".srt", ".vtt", ".po", ".xliff", ".xlf", ".odt", ".odp", ".ods", *SCANS,
 )  # fmt: skip
 # The old LocForge actor setting's rule, kept to check stored preferences.
 LOCFORGE_ACTOR = re.compile(r"^(human|claude|system):[A-Za-z0-9_.@\-]{1,100}$")
@@ -44,6 +46,7 @@ DOCUMENT_TYPES = (
     ("manual", "Manual or guide", "business"),
     ("web", "Web page or FAQ", "business"),
     ("subtitles", "Subtitles", "business"),
+    ("storyboard", "Storyboard, script page or comic", "game"),
     ("spreadsheet", "Spreadsheet or table", "business"),
     ("other", "Other document", "business"),
 )
@@ -73,6 +76,7 @@ EXTENSION_TYPES = {
 # Words in a file name that say more than its extension; checked in order.
 NAME_HINTS = (
     (("字幕", "subtitle"), "subtitles"),
+    (("コンテ", "storyboard", "story_board", "ストーリーボード", "漫画", "マンガ", "comic"), "storyboard"),
     (("faq", "web", "html", "ヘルプ"), "web"),
     (("slide", "deck", "presentation", "スライド", "プレゼン", "資料"), "slides"),
     (("manual", "guide", "handbook", "マニュアル", "手順", "ガイド"), "manual"),
@@ -351,14 +355,17 @@ def visible(tickets, which, today=""):
 
 
 def source_file(files, ticket_id):
-    """The job's newest source file, else its newest file the workbench can read, or None."""
+    """The job's newest source file, else its newest file with text the workbench reads, else its
+    newest picture (reference pictures are often attached beside the file to translate), or None."""
     own = [
         f for f in files if f["owner_kind"] == "ticket" and f["owner_id"] == ticket_id and not f["archived"]
     ]
     own.sort(key=lambda f: f.get("created_at") or 0, reverse=True)
     for wanted in (
         lambda f: f["role"] == "source",
-        lambda f: PurePath(f["name"]).suffix.lower() in SUPPORTED,
+        lambda f: PurePath(f["name"]).suffix.lower() in SUPPORTED
+        and PurePath(f["name"]).suffix.lower() not in SCANS,
+        lambda f: PurePath(f["name"]).suffix.lower() in SCANS,
     ):
         found = next((f for f in own if wanted(f)), None)
         if found:

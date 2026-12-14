@@ -14,6 +14,7 @@ Learn, Stats) and the library tabs (Termbase, Memory, Rules) are mixins of their
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import time
 from pathlib import Path
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QFileDialog,
+    QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -38,6 +40,8 @@ from PySide6.QtWidgets import (
 from ...core import domain as D
 from ...core import kinds as K
 from ...core import translation as TR
+from ...integrations import llm
+from ...integrations import scans as SC
 from ...integrations import workbench as W
 from ...translate.errors import TranslateError
 from ..code_dialogs import confirm
@@ -69,6 +73,15 @@ LINUX_NOTICE = (
     "The translation workbench runs on Windows for now (D-134). Translation jobs still show on "
     "Tickets and the calendar here, with their progress from your Windows computer."
 )
+
+
+def import_notes(warnings):
+    """The first thing an import warns about (next-ocr's pages to check, lines it could not
+    read), for the toast; the flagged lines wait in the editor's filters."""
+    if not warnings:
+        return ""
+    more = " (and %d more)" % (len(warnings) - 1) if len(warnings) > 1 else ""
+    return " · " + warnings[0][0].upper() + warnings[0][1:] + more
 
 
 def plural(count, word):
@@ -435,15 +448,20 @@ class TranslatePage:
                 steps = prepare()
             except Exception as exc:
                 self.translate_running.pop(job_id, None)
+                self.scans_running.discard(job_id)
                 error(self, exc)
                 continue
             if steps is None:
                 self.translate_running.pop(job_id, None)
+                self.scans_running.discard(job_id)
                 continue
             work, done = steps
             account = self.data["account"]["id"]
             root, signed_in, actor = self.store.root, dict(self.store.account), self.workbench_actor()
             self.workbench_busy = True
+            ticker = QTimer(self)
+            ticker.timeout.connect(self.busy_tick)
+            ticker.start(400)
 
             def run(work=work):
                 wb = W.open_workbench(root, signed_in, actor)
@@ -452,7 +470,10 @@ class TranslatePage:
                 finally:
                     wb.close()
 
-            def finished(result, job_id=job_id, done=done):
+            def finished(result, job_id=job_id, done=done, ticker=ticker):
+                ticker.stop()
+                ticker.deleteLater()
+                self.scans_running.discard(job_id)
                 self.workbench_busy = False
                 self.translate_running.pop(job_id, None)
                 if self.same_account(account):
@@ -460,7 +481,10 @@ class TranslatePage:
                     self.refresh_page()
                 QTimer.singleShot(0, self.next_workbench_task)
 
-            def failed(message, job_id=job_id):
+            def failed(message, job_id=job_id, ticker=ticker):
+                ticker.stop()
+                ticker.deleteLater()
+                self.scans_running.discard(job_id)
                 self.workbench_busy = False
                 self.translate_running.pop(job_id, None)
                 self.refresh_page()
@@ -468,6 +492,42 @@ class TranslatePage:
                 QTimer.singleShot(0, self.next_workbench_task)
 
             self.run_task(run, finished, failed)
+
+    def scan_setup(self, path, key):
+        """For a file next-ocr reads (D-133): {"aside", "say"}, the models to set aside while it
+        reads and where its page-by-page progress goes; None for a file with text of its own;
+        False, after saying why, when next-ocr cannot read it now."""
+        settings = self.data["settings"]
+        SC.setup(settings["ocrFolder"], settings["ocrCheck"])
+        if not SC.needs_ocr(path):
+            return None
+        if not SC.ready():
+            error(self, SC.missing_message())
+            return False
+        if self.draft_run:
+            error(self, "Stop drafting first: next-ocr needs the graphics card the local AI is using.")
+            return False
+
+        def say(message):
+            # Runs in the worker; busy_tick shows it on the GUI thread.
+            self.translate_running[key] = "Reading with next-ocr: " + message
+
+        # Until the task ends, drafts wait: they would load the model next-ocr made room for.
+        self.scans_running.add(key)
+
+        return {"aside": SC.ModelAside(llm.Client(settings["aiUrl"], settings["aiModel"])), "say": say}
+
+    @property
+    def scans_running(self):
+        """Tasks whose file next-ocr reads, from when they are prepared until they end."""
+        return self.__dict__.setdefault("_scans_running", set())
+
+    def busy_tick(self):
+        """Show the running tasks' latest progress in the page's busy lines."""
+        for widget in self.findChildren(QLabel, "translateBusy"):
+            text = self.translate_running.get(widget.property("busyKey"))
+            if text and widget.text() != text:
+                widget.setText(text)
 
     def job_target(self, job):
         """(project id, document id) of an imported job, or None."""
@@ -574,6 +634,7 @@ class TranslatePage:
         if running:
             busy = label(running, "muted")
             busy.setObjectName("translateBusy")
+            busy.setProperty("busyKey", job["id"])
             busy.setWordWrap(True)
             bl.addWidget(busy)
         bl.addWidget(label("Details", "section"))
@@ -987,11 +1048,18 @@ class TranslatePage:
         day = D.day_key(self.data["settings"]["timezone"])
         direction, kit = details["direction"], TR.kit(details.get("document_type"))
 
+        scan = self.scan_setup(path, job_id)
+        if scan is False:
+            return None
+        ocr_mode = "storyboard" if details.get("document_type") == "storyboard" else "auto"
+
         def work(wb):
-            return W.import_job(
-                wb, path, project_name=project_name, project_id=project_id, direction=direction, kit=kit,
-                sha256=source["sha256"], current=current, linked=linked, day=day,
-            )  # fmt: skip
+            with scan["aside"] if scan else contextlib.nullcontext():
+                return W.import_job(
+                    wb, path, project_name=project_name, project_id=project_id, direction=direction,
+                    kit=kit, sha256=source["sha256"], current=current, linked=linked, day=day,
+                    ocr_mode=ocr_mode if scan else None, reading=scan["say"] if scan else None,
+                )  # fmt: skip
 
         def done(result):
             job = self.find_ticket(job_id)
@@ -1028,7 +1096,7 @@ class TranslatePage:
             elif current and any(result["changes"].values()):
                 message += " · %(added)d added, %(changed)d changed, %(removed)d removed" % result["changes"]
             message += " · filled " + plural(result["filled"], "line")
-            self.toast.setText(message)
+            self.toast.setText(message + import_notes(result["warnings"]))
 
         return work, done
 

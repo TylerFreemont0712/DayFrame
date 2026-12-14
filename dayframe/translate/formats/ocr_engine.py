@@ -127,7 +127,7 @@ def require() -> None:
             missing.append("the next-ocr model")
         raise ValidationError(
             f"the OCR reader is not available ({' and '.join(missing)} missing in {home()}). "
-            "Check the OCR folder in Settings > Integrations."
+            "Check the OCR folder in Settings > Integrations > Translation."
         )
 
 

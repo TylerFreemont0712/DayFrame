@@ -45,7 +45,7 @@ SUBTITLE_TIMING = re.compile(r"^\s*(\d+|[\d:.,]+\s*-->\s*[\d:.,]+.*|WEBVTT.*)\s*
 
 def sample_text(path, limit=200_000):
     """The readable text of a file, to guess its direction and size before it is imported.
-    PDFs and unknown files give "" (the owner chooses the direction then)."""
+    PDFs, pictures and unknown files give "" (the owner chooses the direction then)."""
     path = Path(path)
     suffix = path.suffix.lower()
     try:
@@ -57,7 +57,7 @@ def sample_text(path, limit=200_000):
             if suffix in (".xlsx", ".ods"):
                 text = NUMBER_LINES.sub("", text)
             return text[:limit]
-        if suffix == ".pdf" or suffix not in TR.SUPPORTED:
+        if suffix == ".pdf" or suffix in TR.SCANS or suffix not in TR.SUPPORTED:
             return ""
         raw = path.read_bytes()[: limit * 4]
         utf16 = raw[:2] in (b"\xff\xfe", b"\xfe\xff")
@@ -251,15 +251,18 @@ def find_project(wb, name):
 
 
 def import_job(
-    wb, path, *, project_name, project_id, direction, kit, sha256, current=None, linked=(), day=""
-):
+    wb, path, *, project_name, project_id, direction, kit, sha256, current=None, linked=(), day="",
+    ocr_mode=None, reading=None,
+):  # fmt: skip
     """Import a job's source file into the workbench and fill it from memory, terms and rules.
 
     A job imported before names its project by id and its document as current: the file is
     imported again, which keeps the work done (lines are matched by key). Otherwise the project
     is found by name or created with the starter kit, a document of the same name and content
     that no other job uses is linked as it is, and a name another document already has gets the
-    date added, so one job never overwrites another's document.
+    date added, so one job never overwrites another's document. ocr_mode ("auto", "document" or
+    "storyboard") is how next-ocr reads a new scan; one imported before keeps how it was read.
+    reading receives next-ocr's page-by-page messages, on the calling thread.
     Returns {"project", "created", "document", "name", "imported", "changes", "filled", "progress"}.
     """
     created = False
@@ -284,7 +287,7 @@ def import_job(
     if current in by_id:
         document = by_id[current]
         summary = wb.import_bytes(
-            project["id"], data, path.name, name=document["name"], source_path=str(path)
+            project["id"], data, path.name, name=document["name"], source_path=str(path), progress=reading
         )
     else:
         same = next((d for d in documents if d["name"].casefold() == path.name.casefold()), None)
@@ -292,7 +295,11 @@ def import_job(
             document = same
         else:
             name = TR.unique_name(path.name, [d["name"] for d in documents], day)
-            summary = wb.import_bytes(project["id"], data, path.name, name=name, source_path=str(path))
+            profile = {"ocr_mode": ocr_mode} if ocr_mode else None
+            summary = wb.import_bytes(
+                project["id"], data, path.name, name=name, profile=profile, source_path=str(path),
+                progress=reading,
+            )  # fmt: skip
             document = summary["document"]
     run = wb.run_fill(project["id"], document_id=document["id"])
     changes = {k: int(summary.get(k, 0)) for k in ("added", "changed", "removed")} if summary else {}
@@ -321,7 +328,7 @@ def analyse_file(path):
     try:
         data = path.read_bytes()
         if planned_reader(data, path.name, None) == "ocr":
-            note = path.name + " is read with OCR when it is imported, which takes a while."
+            note = path.name + " is read by next-ocr when it is imported, which takes a while."
         else:
             found = extract_document(data, path.name, None, (direction or "ja>en").split(">")[0])
             texts = [s.source for s in found.segments]

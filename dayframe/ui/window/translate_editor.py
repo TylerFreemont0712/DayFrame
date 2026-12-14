@@ -10,11 +10,15 @@ DayFrame (draft_reader / draft_save).
 
 from __future__ import annotations
 
+import contextlib
+from pathlib import Path
+
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
+    QInputDialog,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -112,6 +116,16 @@ class TranslateEditor:
 
     # The tab ---------------------------------------------------------------------------------
 
+    def busy_lines(self, keys):
+        """A line for each task named and each file being imported; busy_tick keeps them current."""
+        keys = list(keys) + [k for k in self.translate_running if str(k).startswith("import:")]
+        for key in keys:
+            busy = label(self.translate_running[key], "muted")
+            busy.setObjectName("translateBusy")
+            busy.setProperty("busyKey", key)
+            busy.setWordWrap(True)
+            self.work_layout.addWidget(busy)
+
     def show_translate_editor(self):
         wb = self.workbench()
         documents, doc = self.editor_document(wb)
@@ -124,6 +138,7 @@ class TranslateEditor:
             self.work_layout.addWidget(
                 row(button("Import a file…", self.import_document_file, "file-import"), None)
             )
+            self.busy_lines([])
             self.work_layout.addStretch()
             return
         picker = combo([(d["id"], "%s · %s" % (d["name"], d["project"])) for d in documents], doc["id"])
@@ -170,13 +185,15 @@ class TranslateEditor:
         )
         progress.setAccessibleName("Document progress")
         self.work_layout.addWidget(progress)
-        running = self.translate_running.get(self.draft_key(doc["id"])) or self.translate_running.get(
-            "document:%s" % doc["id"]
+        key = next(
+            (
+                k
+                for k in (self.draft_key(doc["id"]), "document:%s" % doc["id"])
+                if k in self.translate_running
+            ),
+            None,
         )
-        if running:
-            busy = label(running, "muted")
-            busy.setObjectName("translateBusy")
-            self.work_layout.addWidget(busy)
+        self.busy_lines([key] if key is not None else [])
         rows = self.editor_rows(wb, doc)
         current = self.__dict__.get("translate_segment")
         if current not in {r["id"] for r in rows}:
@@ -610,16 +627,43 @@ class TranslateEditor:
             except TranslateError as exc:
                 error(self, exc)
                 return
-        from .translate import FILE_FILTER
+        from .translate import FILE_FILTER, import_notes
 
         path, _ = QFileDialog.getOpenFileName(self, "Import a file into " + project["name"], "", FILE_FILTER)
         if not path:
             return
-        from pathlib import Path
+        key = "import:" + path
+        scan = self.scan_setup(path, key)
+        if scan is False:
+            return
+        profile = None
+        if scan:
+            modes = (
+                ("auto", "Decide from the page"),
+                ("document", "Document"),
+                ("storyboard", "Storyboard, cut by cut"),
+            )
+            names = [name for _, name in modes]
+            chosen, ok = QInputDialog.getItem(
+                self,
+                "Read with next-ocr",
+                Path(path).name + " is read with next-ocr. Read it as:",
+                names,
+                0,
+                False,
+            )
+            if not ok:
+                self.scans_running.discard(key)
+                return
+            profile = {"ocr_mode": modes[names.index(chosen)][0]}
 
         def work(wb):
             data = Path(path).read_bytes()
-            summary = wb.import_bytes(project["id"], data, Path(path).name, source_path=path)
+            with scan["aside"] if scan else contextlib.nullcontext():
+                summary = wb.import_bytes(
+                    project["id"], data, Path(path).name, profile=profile, source_path=path,
+                    progress=scan["say"] if scan else None,
+                )  # fmt: skip
             wb.run_fill(project["id"], document_id=summary["document"]["id"])
             return summary
 
@@ -629,9 +673,10 @@ class TranslateEditor:
             self.toast.setText(
                 "Imported %s: %d added, %d changed"
                 % (summary["document"]["name"], summary["added"], summary["changed"])
+                + import_notes(summary.get("warnings"))
             )
 
-        self.workbench_task("import:" + path, "Importing " + Path(path).name + "…", lambda: (work, done))
+        self.workbench_task(key, "Importing " + Path(path).name + "…", lambda: (work, done))
 
     def export_document_file(self, document_id):
         wb = self.workbench()

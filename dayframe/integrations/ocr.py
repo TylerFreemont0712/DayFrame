@@ -78,8 +78,9 @@ def tesseract():
 class Reader:
     """Reads pictures with the first engine this computer has; engine() names it, or ""."""
 
-    def __init__(self):
-        self._engine = None
+    def __init__(self, engine=None):
+        # engine="Windows OCR" skips the search, for Translate's check of next-ocr (D-133).
+        self._engine = engine
         self._languages = ""
 
     def engine(self):

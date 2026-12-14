@@ -12,7 +12,7 @@ from __future__ import annotations
 import threading
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel
+from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFormLayout
 
 from ...core import translation as TR
 from ...integrations import drafts as DR
@@ -118,6 +118,9 @@ class TranslateDrafts:
     def start_draft(self, project_id, document_id, choices, kit, shown=(), line=None):
         if self.draft_run is not None or not self.leave_editor():
             return
+        if self.scans_running:
+            error(self, "next-ocr is reading a scan with the graphics card; draft when it is done.")
+            return
         settings = self.data["settings"]
         status = self.assistant_status or {}
         if not status.get("models"):
@@ -197,8 +200,7 @@ class TranslateDrafts:
         if self.translate_running.get(run["key"]) == text:
             return
         self.translate_running[run["key"]] = text
-        for widget in self.findChildren(QLabel, "translateBusy"):
-            widget.setText(text)
+        self.busy_tick()
 
     def stop_draft(self, quiet=False):
         """Stop the local AI after the lines in progress; closing and logging out stop it too."""

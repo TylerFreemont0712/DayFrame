@@ -7,6 +7,7 @@ Every test has its own profile under build/test-data; the LocForge workspace is 
 
 import json
 import sqlite3
+import sys
 import threading
 import time
 import unittest
@@ -24,6 +25,7 @@ from dayframe.data.store import Store
 from dayframe.integrations import assistant as A
 from dayframe.integrations import drafts as DR
 from dayframe.integrations import llm
+from dayframe.integrations import scans as SC
 from dayframe.integrations import workbench as W
 from dayframe.translate.workbench import Workbench
 
@@ -160,6 +162,8 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(TR.source_file(files, "t")["name"], "a.docx")
         files[1]["archived"] = 1
         self.assertEqual(TR.source_file(files, "t")["name"], "notes.txt")
+        files[0]["archived"] = 1
+        self.assertEqual(TR.source_file(files, "t")["name"], "pic.png")
         used = job(details={"locforge_document": 4})
         self.assertEqual(TR.linked_documents([used]), {4})
         self.assertEqual(TR.linked_documents([used], used["id"]), set())
@@ -382,6 +386,90 @@ class AssistantToolTests(unittest.TestCase):
         self.assertIn("error", A.run_tool(A.Context(self.s.snapshot()), "translation_lines", {"job": key}))
 
 
+class Router:
+    """LLMLauncher's router as ModelAside sees it: models with their states."""
+
+    def __init__(self, states):
+        self.states = dict(states)
+        self.calls = []
+
+    def status(self):
+        return {"running": True, "states": dict(self.states)}
+
+    def unload_model(self, model):
+        self.calls.append(("unload", model))
+        self.states[model] = "unloaded"
+
+    def load_model(self, model):
+        self.calls.append(("load", model))
+        self.states[model] = "loaded"
+
+
+def blank_page(path):
+    from PIL import Image
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (600, 800), "white").save(path)
+    return path
+
+
+class ScanTests(unittest.TestCase):
+    def setUp(self):
+        from dayframe.translate.formats import ocr_engine, ocrfmt
+
+        self.root = BASE / uuid.uuid4().hex
+        self.root.mkdir(parents=True)
+        self.addCleanup(ocr_engine.configure, None)
+        self.addCleanup(ocrfmt.set_second_reader, None)
+
+    def test_next_ocr_is_looked_for_in_its_folder_and_checked_by_windows_ocr(self):
+        from dayframe.translate.formats import ocr_engine, ocrfmt
+
+        folder = self.root / "ocr"
+        SC.setup(str(folder), True)
+        self.assertEqual(ocr_engine.home(), folder)
+        self.assertFalse(SC.ready())
+        self.assertIn("not ready in %s" % folder, SC.describe())
+        self.assertIn(str(folder), SC.missing_message())
+        if sys.platform == "win32":
+            self.assertEqual(ocrfmt.second_reader_name(), "Windows OCR")
+            self.assertTrue(SC.describe().endswith("Windows OCR checks each page."))
+        SC.setup("", False)
+        self.assertEqual(str(ocr_engine.home()), SC.DEFAULT_FOLDER)
+        self.assertFalse(ocrfmt.crosscheck_available())
+
+    def test_pictures_and_scans_need_ocr(self):
+        self.assertTrue(SC.needs_ocr(blank_page(self.root / "page.png")))
+        csv = self.root / "lines.csv"
+        csv.write_text("key,ja\na,港町\n", encoding="utf-8")
+        self.assertFalse(SC.needs_ocr(csv))
+        self.assertFalse(SC.needs_ocr(self.root / "missing.png"))
+        self.assertIn(".png", TR.SUPPORTED)
+        self.assertEqual(TR.guess_type("第1話_絵コンテ.pdf"), "storyboard")
+        self.assertEqual(TR.kit("storyboard"), "game")
+
+    def test_the_local_ai_is_set_aside_while_next_ocr_reads(self):
+        router = Router({"chat@fast": "loaded", "chat@long": "unloaded"})
+        with SC.ModelAside(router):
+            self.assertEqual(router.states["chat@fast"], "unloaded")
+        self.assertEqual(router.calls, [("unload", "chat@fast"), ("load", "chat@fast")])
+        self.assertEqual(router.states["chat@long"], "unloaded")
+        # The model comes back when the reading fails too.
+        with self.assertRaises(RuntimeError), SC.ModelAside(router):
+            raise RuntimeError("the page could not be read")
+        self.assertEqual(router.states["chat@fast"], "loaded")
+        # A single model llama-server cannot unload, and a server that is not running, are left alone.
+        single = Router({"model.gguf": ""})
+        with SC.ModelAside(single):
+            pass
+        self.assertEqual(single.calls, [])
+        down = mock.Mock()
+        down.status.side_effect = llm.LocalModelError("The local server is not answering.")
+        with SC.ModelAside(down):
+            pass
+        down.unload_model.assert_not_called()
+
+
 class WindowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -393,7 +481,13 @@ class WindowTests(unittest.TestCase):
         from dayframe.ui.window import DayFrame
 
         self.errors = []
-        for where in ("translate", "translate_editor", "translate_review", "translate_library"):
+        for where in (
+            "translate",
+            "translate_editor",
+            "translate_review",
+            "translate_library",
+            "translate_drafts",
+        ):
             patcher = mock.patch(
                 "dayframe.ui.window.%s.error" % where, lambda parent, exc: self.errors.append(str(exc))
             )
@@ -439,7 +533,7 @@ class WindowTests(unittest.TestCase):
     def jobs(self):
         return TR.jobs(self.w.data["ticket"])
 
-    def intake(self, paths=None, client="Acme", send=True):
+    def intake(self, paths=None, client="Acme", send=True, direction=None):
         """Read the source files and save them as jobs the way the dialog does."""
         from dayframe.ui.translate_dialog import JobIntakeDialog
 
@@ -449,6 +543,8 @@ class WindowTests(unittest.TestCase):
         dialog = JobIntakeDialog(self.w, analyses, projects, True)
         dialog.client.setCurrentText(client)
         dialog.send.setChecked(send)
+        for r in dialog.rows if direction else ():
+            r["direction"].setCurrentIndex(r["direction"].findData(direction))
         values = dialog.values()
         dialog.deleteLater()
         count = len(self.jobs())
@@ -689,6 +785,67 @@ class WindowTests(unittest.TestCase):
             self.wait(lambda: self.w.draft_run is None)
         self.assertTrue(self.w.toast.text().startswith("Stopped."))
         self.assertEqual(self.errors, [])
+
+    def test_a_scan_is_read_by_next_ocr_with_the_local_ai_set_aside(self):
+        from dayframe.translate.formats import ocr_engine, ocrfmt
+        from dayframe.ui.window import translate as page
+
+        self.addCleanup(ocr_engine.configure, None)
+        self.addCleanup(ocrfmt.set_second_reader, None)
+        scan = blank_page(self.root / "in" / "port_絵コンテ.png")
+        router = Router({"chat@fast": "loaded"})
+        reading = ocr_engine.Reading(
+            "CUT: 1\nACTION: 港の全景\nDIALOGUE ミナ: 港町の朝が来た。\nCUT: 2\nDIALOGUE ?: 船がゆっくりと出ていく。",
+            True,
+            1.0,
+        )
+        prompts, said = [], []
+
+        def read_image(_png, prompt, **_options):
+            prompts.append(prompt)
+            said.append(dict(self.w.translate_running))
+            return reading
+
+        with (
+            mock.patch.object(ocr_engine, "ready", lambda: False),
+            mock.patch.object(page.llm, "Client", lambda *_a, **_k: router),
+        ):
+            (job,), analyses, _ = self.intake([scan], direction="ja>en")
+        self.assertEqual((analyses[0]["document_type"], analyses[0]["direction"]), ("storyboard", ""))
+        self.assertIn("next-ocr is not in", self.errors[-1])
+        self.assertFalse(self.w.job_target(self.w.find_ticket(job["id"])))
+        self.errors.clear()
+        # While next-ocr reads, drafts wait for the graphics card.
+        self.w.scans_running.add("import:somewhere")
+        self.w.start_draft(1, 1, [("todo", "Lines still to translate")], "game")
+        self.assertIn("next-ocr is reading a scan", self.errors.pop())
+        self.w.scans_running.clear()
+        with (
+            mock.patch.object(ocr_engine, "ready", lambda: True),
+            mock.patch.object(ocr_engine, "require", lambda: None),
+            mock.patch.object(ocr_engine, "read_image", read_image),
+            mock.patch.object(
+                SC, "windows_page", lambda _png: "港町の朝が来た。\n全く別の文章が書いてある。"
+            ),
+            mock.patch.object(page.llm, "Client", lambda *_a, **_k: router),
+        ):
+            self.w.import_job(job["id"])
+            self.wait(lambda: not self.w.translate_running)
+        self.assertEqual(self.errors, [])
+        self.assertEqual(self.w.scans_running, set())
+        self.assertEqual(router.calls, [("unload", "chat@fast"), ("load", "chat@fast")])
+        self.assertTrue(prompts and all(p == ocrfmt.STORYBOARD_PROMPT for p in prompts))
+        project, document = self.w.job_target(self.w.find_ticket(job["id"]))
+        rows = self.w.workbench().rows(project, document_id=document)
+        sources = [r["source"] for r in rows]
+        self.assertIn("港町の朝が来た。", sources)
+        self.assertIn("船がゆっくりと出ていく。", sources)
+        self.assertTrue(any(r["speaker"] == "ミナ" for r in rows))
+        self.assertEqual(said[0][job["id"]], "Reading with next-ocr: reading page 1 of 1 (storyboard)")
+        if sys.platform == "win32":
+            self.assertIn(
+                "To check against the page", self.w.toast.text().replace("line(s) to check", "To check")
+            )
 
     def test_saving_the_form_keeps_progress_read_meanwhile(self):
         (job,), _, _ = self.intake()

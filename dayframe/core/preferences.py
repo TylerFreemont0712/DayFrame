@@ -93,6 +93,10 @@ DEFAULTS = {
     "locforgeFolder": "",
     "locforgeWorkspace": "",
     "locforgeActor": "",
+    # Scans in Translate (D-133): next-ocr's folder ("" = E:\LLM\ocr) and whether Windows OCR
+    # checks each page it reads.
+    "ocrFolder": "",
+    "ocrCheck": True,
     # Knowledge (Settings > Integrations, D-120, D-125): whether the local AI may search and
     # read notes, and the tags that make a note private, so Claude never sees it.
     "notesAssistant": True,
@@ -279,11 +283,13 @@ def validate(patch):
         raise ValueError("Invalid thinking retention.")
     if "aiCapabilities" in patch and not _capabilities(patch["aiCapabilities"]):
         raise ValueError("Invalid local AI capabilities.")
-    for key in ("locforgeFolder", "locforgeWorkspace"):
+    for key in ("locforgeFolder", "locforgeWorkspace", "ocrFolder"):
         if key in patch and not (
             isinstance(patch[key], str) and len(patch[key]) <= MAX_PATH and patch[key].isprintable()
         ):
-            raise ValueError("Invalid LocForge folder.")
+            raise ValueError("Invalid folder.")
+    if "ocrCheck" in patch and not isinstance(patch["ocrCheck"], bool):
+        raise ValueError("Invalid OCR check.")
     if "locforgeActor" in patch and not (
         patch["locforgeActor"] == ""
         or (isinstance(patch["locforgeActor"], str) and LOCFORGE_ACTOR.match(patch["locforgeActor"]))

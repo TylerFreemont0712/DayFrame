@@ -32,6 +32,7 @@ from ...code.github import API_URL, TOKEN_PAGE, GitHub, check_api_url
 from ...integrations import assistant as AI
 from ...integrations import llm
 from ...integrations import trace as T
+from ...integrations import scans as SC
 from ...integrations import workbench as W
 from ...integrations import outlook as OL
 from ...integrations import skills as SK
@@ -947,8 +948,8 @@ class SettingsPanel(QWidget):
         body.addWidget(row(button("Apply receipt settings", self.apply_receipts, "check", True), None))
 
     def build_translation(self, body):
-        """The translation workbench (D-130, D-131): the name its history records, where LocForge's
-        work is moved in from, and where its database is."""
+        """The translation workbench (D-130, D-131, D-133): the name its history records, where
+        LocForge's work is moved in from, where its database is, and next-ocr for scans."""
         window = self.window
         settings = window.data["settings"]
         account = window.data["account"]
@@ -971,6 +972,20 @@ class SettingsPanel(QWidget):
                 button("Browse…", lambda: self.browse_folder(workspace, "LocForge workspace"), "folder-open"),
             ),
         )
+        ocr_folder = QLineEdit(settings["ocrFolder"])
+        ocr_folder.setPlaceholderText(SC.DEFAULT_FOLDER)
+        ocr_folder.setAccessibleName("OCR folder")
+        self.fields["ocrFolder"] = ocr_folder
+        form.addRow(
+            "OCR folder",
+            row(
+                ocr_folder,
+                button("Browse…", lambda: self.browse_folder(ocr_folder, "OCR folder"), "folder-open"),
+            ),
+        )
+        check = self.field(form, "", "ocrCheck", QCheckBox("Check scans with Windows OCR"))
+        check.setChecked(settings["ocrCheck"])
+        SC.setup(settings["ocrFolder"], settings["ocrCheck"])
         path = W.database_path(window.store.root, account["id"])
         if path.exists():
             where = "Translation database: %s (%.1f MB)." % (path, path.stat().st_size / 1_048_576)
@@ -986,6 +1001,10 @@ class SettingsPanel(QWidget):
             "Jobs and their progress sync like other tickets.",
             "Your name is what the history and the memory record for your work; it looks like "
             "human:yourname. Moving LocForge's work in copies its workspace once and never changes it.",
+            SC.describe(),
+            "Pictures and PDFs without text are read by next-ocr from the OCR folder (its models and "
+            "runtime folders). The local AI's model is unloaded while it reads and loaded again after. "
+            "Windows OCR reads each page too, and lines where the two disagree are flagged to check.",
         ):
             note = label(text, "muted")
             note.setWordWrap(True)
@@ -1081,6 +1100,8 @@ class SettingsPanel(QWidget):
         return {
             "locforgeWorkspace": self.fields["locforgeWorkspace"].text().strip(),
             "locforgeActor": self.fields["locforgeActor"].text().strip(),
+            "ocrFolder": self.fields["ocrFolder"].text().strip(),
+            "ocrCheck": self.fields["ocrCheck"].isChecked(),
         }
 
     def apply_translation(self):
