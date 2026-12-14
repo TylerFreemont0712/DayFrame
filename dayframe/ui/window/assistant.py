@@ -60,6 +60,7 @@ from ...integrations import ocr as OCR
 from ...integrations import pdfpages as PP
 from ...integrations import skills as SK
 from ...integrations import web as WEB
+from ...integrations import workbench as WB
 from ..theme import CURRENT, icon
 from ..labels import FlowLayout
 from ..views.conversations import ChatSidebar, ConversationList, FindBar
@@ -2231,6 +2232,12 @@ class AssistantPage:
         auto = A.AUTO_TOOLS if settings["aiAutoApply"] else ()
         camera = self.screen_camera() if settings["aiScreenshots"] else None
         skill_folders = self.skill_folders() if settings["aiSkills"] else []
+        # The Translation mode reads and proposes in the translation workbench (D-132).
+        translation_setup = (
+            (self.store.root, dict(self.store.account))
+            if mode == "translation" and self.translate_supported() and self.workbench_ready()
+            else None
+        )
         web_setup = (
             (settings["aiSearchEngine"], settings["aiSearchUrl"], self.store.account["id"])
             if settings["aiWeb"]
@@ -2295,6 +2302,11 @@ class AssistantPage:
                     auto=auto,
                     camera=camera,
                     skills=skills,
+                    translation=(
+                        WB.AssistantAccess(*translation_setup, client.model or model or "local")
+                        if translation_setup
+                        else None
+                    ),
                 )
                 return {**result, **found}
             except (llm.Aborted, A.Cancelled):

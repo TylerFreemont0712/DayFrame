@@ -34,6 +34,7 @@ from .notifications import NotificationsMixin
 from .workclock import WorkClockMixin
 from .assistant import AssistantPage
 from .translate import TranslatePage
+from .translate_drafts import TranslateDrafts
 from .translate_editor import TranslateEditor
 from .translate_library import TranslateLibrary
 from .translate_review import TranslateReview
@@ -63,6 +64,7 @@ class DayFrame(
     ReceiptsPage,
     TranslatePage,
     TranslateEditor,
+    TranslateDrafts,
     TranslateReview,
     TranslateLibrary,
     AssistantPage,

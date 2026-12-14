@@ -246,8 +246,12 @@ class Context:
         auto=(),
         camera=None,
         skills=(),
+        translation=None,
     ):
         self.data = snapshot
+        # The translation workbench (workbench.AssistantAccess) where Translate runs; None
+        # elsewhere. Its tools read lines, memory and terms and propose into Proposals (D-132).
+        self.translation = translation
         # Skills (D-129): every one found, and the few that fit the owner's request, which the
         # system message names.
         self.skills = list(skills)
@@ -1319,6 +1323,208 @@ def translation_jobs(ctx, args):
                 brief["qa_issues"] = details["qa_issues"]
         found.append(brief)
     return {"count": len(jobs), "jobs": found}
+
+
+LINE = {"type": "integer", "description": "A line's number in Translate (its id from translation_lines)"}
+LINE_KINDS = {
+    "needs_work": ("needs_translation", "needs_review", "blocked", "source_changed", "stale", "partial"),
+    "untranslated": ("needs_translation",),
+}
+
+
+def workbench_of(ctx):
+    if ctx.translation is None:
+        raise ToolError(
+            "Translate's workbench is not open here (it runs on Windows, once Translate has been used)."
+        )
+    try:
+        return ctx.translation.open()
+    except Exception as exc:  # noqa: BLE001 - any failure to open is reported to the model
+        raise ToolError(str(exc)) from None
+
+
+def job_document(ctx, reference):
+    """(project id, document id) of a translation job's document."""
+    job = ctx.ticket(reference, archived=True)
+    details = job.get("details") or {}
+    if job.get("ticket_type") != TR.KIND:
+        raise ToolError(ctx.key(job) + " is not a translation job.")
+    if not details.get("locforge_document") or details.get("reimport"):
+        raise ToolError(ctx.key(job) + " has not been imported into Translate yet.")
+    return int(details.get("locforge_project_id") or 0), int(details["locforge_document"])
+
+
+@tool(
+    "translation_lines",
+    "The lines of a translation job's document in Translate: id, key, source, translation, status and "
+    "speaker. which is needs_work (default), untranslated or all; search finds text in either language.",
+    {
+        "job": TICKET,
+        "which": {"type": "string", "enum": ["needs_work", "untranslated", "all"]},
+        "search": TEXT,
+        "limit": {"type": "integer"},
+    },
+    required=("job",),
+)
+def translation_lines(ctx, args):
+    project_id, document_id = job_document(ctx, args.get("job"))
+    limit = max(1, min(MAX_LIST, int(args.get("limit") or DEFAULT_LIST)))
+    wb = workbench_of(ctx)
+    try:
+        doc = wb.get_document(document_id)
+        rows = wb.rows(
+            project_id, document_id=document_id, flags=LINE_KINDS.get(args.get("which") or "needs_work"),
+            search=str(args.get("search") or "").strip() or None, limit=limit,
+        )  # fmt: skip
+    finally:
+        wb.close()
+    lines = []
+    for r in rows:
+        line = {
+            "id": r["id"],
+            "key": r["key"],
+            "source": r["source"],
+            "status": r["status"] or "untranslated",
+        }
+        if r["target"]:
+            line["translation"] = r["target"]
+        if r["speaker"]:
+            line["speaker"] = r["speaker"]
+        lines.append(line)
+    return {"document": doc["name"], "count": len(lines), "lines": lines}
+
+
+@tool(
+    "translation_line",
+    "Everything about one line in Translate: its source and translation, speaker and kind, the lines "
+    "around it, the glossary's terms (and forms not to use), memory matches, placeholders to keep, "
+    "a length limit, flags, open questions and drafts waiting.",
+    {"line": LINE},
+    required=("line",),
+)
+def translation_line(ctx, args):
+    wb = workbench_of(ctx)
+    try:
+        bundle = wb.bundle(int(args.get("line")), neighbours=2)
+    finally:
+        wb.close()
+    seg, t, context = bundle["segment"], bundle["translation"], bundle["context"]
+    line = {"id": seg["id"], "key": seg["key"], "document": seg["document"], "source": seg["source"]}
+    if t:
+        line.update(translation=t["target"], status=t["status"], filled_by=t["origin"])
+    for field, value in (("speaker", context.get("speaker")), ("kind", context.get("class"))):
+        if value:
+            line[field] = value
+    line["around"] = [
+        {"offset": n["offset"], "source": n["source"], "translation": n["target"]}
+        for n in bundle["neighbours"]
+    ]
+    line["glossary"] = [
+        {
+            "source": g["text"],
+            "target": g["text"] if g.get("dnt") else g.get("target"),
+            "not": g.get("forbidden") or [],
+        }
+        for g in bundle["glossary"][:12]
+    ]
+    line["memory"] = [
+        {"source": m["source"], "target": m["target"], "similarity": round(m["similarity"])}
+        for m in bundle["tm"][:3]
+    ]
+    if bundle["placeholders"]:
+        line["keep"] = bundle["placeholders"]
+    if seg.get("max_length"):
+        line["max_length"] = "%d %s" % (seg["max_length"], seg["length_unit"] or "characters")
+    line["flags"] = [f["flag"] for f in bundle["flags"]]
+    line["questions"] = [q["question"] for q in bundle["queries"] if q["status"] != "closed"]
+    line["drafts_waiting"] = len(bundle["proposals"])
+    return line
+
+
+@tool(
+    "translation_lookup",
+    "Search Translate's memory (past translations and reference corpora) and termbase for a word or "
+    "phrase in either language; job limits it to that job's project.",
+    {"text": TEXT, "job": TICKET},
+    required=("text",),
+)
+def translation_lookup(ctx, args):
+    text = str(args.get("text") or "").strip()
+    if not text:
+        raise ToolError("Say what to look up.")
+    project = job_document(ctx, args["job"])[0] if args.get("job") else None
+    wb = workbench_of(ctx)
+    try:
+        units = wb.tm_search(text, project=project, limit=8)
+        concepts = wb.search_terms(text, project=project, limit=8)
+    finally:
+        wb.close()
+    terms = []
+    for c in concepts:
+        forms = {
+            lang: [f["text"] for f in c["forms"] if f["lang"] == lang and f["usage"] != "forbidden"]
+            for lang in ("ja", "en")
+        }
+        term = {"ja": forms["ja"], "en": forms["en"], "category": c["category"]}
+        avoid = [f["text"] for f in c["forms"] if f["usage"] == "forbidden"]
+        if avoid:
+            term["not"] = avoid
+        if c["notes"]:
+            term["notes"] = c["notes"]
+        terms.append(term)
+    memory = [{"ja": u["ja_text"], "en": u["en_text"], "from": u["origin"]} for u in units]
+    return {"memory": memory, "terms": terms}
+
+
+@tool(
+    "propose_translation",
+    "Propose a translation for a line in Translate. It is checked and waits in Proposals for the owner, "
+    "who accepts, edits or rejects it; it never changes the line by itself. Keep placeholders and use "
+    "the glossary's targets; a draft that breaks them is turned down.",
+    {"line": LINE, "translation": TEXT, "note": {"type": "string", "description": "A doubt for the owner"}},
+    required=("line", "translation"),
+)
+def propose_translation(ctx, args):
+    segment_id = int(args.get("line"))
+    wb = workbench_of(ctx)
+    try:
+        current = wb.translation(segment_id)
+        proposal = wb.submit_translation(
+            segment_id, str(args.get("translation") or ""), base_revision=current["revision"] if current else 0,
+            notes=str(args.get("note") or "").strip() or None,
+        )  # fmt: skip
+    finally:
+        wb.close()
+    issues = [i["message"] for i in (proposal["qa"] or {}).get("issues", [])]
+    result = {
+        "proposal": proposal["id"],
+        "confidence": proposal["confidence"],
+        "waits_in": "Translate > Proposals",
+    }
+    if issues:
+        result["issues"] = issues
+    return result
+
+
+@tool(
+    "propose_term",
+    "Propose a glossary term for a translation job's project in Translate; it waits in Proposals for "
+    "the owner.",
+    {"job": TICKET, "japanese": TEXT, "english": TEXT, "category": TEXT, "note": TEXT},
+    required=("job", "japanese", "english"),
+)
+def propose_term(ctx, args):
+    project = job_document(ctx, args.get("job"))[0]
+    wb = workbench_of(ctx)
+    try:
+        proposal = wb.propose_term(
+            project, ja=str(args.get("japanese") or "").strip(), en=str(args.get("english") or "").strip(),
+            category=str(args.get("category") or "general").strip() or "general",
+            notes=str(args.get("note") or "").strip() or None,
+        )  # fmt: skip
+    finally:
+        wb.close()
+    return {"proposal": proposal["id"], "waits_in": "Translate > Proposals"}
 
 
 CODE = {"type": "string", "description": 'A code such as T100 or P1000; "default" to follow the defaults'}
@@ -3457,6 +3663,11 @@ MODES = {
         "tools": (
             "overview",
             "translation_jobs",
+            "translation_lines",
+            "translation_line",
+            "translation_lookup",
+            "propose_translation",
+            "propose_term",
             "find_tickets",
             "get_ticket",
             "read_file",
@@ -3475,9 +3686,12 @@ MODES = {
             "read_web_page",
         ),
         "notes": "Mode: translation. Focus on translation jobs and their progress in Translate, deadlines "
-        "and work time. Use the Translation templates for reviews, deliveries and waiting for client "
-        "feedback (create_from_template with parent set to the job). Look up terminology and client "
-        "notes with search_notes before answering questions about them.",
+        "and work time. Read a job's lines with translation_lines and translation_line, and look up "
+        "past translations and terms with translation_lookup. Drafts and terms you propose wait in "
+        "Translate's Proposals for the owner; you never approve a line yourself. Use the Translation "
+        "templates for reviews, deliveries and waiting for client feedback (create_from_template with "
+        "parent set to the job). Look up terminology and client notes with search_notes before answering "
+        "questions about them.",
         "suggestions": (
             "Which translation jobs are due soon?",
             "Add delivery and feedback tickets for my latest job",
@@ -3894,6 +4108,7 @@ def answer(
     auto=(),
     camera=None,
     skills=(),
+    translation=None,
 ):
     """Run the model until it answers the latest owner message. knowledge (a knowledge.Reader)
     lets it search and read Knowledge; files (see Context) lets it read the files on tickets,
@@ -3902,7 +4117,9 @@ def answer(
     (a coding.Folder) is the folder a coding conversation works in. rounds caps the tool rounds.
     auto names the tools whose changes are saved without asking (see AUTO_TOOLS), camera
     takes screenshots (see Context) and skills are the skills found (skills.find); only the few
-    that fit the request are named to the model.
+    that fit the request are named to the model. translation (workbench.AssistantAccess) opens the
+    translation workbench for the Translation mode's tools, whose drafts and terms go straight to
+    its Proposals inbox for the owner.
 
     history ends with that message. Returns {"messages": the new assistant and tool messages,
     "proposals", "activity", "reply", "outcome", "run": the run's record}. The answer is
@@ -3912,7 +4129,9 @@ def answer(
     """
     trace = trace or Trace()
     trace.client = client
-    ctx = Context(snapshot, now_ms, knowledge, files, vision, web, ocr, code, auto, camera, skills)
+    ctx = Context(
+        snapshot, now_ms, knowledge, files, vision, web, ocr, code, auto, camera, skills, translation
+    )
     if ctx.skills:
         ctx.suggested = SK.relevant(ctx.skills, owner_texts(history), used=used_skills(history))
     names = [

@@ -5,7 +5,9 @@ LocForge's work in).
 Every test has its own profile under build/test-data; the LocForge workspace is made up.
 """
 
+import json
 import sqlite3
+import threading
 import time
 import unittest
 import uuid
@@ -19,6 +21,9 @@ from dayframe.core import domain as D
 from dayframe.core import preferences as PREFS
 from dayframe.core import translation as TR
 from dayframe.data.store import Store
+from dayframe.integrations import assistant as A
+from dayframe.integrations import drafts as DR
+from dayframe.integrations import llm
 from dayframe.integrations import workbench as W
 from dayframe.translate.workbench import Workbench
 
@@ -207,6 +212,174 @@ class SampleTextTests(unittest.TestCase):
         self.assertEqual(W.sample_text(sjis), "お知らせ")
         self.assertEqual(W.sample_text(self.root / "scan.pdf"), "")
         self.assertEqual(W.sample_text(self.root / "missing.docx"), "")
+
+
+class StubModel:
+    """Answers draft requests the way a model would: "EN " + each line's source, as JSON in a
+    code fence after its thinking."""
+
+    def __init__(self, mode="ok"):
+        self.mode = mode
+        self.requests = []
+        self.stopped = threading.Event()
+
+    def chat(self, messages, **_options):
+        self.requests.append(messages)
+        if self.mode == "wait":
+            self.stopped.wait(10)
+            raise llm.Aborted("Stopped.")
+        if self.mode == "error":
+            raise llm.LocalModelError("The local server is not answering.")
+        lines = json.loads(messages[1]["content"])["lines"]
+        if self.mode == "junk" and len(self.requests) == 1:
+            return {"content": "Sure! Here are the translations."}
+        # Like a careless model, it drops placeholders such as {name}.
+        results = [
+            {"id": line["id"], "target": "EN " + line["source"].replace("{name}", "")} for line in lines
+        ]
+        reply = json.dumps({"results": results}, ensure_ascii=False)
+        return {"content": "<think>Checking the glossary.</think>```json\n" + reply + "\n```"}
+
+    def abort(self):
+        self.stopped.set()
+
+    def status(self):
+        return {
+            "running": True,
+            "models": ["stub"],
+            "model": "stub",
+            "loaded": True,
+            "states": {"stub": "loaded"},
+        }
+
+    def load_model(self, _model):
+        return True
+
+
+class DraftTests(unittest.TestCase):
+    def setUp(self):
+        self.root = BASE / uuid.uuid4().hex
+        self.wb = Workbench(self.root / "t.db", "human:tester")
+        self.project = self.wb.create_project("Demo", direction="ja>en")["id"]
+        glossary = self.wb.default_glossary(self.project)["id"]
+        self.wb.add_concept(
+            glossary,
+            [
+                {"lang": "ja", "text": "勇者"},
+                {"lang": "en", "text": "hero"},
+                {"lang": "en", "text": "brave", "usage": "forbidden"},
+            ],
+        )
+        self.wb.tm_add(self.project, "勇者は剣を抜いた。", "The hero drew his sword.")
+        lines = "key,ja,en\na,勇者は盾を抜いた。,\nb,{name}が来た。,\nc,船が出る。,\nd,おはよう。,\n"
+        self.doc = self.wb.import_bytes(self.project, lines.encode("utf-8"), "lines.csv")["document"]["id"]
+        self.rows = {r["key"]: r for r in self.wb.rows(self.project)}
+        self.ai = self.wb.acting_as("ai:stub")
+
+    def tearDown(self):
+        self.wb.close()
+
+    def test_a_line_brief_carries_terms_memory_and_placeholders(self):
+        brief = DR.line_brief(self.wb.bundle(self.rows["a"]["id"]))
+        self.assertEqual(brief["source"], "勇者は盾を抜いた。")
+        self.assertEqual(brief["glossary"], [{"source": "勇者", "target": "hero", "not": ["brave"]}])
+        self.assertEqual(brief["memory"][0]["target"], "The hero drew his sword.")
+        self.assertEqual(brief["after"], ["{name}が来た。"])
+        self.assertEqual(DR.line_brief(self.wb.bundle(self.rows["b"]["id"]))["keep"], ["{name}"])
+        system = DR.system_message("ja>en", "game", "Use British spelling.")
+        self.assertIn("video games", system)
+        self.assertIn("British spelling", system)
+
+    def test_replies_are_cleaned(self):
+        reply = '<think>{"results": []}</think>Here: ```json\n{"results": [{"id": "7", "target": " Hi "}, {"id": 8}]}\n```'
+        self.assertEqual(DR.reply_items(reply), {7: ("Hi", None)})
+        self.assertEqual(DR.reply_items("no json here"), {})
+        self.assertEqual(DR.reply_items('{"results": [{"id": "x", "target": "a"}]}'), {})
+
+    def test_drafts_become_proposals_and_waiting_lines_are_skipped(self):
+        approved = self.rows["d"]
+        self.wb.approve(approved["id"], base_revision=approved["revision"], target="Good morning.")
+        lines, waiting = DR.todo(self.wb, self.project, document_id=self.doc)
+        self.assertEqual(sorted(lines), sorted(self.rows[k]["id"] for k in "abc"))
+        model = StubModel("junk")
+        result = DR.draft(self.ai, model, self.project, lines, kit="game")
+        # The first answer was unusable and was asked again; {name} was dropped, so b is turned down.
+        self.assertEqual(len(model.requests), 2)
+        self.assertEqual((result["proposed"], result["refused"], result["unusable"]), (2, 1, 0))
+        self.assertIn("{name}", result["reasons"][0])
+        pending = self.wb.list_proposals(self.project)
+        self.assertEqual({p["author"] for p in pending}, {"ai:stub"})
+        self.assertEqual(self.wb.translation(self.rows["a"]["id"]), None)
+        with self.assertRaises(Exception):
+            self.ai.accept(pending[0]["id"])
+        # Lines with a draft waiting are not drafted again.
+        lines, waiting = DR.todo(self.wb, self.project, document_id=self.doc)
+        self.assertEqual((lines, waiting), ([self.rows["b"]["id"]], 2))
+        self.assertIn("drafted 2 lines", DR.summary(result))
+
+    def test_stopping_and_model_errors(self):
+        lines, _ = DR.todo(self.wb, self.project, document_id=self.doc)
+        stop = threading.Event()
+        stop.set()
+        self.assertTrue(DR.draft(self.ai, StubModel(), self.project, lines, cancelled=stop.is_set)["stopped"])
+        with self.assertRaises(llm.LocalModelError):
+            DR.draft(self.ai, StubModel("error"), self.project, lines)
+        self.assertEqual(self.wb.count_pending(), {})
+
+
+class AssistantToolTests(unittest.TestCase):
+    def setUp(self):
+        self.root = BASE / uuid.uuid4().hex
+        self.s = Store(self.root / "profile")
+        self.s.register("owner", "pw")
+        project = self.s.command("project.save", {"name": "Translation", "project_key": "TR"})
+        wb = W.open_workbench(self.s.root, self.s.account)
+        tproject = wb.create_project("Demo", direction="ja>en")["id"]
+        wb.add_concept(
+            wb.default_glossary(tproject)["id"],
+            [{"lang": "ja", "text": "港町"}, {"lang": "en", "text": "port town"}],
+        )
+        lines = "key,ja,en\na,港町の朝。,\nb,船が出る。,\n"
+        doc = wb.import_bytes(tproject, lines.encode("utf-8"), "lines.csv")["document"]["id"]
+        wb.close()
+        details = {"direction": "ja>en", "locforge_project_id": tproject, "locforge_document": doc}
+        ticket = {
+            "project_id": project["id"],
+            "title": "Port",
+            "ticket_type": "translation",
+            "details": details,
+        }
+        self.job = self.s.command("ticket.capture", {"ticket": ticket})
+        self.access = W.AssistantAccess(self.s.root, self.s.account, "qwen3")
+        self.ctx = A.Context(self.s.snapshot(), translation=self.access)
+
+    def tearDown(self):
+        self.s.close()
+
+    def test_the_translation_mode_reads_and_proposes_but_never_approves(self):
+        key = self.ctx.key(self.ctx.ticket(self.job["id"]))
+        found = A.run_tool(self.ctx, "translation_lines", {"job": key})
+        self.assertEqual(found["count"], 2)
+        line = found["lines"][0]
+        detail = A.run_tool(self.ctx, "translation_line", {"line": line["id"]})
+        self.assertEqual(detail["glossary"][0]["target"], "port town")
+        lookup = A.run_tool(self.ctx, "translation_lookup", {"text": "港町", "job": key})
+        self.assertEqual(lookup["terms"][0]["en"], ["port town"])
+        made = A.run_tool(
+            self.ctx, "propose_translation", {"line": line["id"], "translation": "Morning in the port town."}
+        )
+        self.assertEqual(made["waits_in"], "Translate > Proposals")
+        term = A.run_tool(self.ctx, "propose_term", {"job": key, "japanese": "船", "english": "ship"})
+        self.assertIn("proposal", term)
+        wb = W.open_workbench(self.s.root, self.s.account)
+        try:
+            pending = wb.list_proposals()
+            self.assertEqual({p["author"] for p in pending}, {"ai:qwen3"})
+            self.assertIsNone(wb.translation(line["id"]))
+        finally:
+            wb.close()
+        self.assertIn("translation_lines", A.MODES["translation"]["tools"])
+        self.assertIn("error", A.run_tool(A.Context(self.s.snapshot()), "translation_lines", {"job": key}))
 
 
 class WindowTests(unittest.TestCase):
@@ -475,6 +648,46 @@ class WindowTests(unittest.TestCase):
         for tab in ("Learn", "Stats"):
             self.w.set_translate_tab(tab)
             self.settle()
+        self.assertEqual(self.errors, [])
+
+    def test_drafting_with_the_local_ai_and_stopping(self):
+        from PySide6.QtWidgets import QDialog, QPushButton
+
+        from dayframe.ui.window import translate_drafts
+
+        (job,), _, _ = self.intake()
+        model = StubModel()
+        with (
+            mock.patch.object(translate_drafts.llm, "Client", lambda *_a, **_k: model),
+            mock.patch.object(translate_drafts.DraftDialog, "exec", lambda _d: QDialog.Accepted),
+        ):
+            self.w.translate_job = job["id"]
+            self.w.draft_job(job["id"])
+            self.assertIsNotNone(self.w.draft_run)
+            self.wait(lambda: self.w.draft_run is None)
+        self.assertEqual(self.w.toast.text(), "The local AI drafted 3 lines. They wait for you in Proposals.")
+        wb = self.w.workbench()
+        self.assertEqual({p["author"] for p in wb.list_proposals()}, {"ai:stub"})
+        # Drafts are proposals: the job's progress is unchanged until they are accepted.
+        self.assertEqual(self.w.find_ticket(job["id"])["details"]["approved"], 0)
+        # A slow answer is stopped from the page.
+        wb.import_bytes(
+            job["details"]["locforge_project_id"], "key,ja,en\nz,新しい行。,\n".encode(), "more.csv"
+        )
+        more = max(d["id"] for d in wb.document_rows())
+        slow = StubModel("wait")
+        doc = wb.get_document(more)
+        with (
+            mock.patch.object(translate_drafts.llm, "Client", lambda *_a, **_k: slow),
+            mock.patch.object(translate_drafts.DraftDialog, "exec", lambda _d: QDialog.Accepted),
+        ):
+            self.w.open_document(more)
+            self.w.draft_document({**doc, "project_id": doc["project_id"]})
+            self.wait(lambda: slow.requests)
+            stop = next(b for b in self.w.findChildren(QPushButton) if b.text() == "Stop drafting")
+            stop.click()
+            self.wait(lambda: self.w.draft_run is None)
+        self.assertTrue(self.w.toast.text().startswith("Stopped."))
         self.assertEqual(self.errors, [])
 
     def test_saving_the_form_keeps_progress_read_meanwhile(self):

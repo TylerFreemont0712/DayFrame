@@ -170,6 +170,13 @@ class TranslateEditor:
         )
         progress.setAccessibleName("Document progress")
         self.work_layout.addWidget(progress)
+        running = self.translate_running.get(self.draft_key(doc["id"])) or self.translate_running.get(
+            "document:%s" % doc["id"]
+        )
+        if running:
+            busy = label(running, "muted")
+            busy.setObjectName("translateBusy")
+            self.work_layout.addWidget(busy)
         rows = self.editor_rows(wb, doc)
         current = self.__dict__.get("translate_segment")
         if current not in {r["id"] for r in rows}:

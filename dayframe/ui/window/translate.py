@@ -81,7 +81,6 @@ class TranslatePage:
     translate_filter = "open"
     translate_progress_at = 0.0
     workbench_busy = False
-    draft_run = None
     _workbench = None
     _workbench_for = None
 
@@ -1140,18 +1139,6 @@ class TranslatePage:
         if target:
             self.translate_job = job_id
             self.open_document(target[1])
-
-    def stop_draft(self, quiet=False):
-        """Stop a local AI run after the lines in progress; closing and logging out stop it too."""
-        run = self.draft_run
-        if not run:
-            return
-        run["stop"].set()
-        client = run.get("client")
-        if client is not None:
-            client.abort()
-        if not quiet:
-            self.toast.setText("Stopping the local AI…")
 
     # Progress ------------------------------------------------------------------------------------
 

@@ -21,7 +21,7 @@ from pathlib import Path
 
 from ..core import translation as TR
 from ..translate.errors import NotFoundError, TranslateError
-from ..translate.workbench import Workbench, human_actor
+from ..translate.workbench import Workbench, ai_actor, human_actor
 from ..translate.workbench.db import import_file
 
 FOLDER = "translation"
@@ -92,6 +92,22 @@ def has_database(root, account_id):
 def open_workbench(root, account, actor=None):
     """The signed-in account's workbench, created empty the first time."""
     return Workbench(database_path(root, account["id"]), actor or human_actor(account["username"]))
+
+
+class AssistantAccess:
+    """The translation workbench as the local AI reaches it from an answer (D-132): it reads
+    lines, memory and terms and proposes translations and terms as ai:<model>, each answer's tool
+    opening its own connection in the answer's worker; the workbench refuses AI actors that try to
+    accept or reject."""
+
+    def __init__(self, root, account, model):
+        self.path = database_path(root, account["id"])
+        self.actor = ai_actor(model)
+
+    def open(self):
+        if not self.path.exists():
+            raise NotFoundError("Translate has no translation database yet.")
+        return Workbench(self.path, self.actor, create=False)
 
 
 def backup_beside(wb, destination):
