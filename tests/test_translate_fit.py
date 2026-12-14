@@ -264,5 +264,244 @@ class OfficeTests(unittest.TestCase):
                 officefit.run("docx", [{"data": b"x"}])
 
 
+WORD_BOX = (
+    '<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+    ' xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"'
+    ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+    ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
+    ' xmlns:v="urn:schemas-microsoft-com:vml"><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing>'
+    '<wp:anchor><wp:extent cx="2286000" cy="508000"/><a:graphic><a:graphicData><wps:wsp><wps:spPr><a:xfrm>'
+    '<a:off x="0" y="0"/><a:ext cx="2286000" cy="508000"/></a:xfrm></wps:spPr><wps:txbx><w:txbxContent><w:p>'
+    "<w:r><w:t>炎の剣を拾った。</w:t></w:r></w:p></w:txbxContent></wps:txbx>"
+    '<wps:bodyPr lIns="91440" tIns="45720" rIns="91440" bIns="45720"/></wps:wsp></a:graphicData></a:graphic>'
+    '</wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape style="width:180pt;height:40pt">'
+    '<v:textbox inset="7.2pt,3.6pt,7.2pt,3.6pt"><w:txbxContent><w:p><w:r><w:t>炎の剣を拾った。</w:t></w:r></w:p>'
+    "</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>"
+)
+
+
+def word_with_box_and_row():
+    """A made-up Word document: a paragraph, a text box and a table row fixed at 18 pt."""
+    import docx
+    from docx.shared import Pt
+    from lxml import etree
+
+    doc = docx.Document()
+    doc.add_paragraph("港町の朝。")
+    holder = doc.add_paragraph()
+    holder._p.append(etree.fromstring(WORD_BOX))
+    table = doc.add_table(rows=1, cols=2)
+    table.rows[0].height = Pt(18)
+    from docx.enum.table import WD_ROW_HEIGHT_RULE
+
+    table.rows[0].height_rule = WD_ROW_HEIGHT_RULE.EXACTLY
+    table.cell(0, 0).text = "剣"
+    table.cell(0, 1).text = "炎の剣"
+    out = io.BytesIO()
+    doc.save(out)
+    return out.getvalue()
+
+
+class LayoutTests(unittest.TestCase):
+    def test_slide_shapes_and_tables(self):
+        from pptx import Presentation
+        from pptx.util import Pt
+
+        from dayframe.translate.fit.layout import Change, apply
+
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        box = slide.shapes.add_textbox(Pt(36), Pt(144), Pt(216), Pt(57.6))
+        box.text_frame.text = "Mina picked up the Flame Sword."
+        box.text_frame.paragraphs[0].runs[0].font.size = Pt(20)
+        table = slide.shapes.add_table(1, 2, Pt(360), Pt(288), Pt(216), Pt(40))
+        table.table.cell(0, 1).text = "A blade that burns."
+        out = io.BytesIO()
+        prs.save(out)
+        where = {"slide": 1, "shape": box.shape_id}
+        tw = {"slide": 1, "shape": table.shape_id}
+        data = apply("pptx", out.getvalue(), [
+            Change("S1", "pptx", "box", where, {"rect": [36, 130, 300, 110]}),
+            Change("S1", "pptx", "spacing", where, {"margins": [3.6, 1.8, 3.6, 1.8], "line_spacing": 0.9}),
+            Change("S1", "pptx", "font", where, {"scale": 0.85, "base": 18}),
+            Change("S2", "pptx", "font", tw, {"scale": 0.8, "base": 18}),
+            Change("S2", "pptx", "wording", tw, {"target": "ignored"}, segment_id=1),
+        ])  # fmt: skip
+        shapes = {s.shape_id: s for s in Presentation(io.BytesIO(data)).slides[0].shapes}
+        done = shapes[box.shape_id]
+        self.assertEqual((done.left.pt, done.top.pt, done.width.pt, done.height.pt), (36, 130, 300, 110))
+        self.assertEqual(done.text_frame.margin_left.pt, 3.6)
+        self.assertEqual(done.text_frame.margin_bottom.pt, 1.8)
+        self.assertAlmostEqual(done.text_frame.paragraphs[0].line_spacing, 0.9)
+        self.assertEqual(done.text_frame.paragraphs[0].runs[0].font.size.pt, 17)  # 20 x 0.85
+        cell = shapes[table.shape_id].table.cell(0, 1)
+        self.assertEqual(cell.text_frame.paragraphs[0].runs[0].font.size.pt, 14.5)  # inherited 18 x 0.8
+        self.assertEqual(apply("pptx", b"untouched", []), b"untouched")
+
+    def test_word_text_box_and_fixed_row(self):
+        import zipfile
+
+        from dayframe.translate.fit.layout import Change, apply
+        from dayframe.translate.formats import registry
+
+        data = word_with_box_and_row()
+        keys = [s.key for s in registry.extract_document(data, "page.docx", None, "ja").segments]
+        self.assertIn("TB1P1", keys)
+        self.assertIn("T1R1C2P1", keys)
+        out = apply("docx", data, [
+            Change("TB1", "docx", "box", {"box": "TB1"}, {"height": 66}),
+            Change("TB1", "docx", "spacing", {"box": "TB1"}, {"margins": [3.6, 1.8, 3.6, 1.8], "line_spacing": 0.9}),
+            Change("TB1", "docx", "font", {"box": "TB1"}, {"scale": 0.85, "base": 10.5}),
+            Change("T1R1C2", "docx", "box", {"cell": "T1R1C2"}, {"rule": "atLeast"}),
+        ])  # fmt: skip
+        xml = zipfile.ZipFile(io.BytesIO(out)).read("word/document.xml").decode("utf-8")
+        self.assertIn('cy="838200"', xml)  # 66 pt, in the anchor's extent and the shape's
+        self.assertEqual(xml.count('cy="838200"'), 2)
+        self.assertIn('lIns="45720"', xml)
+        self.assertIn("height:66pt", xml)
+        self.assertIn('inset="3.6pt,1.8pt,3.6pt,1.8pt"', xml)
+        self.assertIn('<w:spacing w:line="216" w:lineRule="auto"/>', xml)
+        self.assertIn('<w:sz w:val="18"/>', xml)  # 10.5 x 0.85 = 8.9, kept as 9 pt
+        self.assertIn('w:hRule="atLeast"', xml)
+        # The text is still read as the same lines.
+        again = [s.key for s in registry.extract_document(out, "page.docx", None, "ja").segments]
+        self.assertEqual(again, keys)
+
+    def test_excel_cells(self):
+        import openpyxl
+
+        from dayframe.translate.fit.layout import Change, apply
+
+        book = openpyxl.Workbook()
+        book.active.title = "Lines"
+        book.active.append(["key", "ja", "en"])
+        book.active.append(["a", "炎の剣", "Flame Sword of the Ancient Volcano King"])
+        out = io.BytesIO()
+        book.save(out)
+        where = {"sheet": "Lines", "row": 2, "col": 3}
+        data = apply("xlsx", out.getvalue(), [
+            Change("Lines!C2", "xlsx", "box", where, {"width": 38, "height": 30, "wrap": True}),
+            Change("Lines!C2", "xlsx", "font", where, {"scale": 0.9, "base": 11}),
+        ])  # fmt: skip
+        sheet = openpyxl.load_workbook(io.BytesIO(data))["Lines"]
+        self.assertEqual(sheet.column_dimensions["C"].width, 38)
+        self.assertEqual(sheet.row_dimensions[2].height, 30)
+        self.assertTrue(sheet["C2"].alignment.wrap_text)
+        self.assertFalse(sheet["C2"].alignment.shrink_to_fit)
+        self.assertEqual(sheet["C2"].font.size, 10)  # 11 x 0.9 = 9.9, kept as 10
+
+
+class WorkbenchFitTests(unittest.TestCase):
+    def setUp(self):
+        import shutil
+        import uuid
+
+        from pptx import Presentation
+        from pptx.util import Pt
+
+        from dayframe.translate.workbench import Workbench, ai_actor
+
+        self.root = Path("build/test-data").absolute() / ("fit-" + uuid.uuid4().hex[:8])
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.wb = Workbench(self.root / "translation.db", "human:tester")
+        self.addCleanup(self.wb.close)
+        self.ai = self.wb.acting_as(ai_actor("local"))
+        self.pid = self.wb.create_project("Harbor Tale", direction="ja>en")["id"]
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        box = slide.shapes.add_textbox(Pt(36), Pt(144), Pt(216), Pt(57.6))
+        box.text_frame.text = "炎の剣を拾った。"
+        self.shape = box.shape_id
+        out = io.BytesIO()
+        prs.save(out)
+        self.doc = self.wb.import_bytes(self.pid, out.getvalue(), "deck.pptx")["document"]["id"]
+        self.line = self.wb.rows(self.pid, document_id=self.doc)[0]
+        self.wb.approve(
+            self.line["id"], base_revision=self.line["revision"], target="Mina picked up the Flame Sword."
+        )
+
+    def changes(self):
+        from dayframe.translate.fit.layout import Change
+
+        where = {"slide": 1, "shape": self.shape}
+        return [
+            Change("S1.sh%d" % self.shape, "pptx", "box", where, {"rect": [36, 130, 300, 110]}, note="Taller box"),
+            Change("S1.sh%d" % self.shape, "pptx", "font", where, {"scale": 0.9, "base": 18}, note="Font 18 → 16 pt"),
+            Change("S1.sh%d" % self.shape, "pptx", "wording", where, {"target": "Mina took the Flame Sword."},
+                   note="Shortened to fit", segment_id=self.line["id"]),
+        ]  # fmt: skip
+
+    def shape_rect(self, data):
+        from pptx import Presentation
+
+        shape = next(s for s in Presentation(io.BytesIO(data)).slides[0].shapes if s.shape_id == self.shape)
+        return (shape.top.pt, shape.height.pt)
+
+    def test_a_run_waits_for_the_owner(self):
+        from dayframe.translate.errors import ValidationError
+
+        self.assertEqual(self.wb.fit_format(self.doc), "pptx")
+        run = self.ai.start_fit_run(self.doc)
+        result = self.ai.add_fit_changes(run["id"], self.changes(), {"S1.sh%d" % self.shape: {"slide": 1}})
+        self.assertEqual([c["kind"] for c in result["added"]], ["box", "font", "wording"])
+        self.assertEqual(result["refused"], [])
+        self.ai.finish_fit_run(run["id"], "done", {"left": []})
+        self.assertEqual(self.wb.fit_run(self.doc)["status"], "done")
+        with self.assertRaises(ValidationError):
+            self.ai.accept_fit([c["id"] for c in result["added"]])
+        # Pending changes show in the review copy, not in the export.
+        review, fmt, _profile = self.wb.fit_bytes(self.doc, statuses=("accepted", "pending"))
+        self.assertEqual((fmt, self.shape_rect(review)), ("pptx", (130, 110)))
+        exported, _name = self.wb.export_bytes(self.doc)
+        self.assertEqual(self.shape_rect(exported), (144, 57.6))
+        box, font, wording = (c["id"] for c in result["added"])
+        self.assertEqual(self.wb.accept_fit([box, wording]), [box, wording])
+        self.assertEqual(
+            self.wb.rows(self.pid, document_id=self.doc)[0]["target"], "Mina took the Flame Sword."
+        )
+        self.wb.undo_fit([font])
+        exported, _name = self.wb.export_bytes(self.doc)
+        self.assertEqual(self.shape_rect(exported), (130, 110))
+        self.assertEqual([c["status"] for c in self.wb.fit_changes(self.doc, ("accepted", "undone"))],
+                         ["accepted", "undone", "accepted"])  # fmt: skip
+        with self.assertRaises(ValidationError):
+            self.wb.undo_fit([wording])
+        self.wb.undo_fit([box])  # an accepted layout change can leave the export again
+        self.assertEqual(self.shape_rect(self.wb.export_bytes(self.doc)[0]), (144, 57.6))
+
+    def test_a_new_run_supersedes_what_waits(self):
+        first = self.ai.start_fit_run(self.doc)
+        added = self.ai.add_fit_changes(first["id"], self.changes())["added"]
+        self.ai.start_fit_run(self.doc)
+        self.assertEqual(self.wb.fit_changes(self.doc), [])
+        self.assertEqual(self.wb.get_proposal(added[2]["proposal_id"])["status"], "superseded")
+
+    def test_wording_the_checks_refuse_is_left_out(self):
+        from dayframe.translate.fit.layout import Change
+
+        run = self.ai.start_fit_run(self.doc)
+        bad = Change("S1", "pptx", "wording", {"slide": 1, "shape": self.shape}, {"target": " "},
+                     segment_id=self.line["id"])  # fmt: skip
+        result = self.ai.add_fit_changes(run["id"], [bad])
+        self.assertEqual(result["added"], [])
+        self.assertIn("empty", result["refused"][0][1])
+
+    def test_limits_per_project_and_deletion(self):
+        from dayframe.translate.errors import ValidationError
+
+        self.assertEqual(self.wb.fit_limits(self.pid).font_floor, 0.85)
+        self.wb.set_fit_limits(self.pid, {"font_floor": 0.9, "kinds": ["wording", "font"]})
+        limits = self.wb.fit_limits(self.pid)
+        self.assertEqual((limits.font_floor, limits.kinds), (0.9, ("font", "wording")))
+        with self.assertRaises(ValidationError):
+            self.wb.set_fit_limits(self.pid, {"font_floor": 0.2})
+        run = self.ai.start_fit_run(self.doc)
+        self.ai.add_fit_changes(run["id"], self.changes())
+        gone = self.wb.delete_document(self.doc)
+        self.assertEqual(gone["counts"]["fit changes"], 3)
+        self.assertEqual(gone["counts"]["fit runs"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

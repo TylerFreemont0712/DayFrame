@@ -14,6 +14,7 @@ from .alignment import AlignmentMixin
 from .characters import CharactersMixin
 from .db import Database
 from .documents import DocumentsMixin
+from .fit import FitMixin
 from .flags import FlagsMixin
 from .learning import LearningMixin
 from .library import LibraryMixin
@@ -64,6 +65,7 @@ class Workbench(
     OverviewMixin,
     AlignmentMixin,
     CharactersMixin,
+    FitMixin,
 ):
     def __init__(self, path, actor, *, create=True, db=None):
         self.actor = check_actor(actor)

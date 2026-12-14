@@ -865,6 +865,12 @@ class DocumentsMixin:
             document_id, mode=mode, approved_only=approved_only
         )
         out = render_document(content, profile, targets)
+        fmt = str(profile.get("format") or "")
+        if mode == "target" and fmt in ("pptx", "docx", "xlsx"):
+            # Layout changes the owner accepted in a fit review (D-139).
+            from ..fit import layout
+
+            out = layout.apply(fmt, out, self.fit_layout(document_id), profile)
         name = doc["name"]
         stem, dot, ext = name.rpartition(".")
         suffix = "hybrid" if mode == "hybrid" else "translated"

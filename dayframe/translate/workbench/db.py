@@ -25,7 +25,7 @@ from pathlib import Path
 
 from ..errors import NotFoundError, WorkspaceError
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 # Each later version's tables, applied in order on top of schema.sql (version 1, LocForge's).
 # They are written to run safely on a file that already has them.
 UPGRADES = {
@@ -76,6 +76,47 @@ CREATE TABLE IF NOT EXISTS character_profiles (
 	CONSTRAINT fk_character_profiles_concept_id_concepts FOREIGN KEY(concept_id) REFERENCES concepts (id) ON DELETE SET NULL
 );
 """,
+    # Fit runs and the changes they made for the owner to accept or undo (D-139).
+    3: """
+CREATE TABLE IF NOT EXISTS fit_runs (
+	id INTEGER NOT NULL,
+	project_id INTEGER NOT NULL,
+	document_id INTEGER NOT NULL,
+	actor VARCHAR(120) NOT NULL,
+	status VARCHAR(20) NOT NULL,
+	limits JSON NOT NULL,
+	summary JSON NOT NULL,
+	created_at DATETIME NOT NULL,
+	finished_at DATETIME,
+	CONSTRAINT pk_fit_runs PRIMARY KEY (id),
+	CONSTRAINT ck_fit_runs_status CHECK (status IN ('running', 'done', 'stopped', 'failed')),
+	CONSTRAINT fk_fit_runs_document_id_documents FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS fit_changes (
+	id INTEGER NOT NULL,
+	run_id INTEGER,
+	project_id INTEGER NOT NULL,
+	document_id INTEGER NOT NULL,
+	container VARCHAR(120) NOT NULL,
+	kind VARCHAR(20) NOT NULL,
+	place JSON NOT NULL,
+	change JSON NOT NULL,
+	segment_id INTEGER,
+	proposal_id INTEGER,
+	status VARCHAR(20) NOT NULL,
+	actor VARCHAR(120) NOT NULL,
+	reviewer VARCHAR(120),
+	reviewed_at DATETIME,
+	created_at DATETIME NOT NULL,
+	CONSTRAINT pk_fit_changes PRIMARY KEY (id),
+	CONSTRAINT ck_fit_changes_status CHECK (status IN ('pending', 'accepted', 'undone', 'superseded')),
+	CONSTRAINT fk_fit_changes_run_id_fit_runs FOREIGN KEY(run_id) REFERENCES fit_runs (id) ON DELETE SET NULL,
+	CONSTRAINT fk_fit_changes_document_id_documents FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE,
+	CONSTRAINT fk_fit_changes_segment_id_segments FOREIGN KEY(segment_id) REFERENCES segments (id) ON DELETE CASCADE,
+	CONSTRAINT fk_fit_changes_proposal_id_proposals FOREIGN KEY(proposal_id) REFERENCES proposals (id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS ix_fit_changes_document ON fit_changes (document_id, status);
+""",
 }
 BUSY_TIMEOUT_MS = 5000
 # Backups kept in the translation folder's backups/ (each reason keeps its own newest few).
@@ -96,6 +137,8 @@ JSON_COLUMNS = {
     "jobs": ("inputs", "summary"),
     "pattern_rules": ("slots",),
     "proposals": ("payload", "qa"),
+    "fit_runs": ("limits", "summary"),
+    "fit_changes": ("place", "change"),
     "term_candidates": ("features", "kwic", "evidence"),
     "document_versions": ("profile", "summary"),
     "job_results": ("breakdown",),

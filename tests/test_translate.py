@@ -64,6 +64,7 @@ def made_up_locforge(workspace):
             "INSERT INTO alembic_version VALUES ('0005');"
             # LocForge never had DayFrame's later tables.
             "DROP TABLE phrase_pairs; DROP TABLE alignments; DROP TABLE character_profiles;"
+            "DROP TABLE fit_changes; DROP TABLE fit_runs;"
         )
     conn.close()
     return source, doc["document"]["id"]

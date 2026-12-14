@@ -457,11 +457,13 @@ class MigrationTests(unittest.TestCase):
         target = import_file(source, self.root / "translation.db")
         wb = Workbench(target, "human:tester")
         try:
-            self.assertEqual(wb.db.scalar("PRAGMA user_version"), 2)
+            self.assertEqual(wb.db.scalar("PRAGMA user_version"), 3)
             tables = {
                 r[0] for r in wb.db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             }
-            self.assertTrue({"alignments", "phrase_pairs", "character_profiles"} <= tables)
+            self.assertTrue(
+                {"alignments", "phrase_pairs", "character_profiles", "fit_runs", "fit_changes"} <= tables
+            )
             self.assertNotIn("alembic_version", tables)
             self.assertNotIn("packets", tables)
             self.assertEqual([p["name"] for p in wb.list_projects()], ["Sample"])

@@ -84,6 +84,7 @@ def purge_segments(db, segment_ids, *, forget_tm, counts):
         ids,
     )
     _in(db, "DELETE FROM alignments WHERE segment_id IN (%s)", ids, counts, "alignments")
+    _in(db, "DELETE FROM fit_changes WHERE segment_id IN (%s)", ids, counts, "fit changes")
     _in(db, "DELETE FROM proposals WHERE entity='segment' AND entity_id IN (%s)", ids, counts, "proposals")
     if forget_tm:
         _in(db, "DELETE FROM tm_units WHERE segment_id IN (%s)", ids, counts, "tm_units")
@@ -100,6 +101,8 @@ def purge_document(db, document_id, *, forget_tm, counts):
     _in(db, "DELETE FROM job_results WHERE job_id IN (%s)", job_ids)
     _in(db, "DELETE FROM jobs WHERE id IN (%s)", job_ids, counts, "runs")
     _add(counts, "versions", _delete(db, "DELETE FROM document_versions WHERE document_id=?", (document_id,)))
+    _add(counts, "fit changes", _delete(db, "DELETE FROM fit_changes WHERE document_id=?", (document_id,)))
+    _add(counts, "fit runs", _delete(db, "DELETE FROM fit_runs WHERE document_id=?", (document_id,)))
     _add(
         counts,
         "events",
