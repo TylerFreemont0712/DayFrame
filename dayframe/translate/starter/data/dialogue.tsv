@@ -1,0 +1,208 @@
+# LocForge starter library: stock dialogue (translation-memory pack).
+# Columns: ja <TAB> en. Short everyday lines; the tone is neutral, so review them against
+# your style guide. Whole-line matches only.
+
+# ---- greetings and partings
+こんにちは。	Hello.
+こんにちは！	Hello!
+こんばんは。	Good evening.
+こんばんは！	Good evening!
+おはよう。	Morning.
+おはよう！	Morning!
+おはようございます。	Good morning.
+おはようございます！	Good morning!
+やあ。	Hey.
+やあ！	Hey!
+はじめまして。	Nice to meet you.
+はじめまして！	Nice to meet you!
+さようなら。	Goodbye.
+またね。	See you.
+またね！	See you!
+じゃあね。	Bye.
+じゃあね！	Bye!
+じゃあな。	Later.
+また来てね！	Come again!
+また会おう。	We'll meet again.
+またどこかで。	Until we meet again.
+久しぶり！	Long time no see!
+久しぶりだな。	It's been a while.
+元気だった？	How have you been?
+おかえり。	Welcome back.
+おかえり！	Welcome back!
+おかえりなさい。	Welcome home.
+ただいま。	I'm home.
+ただいま！	I'm back!
+おやすみ。	Good night.
+おやすみなさい。	Good night.
+いただきます。	Let's eat.
+ごちそうさま。	Thanks for the meal.
+ごちそうさまでした。	Thank you for the meal.
+
+# ---- thanks and apologies
+ありがとう。	Thank you.
+ありがとう！	Thanks!
+ありがとうございます。	Thank you very much.
+ありがとうございます！	Thank you so much!
+ありがとうございました。	Thank you very much.
+どうも。	Thanks.
+助かったよ。	Thanks, you saved me.
+ありがとう、助かったよ。	Thanks, you really helped me out.
+どういたしまして。	You're welcome.
+気にしないで。	Don't worry about it.
+ごめん。	Sorry.
+ごめん！	Sorry!
+ごめんなさい。	I'm sorry.
+すまない。	Sorry.
+すまん。	My bad.
+申し訳ありません。	I sincerely apologize.
+すみません。	Excuse me.
+お疲れさま。	Good work.
+お疲れさまでした。	Thank you for your hard work.
+
+# ---- shops, inns and townsfolk
+いらっしゃいませ！	Welcome!
+いらっしゃいませ。	Welcome.
+いらっしゃい！	Welcome!
+ようこそ！	Welcome!
+ようこそ。	Welcome.
+何をお求めですか？	What can I get you?
+何を買いますか？	What would you like to buy?
+何を売りますか？	What would you like to sell?
+他に何か？	Anything else?
+他にご用はありますか？	Is there anything else I can do for you?
+毎度ありがとうございます！	Thank you for your business!
+毎度あり！	Thanks for your business!
+お金が足りないようですね。	Looks like you don't have enough money.
+それを売るのかい？	You want to sell that?
+それは買い取れません。	I can't buy that.
+宿屋へようこそ！	Welcome to the inn!
+一晩泊まっていきますか？	Will you be staying the night?
+ゆっくりお休みください。	Have a good rest.
+よく眠れましたか？	Did you sleep well?
+いってらっしゃいませ。	Have a safe trip.
+またのお越しをお待ちしております。	We look forward to seeing you again.
+ゆっくりしていってね。	Make yourself at home.
+旅の人かい？	Are you a traveler?
+この先は危険だよ。	It's dangerous up ahead.
+最近、魔物が増えているらしい。	I hear monsters have been increasing lately.
+北には大きな町があるらしい。	I hear there's a big town to the north.
+何か用？	Need something?
+何か用か？	What do you want?
+何かご用ですか？	Can I help you?
+
+# ---- answers and acknowledgements
+はい。	Yes.
+いいえ。	No.
+うん。	Yeah.
+ううん。	Nope.
+ええ。	Yes.
+そうだね。	Yeah, that's right.
+そうか。	I see.
+そうか…	I see...
+なるほど。	I see.
+わかった。	Got it.
+わかった！	Got it!
+わかりました。	Understood.
+了解！	Roger!
+了解。	Roger.
+任せて！	Leave it to me!
+任せろ！	Leave it to me!
+もちろん！	Of course!
+もちろん。	Of course.
+大丈夫？	Are you okay?
+大丈夫か？	Are you all right?
+大丈夫。	I'm fine.
+大丈夫だよ。	I'm okay.
+平気だよ。	I'm fine.
+心配しないで。	Don't worry.
+信じてる。	I believe in you.
+約束する。	I promise.
+約束だよ。	It's a promise.
+ずっと待ってた。	I've been waiting for you.
+準備はいい？	Ready?
+準備はいいか？	Are you ready?
+準備できた。	I'm ready.
+いつでもいいよ。	Ready when you are.
+話があるんだ。	I need to talk to you.
+ちょっといい？	Got a minute?
+聞いてくれ。	Listen.
+どうしたの？	What's wrong?
+どうした？	What's up?
+何があったの？	What happened?
+何があった？	What happened?
+ここはどこだ？	Where am I?
+ここはどこ？	Where am I?
+あなたは誰？	Who are you?
+お前は誰だ？	Who are you?
+誰だ！？	Who's there!?
+誰だ？	Who's there?
+
+# ---- surprise and reactions
+何？	What?
+何だって？	What did you say?
+何だって！？	What did you say!?
+えっ？	Huh?
+えっ！？	What!?
+なっ！？	What!?
+まさか！	No way!
+まさか…	It can't be...
+そんな…	No...
+嘘だろ…	You're kidding...
+嘘でしょ？	You're kidding, right?
+本当？	Really?
+本当に？	Really?
+本当か？	Is that true?
+やった！	All right!
+やったぞ！	We did it!
+やったね！	We did it!
+よし！	All right!
+よし、行こう。	All right, let's go.
+くっ…	Ngh...
+くそっ！	Damn it!
+しまった！	Oh no!
+うわっ！	Whoa!
+きゃあ！	Eek!
+はぁ…	Sigh...
+ふう…	Phew...
+ふぅ…	Phew...
+ん？	Hm?
+あれ？	Huh?
+おや？	Oh?
+
+# ---- action and battle lines
+行こう！	Let's go!
+行くぞ！	Here we go!
+さあ、行こう！	Come on, let's go!
+そろそろ行こうか。	Shall we get going?
+急ごう！	Let's hurry!
+待って！	Wait!
+待て！	Wait!
+ちょっと待って！	Wait a second!
+止まれ！	Stop!
+危ない！	Look out!
+気をつけて。	Be careful.
+気をつけて！	Be careful!
+気をつけろ！	Watch out!
+お気をつけて。	Take care.
+逃げろ！	Run!
+助けて！	Help!
+誰か助けて！	Somebody help!
+覚悟しろ！	Prepare yourself!
+かかってこい！	Bring it on!
+負けないぞ！	I won't lose!
+負けるもんか！	I won't lose!
+まだだ…！	Not yet...!
+まだ終わってない！	It's not over yet!
+これで終わりだ！	This ends now!
+とどめだ！	Time to finish this!
+いくぞ！	Here I come!
+食らえ！	Take this!
+くらえ！	Take this!
+回復するね！	I'll heal you!
+援護する！	I'll cover you!
+今だ！	Now!
+油断するな！	Stay on your guard!
+手強いな…	This one's tough...
+やるな…	Not bad...
+まだまだ！	I'm just getting started!
+ここは任せて先に行け！	Leave this to me. Go on ahead!

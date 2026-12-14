@@ -1,0 +1,97 @@
+# LocForge starter library: message patterns (pattern-rule pack).
+# Columns: name <TAB> source regex <TAB> target template <TAB> slots <TAB> priority [<TAB> notes]
+# Slots: name=resolvers; ... A rule fires only when every slot resolves, so a name or item
+# must be a whole glossary term (or a placeholder such as {0}, %s or \N[1]); numbers must be
+# digits. "end" slots carry the closing punctuation across: 。 -> "."  ！ -> "!"  … -> "...".
+# Higher priority runs first.
+
+# ---- rewards
+Obtained gold	^(?P<n>\d[\d,，]*)\s*(?:ゴールド|G|Ｇ)を手に入れた(?P<end>[。！!…]*)$	Obtained {n} gold{end}	n=number; end=punct	30
+Gained EXP	^(?P<n>\d[\d,，]*)\s*(?:ポイント)?の?経験値を(?:獲得した|獲得|手に入れた|得た)(?P<end>[。！!…]*)$	Gained {n} EXP{end}	n=number; end=punct	30
+Someone gained EXP	^(?P<actor>.+?)は(?P<n>\d[\d,，]*)\s*(?:ポイント)?の?経験値を(?:獲得した|手に入れた|得た)(?P<end>[。！!…]*)$	{actor} gained {n} EXP{end}	actor=termbase | placeholder; n=number; end=punct	28
+Obtained items (count)	^(?P<item>.+?)を(?P<n>\d+)\s*(?:個|つ|本|枚)(?:手に入れた|入手した)(?P<end>[。！!…]*)$	Obtained {item} x{n}{end}	item=termbase | placeholder; n=number; end=punct	25
+Someone obtained item	^(?P<actor>.+?)は(?P<item>.+?)を手に入れた(?P<end>[。！!…]*)$	{actor} obtained {item}{end}	actor=termbase | placeholder; item=termbase | placeholder; end=punct	22
+Obtained item	^(?P<item>.+?)を(?:手に入れた|入手した|入手)(?P<end>[。！!…]*)$	Obtained {item}{end}	item=termbase | placeholder; end=punct	20
+Found item	^(?P<item>.+?)を見つけた(?P<end>[。！!…]*)$	Found {item}{end}	item=termbase | placeholder; end=punct	20
+
+# ---- battle
+Appeared	^(?P<actor>.+?)が(?:現れた|あらわれた)(?P<end>[。！!…]*)$	{actor} appeared{end}	actor=termbase | placeholder; end=punct	20
+Attacks	^(?P<actor>.+?)の(?:攻撃|こうげき)(?P<end>[。！!…]*)$	{actor} attacks{end}	actor=termbase | placeholder; end=punct	20
+Takes damage	^(?P<target>.+?)に(?P<n>\d[\d,，]*)\s*の?ダメージ(?P<end>[。！!…]*)$	{target} takes {n} damage{end}	target=termbase | placeholder; n=number; end=punct	22
+Dealt damage	^(?P<target>.+?)に(?P<n>\d[\d,，]*)\s*の?ダメージを与えた(?P<end>[。！!…]*)$	Dealt {n} damage to {target}{end}	target=termbase | placeholder; n=number; end=punct	22
+Took damage	^(?P<target>.+?)は(?P<n>\d[\d,，]*)\s*の?ダメージを受けた(?P<end>[。！!…]*)$	{target} took {n} damage{end}	target=termbase | placeholder; n=number; end=punct	22
+No damage	^(?P<target>.+?)に(?:は)?ダメージを与えられない(?P<end>[。！!…]*)$	{target} took no damage{end}	target=termbase | placeholder; end=punct	20
+Recovered HP	^(?P<actor>.+?)の(?:HP|ＨＰ)が(?P<n>\d[\d,，]*)\s*回復した(?P<end>[。！!…]*)$	{actor} recovered {n} HP{end}	actor=termbase | placeholder; n=number; end=punct	22
+Recovered MP	^(?P<actor>.+?)の(?:MP|ＭＰ)が(?P<n>\d[\d,，]*)\s*回復した(?P<end>[。！!…]*)$	{actor} recovered {n} MP{end}	actor=termbase | placeholder; n=number; end=punct	22
+HP fully restored	^(?P<actor>.+?)の(?:HP|ＨＰ)が(?:全回復した|全快した)(?P<end>[。！!…]*)$	{actor}'s HP was fully restored{end}	actor=termbase | placeholder; end=punct	22
+Was defeated	^(?P<actor>.+?)は(?:倒れた|力尽きた)(?P<end>[。！!…]*)$	{actor} was defeated{end}	actor=termbase | placeholder; end=punct	20
+Defeated enemy	^(?P<actor>.+?)を(?:倒した|やっつけた)(?P<end>[。！!…]*)$	Defeated {actor}{end}	actor=termbase | placeholder; end=punct	20
+Ran away	^(?P<actor>.+?)は逃げ出した(?P<end>[。！!…]*)$	{actor} ran away{end}	actor=termbase | placeholder; end=punct	20
+Revived	^(?P<actor>.+?)は生き返った(?P<end>[。！!…]*)$	{actor} was revived{end}	actor=termbase | placeholder; end=punct	20
+Dodged	^(?P<actor>.+?)は(?:攻撃を)?(?:かわした|回避した)(?P<end>[。！!…]*)$	{actor} dodged the attack{end}	actor=termbase | placeholder; end=punct	20
+Turn	^(?P<actor>.+?)の(?:番|ターン)(?P<end>[。！!…]*)$	{actor}'s turn{end}	actor=termbase | placeholder; end=punct	18
+Defending	^(?P<actor>.+?)は身を守っている(?P<end>[。！!…]*)$	{actor} is defending{end}	actor=termbase | placeholder; end=punct	20
+Fell asleep	^(?P<actor>.+?)は眠ってしまった(?P<end>[。！!…]*)$	{actor} fell asleep{end}	actor=termbase | placeholder; end=punct	20
+Woke up	^(?P<actor>.+?)は目を覚ました(?P<end>[。！!…]*)$	{actor} woke up{end}	actor=termbase | placeholder; end=punct	20
+Ailment cured	^(?P<actor>.+?)の(?P<status>.+?)が(?:治った|消えた)(?P<end>[。！!…]*)$	{actor} recovered from {status}{end}	actor=termbase | placeholder; status=termbase(category=status); end=punct	18
+
+# ---- growth
+Leveled up	^(?P<actor>.+?)のレベルが上がった(?P<end>[。！!…]*)$	{actor} leveled up{end}	actor=termbase | placeholder; end=punct	24
+Reached level	^(?P<actor>.+?)は(?:レベル|Lv\.?|LV\.?)\s*(?P<n>\d+)に(?:上がった|なった)(?P<end>[。！!…]*)$	{actor} reached level {n}{end}	actor=termbase | placeholder; n=number; end=punct	24
+Stat rose by	^(?P<actor>.+?)の(?P<stat>.+?)が(?P<n>\d+)上がった(?P<end>[。！!…]*)$	{actor}'s {stat} rose by {n}{end}	actor=termbase | placeholder; stat=termbase; n=number; end=punct	20
+Stat rose	^(?P<actor>.+?)の(?P<stat>.+?)が上がった(?P<end>[。！!…]*)$	{actor}'s {stat} rose{end}	actor=termbase | placeholder; stat=termbase; end=punct	18
+Stat fell by	^(?P<actor>.+?)の(?P<stat>.+?)が(?P<n>\d+)下がった(?P<end>[。！!…]*)$	{actor}'s {stat} fell by {n}{end}	actor=termbase | placeholder; stat=termbase; n=number; end=punct	20
+Stat fell	^(?P<actor>.+?)の(?P<stat>.+?)が下がった(?P<end>[。！!…]*)$	{actor}'s {stat} fell{end}	actor=termbase | placeholder; stat=termbase; end=punct	18
+Learned skill	^(?P<actor>.+?)は(?P<skill>.+?)を(?:覚えた|習得した)(?P<end>[。！!…]*)$	{actor} learned {skill}{end}	actor=termbase | placeholder; skill=termbase | placeholder; end=punct	20
+Cast spell	^(?P<actor>.+?)は(?P<skill>.+?)を唱えた(?P<end>[。！!…]*)$	{actor} cast {skill}{end}	actor=termbase | placeholder; skill=termbase | placeholder; end=punct	20
+Someone used	^(?P<actor>.+?)は(?P<thing>.+?)を(?:使った|放った|繰り出した)(?P<end>[。！!…]*)$	{actor} used {thing}{end}	actor=termbase | placeholder; thing=termbase | placeholder; end=punct	20
+Used	^(?P<thing>.+?)を使った(?P<end>[。！!…]*)$	Used {thing}{end}	thing=termbase | placeholder; end=punct	16
+Someone equipped	^(?P<actor>.+?)は(?P<item>.+?)を装備した(?P<end>[。！!…]*)$	{actor} equipped {item}{end}	actor=termbase | placeholder; item=termbase | placeholder; end=punct	20
+Equipped	^(?P<item>.+?)を装備した(?P<end>[。！!…]*)$	Equipped {item}{end}	item=termbase | placeholder; end=punct	16
+Joined party	^(?P<actor>.+?)が(?:仲間に加わった|仲間になった|パーティに加わった|パーティーに加わった)(?P<end>[。！!…]*)$	{actor} joined the party{end}	actor=termbase | placeholder; end=punct	20
+Left party	^(?P<actor>.+?)が(?:パーティ|パーティー)から(?:外れた|離脱した|抜けた)(?P<end>[。！!…]*)$	{actor} left the party{end}	actor=termbase | placeholder; end=punct	20
+
+# ---- shops and inventory
+Buy item (count)?	^(?P<item>.+?)を(?P<n>\d+)\s*(?:個|つ)(?:購入|買い)ますか[？?]$	Buy {item} x{n}?	item=termbase | placeholder; n=number	22
+Buy item?	^(?P<item>.+?)を(?:購入し|買い)ますか[？?]$	Buy {item}?	item=termbase | placeholder	20
+Sell item?	^(?P<item>.+?)を(?:売却し|売り)ますか[？?]$	Sell {item}?	item=termbase | placeholder	20
+Discard item?	^(?P<item>.+?)を捨てますか[？?]$	Discard {item}?	item=termbase | placeholder	20
+Purchased	^(?P<item>.+?)を(?:購入した|買った)(?P<end>[。！!…]*)$	Purchased {item}{end}	item=termbase | placeholder; end=punct	20
+Sold	^(?P<item>.+?)を(?:売却した|売った)(?P<end>[。！!…]*)$	Sold {item}{end}	item=termbase | placeholder; end=punct	20
+Discarded	^(?P<item>.+?)を捨てた(?P<end>[。！!…]*)$	Discarded {item}{end}	item=termbase | placeholder; end=punct	20
+
+# ---- places and quests
+Arrived	^(?P<place>.+?)に(?:到着した|着いた)(?P<end>[。！!…]*)$	Arrived at {place}{end}	place=termbase(min_scope=franchise) | placeholder; end=punct	20
+Welcome to	^(?P<place>.+?)へようこそ(?P<end>[。！!…]*)$	Welcome to {place}{end}	place=termbase(min_scope=franchise) | placeholder; end=punct	20
+Return to?	^(?P<place>.+?)に戻りますか[？?]$	Return to {place}?	place=termbase(min_scope=franchise) | placeholder	20
+Travel to?	^(?P<place>.+?)へ(?:行きますか|移動しますか)[？?]$	Travel to {place}?	place=termbase(min_scope=franchise) | placeholder	20
+Quest accepted	^クエスト「(?P<quest>.+?)」を(?:受注した|受けた)(?P<end>[。！!…]*)$	Accepted the quest "{quest}"{end}	quest=termbase | placeholder; end=punct	20
+Quest complete	^クエスト「(?P<quest>.+?)」を?クリア(?:した)?(?P<end>[。！!…]*)$	Quest "{quest}" complete{end}	quest=termbase | placeholder; end=punct	20
+
+# ---- numbered labels
+Chapter	^第\s*(?P<n>\d+)\s*章$	Chapter {n}	n=number	10
+Episode	^第\s*(?P<n>\d+)\s*話$	Episode {n}	n=number	10
+Act	^第\s*(?P<n>\d+)\s*幕$	Act {n}	n=number	10
+Stage (prefix)	^ステージ\s*(?P<n>\d+)$	Stage {n}	n=number	10
+Stage (ordinal)	^第\s*(?P<n>\d+)\s*ステージ$	Stage {n}	n=number	10
+World	^ワールド\s*(?P<n>\d+)$	World {n}	n=number	10
+Wave	^ウェーブ\s*(?P<n>\d+)$	Wave {n}	n=number	10
+Round	^ラウンド\s*(?P<n>\d+)$	Round {n}	n=number	10
+Day	^(?P<n>\d+)\s*日目$	Day {n}	n=number	10
+Basement floor	^地下\s*(?P<n>\d+)\s*階$	Basement {n}	n=number	12
+Floor	^(?P<n>\d+)\s*階$	Floor {n}	n=number	10
+Level label	^レベル\s*(?P<n>\d+)$	Level {n}	n=number	10
+Slot	^スロット\s*(?P<n>\d+)$	Slot {n}	n=number	10
+File	^ファイル\s*(?P<n>\d+)$	File {n}	n=number	10
+Save data	^セーブデータ\s*(?P<n>\d+)$	Save Data {n}	n=number	10
+Rank place	^(?P<n>\d+)\s*位$	Rank {n}	n=number	10
+Combo	^(?P<n>\d+)\s*コンボ(?P<end>[！!]*)$	{n} Combo{end}	n=number; end=punct	10
+Hits	^(?P<n>\d+)\s*ヒット(?P<end>[！!]*)$	{n} Hits{end}	n=number; end=punct	10
+Turns left	^残り\s*(?P<n>\d+)\s*ターン$	Turns left: {n}	n=number	10
+Owned	^所持数[:：]?\s*(?P<n>\d[\d,，]*)$	Owned: {n}	n=number	10
+Money	^所持金[:：]?\s*(?P<n>\d[\d,，]*)\s*(?:G|Ｇ|ゴールド)?$	Money: {n}	n=number	10
+Gold amount	^(?P<n>\d[\d,，]*)\s*ゴールド$	{n} Gold	n=number	10
+Count	^(?P<n>\d+)\s*(?:個|つ)$	x{n}	n=number	8
+Play time	^プレイ時間[:：]?\s*(?P<t>\d+:\d{2}(?::\d{2})?)$	Play Time: {t}	t=copy	10
+Hours and minutes	^(?P<h>\d+)\s*時間\s*(?P<m>\d+)\s*分$	{h}h {m}m	h=number; m=number	10
+Minutes and seconds	^(?P<m>\d+)\s*分\s*(?P<s>\d+)\s*秒$	{m}m {s}s	m=number; s=number	10

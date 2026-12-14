@@ -1,0 +1,376 @@
+# LocForge starter library: menus and UI labels (translation-memory pack).
+# Columns: ja <TAB> en. Whole-line matches only; every line is generic UI wording.
+
+# ---- title screen and main menu
+ニューゲーム	New Game
+はじめから	New Game
+最初から	From the Beginning
+つづきから	Continue
+続きから	Continue
+ロード	Load
+ゲームをはじめる	Start Game
+ゲームを始める	Start Game
+ゲームスタート	Game Start
+ゲーム終了	Quit Game
+ゲームを終了	Quit Game
+ゲームを終了する	Quit Game
+タイトルへ	To Title
+タイトルへ戻る	Return to Title
+タイトルに戻る	Return to Title
+タイトル画面に戻る	Return to Title Screen
+オプション	Options
+設定	Settings
+コンフィグ	Config
+環境設定	Preferences
+クレジット	Credits
+スタッフクレジット	Staff Credits
+おまけ	Extras
+エクストラ	Extras
+ギャラリー	Gallery
+サウンドテスト	Sound Test
+ヘルプ	Help
+操作説明	Controls
+遊び方	How to Play
+ダウンロードコンテンツ	Downloadable Content
+追加コンテンツ	Additional Content
+ストア	Store
+ニュース	News
+お知らせ	Announcements
+リーダーボード	Leaderboards
+プロフィール	Profile
+シングルプレイ	Single Player
+ストーリーモード	Story Mode
+フリーモード	Free Mode
+バトルモード	Battle Mode
+トレーニング	Training
+練習モード	Practice Mode
+タイムアタック	Time Attack
+サバイバル	Survival
+対戦	Versus
+協力プレイ	Co-op
+ローカルプレイ	Local Play
+オンラインプレイ	Online Play
+ゲームモード	Game Mode
+モード選択	Mode Select
+モードセレクト	Mode Select
+
+# ---- pause and in-game menus
+ポーズ	Pause
+ポーズメニュー	Pause Menu
+再開	Resume
+ゲームに戻る	Resume Game
+ゲームを再開	Resume Game
+リトライ	Retry
+やり直す	Retry
+最初からやり直す	Restart from the Beginning
+チェックポイントからやり直す	Restart from Checkpoint
+ステージ選択	Stage Select
+ステージセレクト	Stage Select
+レベル選択	Level Select
+キャラクター選択	Character Select
+キャラクターセレクト	Character Select
+ワールドマップ	World Map
+メインメニュー	Main Menu
+サブメニュー	Submenu
+どうぐ	Items
+道具	Items
+そうび	Equip
+装備	Equip
+装備する	Equip
+外す	Remove
+装備を外す	Unequip
+すべて外す	Remove All
+全て外す	Remove All
+最強装備	Optimize
+おまかせ装備	Auto-Equip
+とくぎ	Skills
+特技	Skills
+じゅもん	Spells
+つよさ	Stats
+強さ	Stats
+並び替え	Sort
+並べ替え	Sort
+隊列	Formation
+作戦	Tactics
+クエスト一覧	Quest List
+図鑑	Compendium
+モンスター図鑑	Bestiary
+アイテム図鑑	Item Compendium
+日記	Journal
+メモ	Notes
+記録	Records
+システム	System
+クイックセーブ	Quick Save
+クイックロード	Quick Load
+セーブする	Save
+ロードする	Load
+とじる	Close
+閉じる	Close
+戻る	Back
+もどる	Back
+決定	Confirm
+キャンセル	Cancel
+はい	Yes
+いいえ	No
+確認	Confirm
+次へ	Next
+前へ	Previous
+次のページ	Next Page
+前のページ	Previous Page
+スキップ	Skip
+ログ	Log
+バックログ	Backlog
+オート	Auto
+早送り	Fast Forward
+すべて	All
+全て	All
+選択	Select
+変更	Change
+削除	Delete
+リセット	Reset
+デフォルトに戻す	Restore Defaults
+初期設定に戻す	Restore Defaults
+適用	Apply
+保存	Save
+保存する	Save
+編集	Edit
+検索	Search
+絞り込み	Filter
+詳細	Details
+説明	Description
+一覧	List
+お気に入り	Favorites
+新規	New
+未読	Unread
+既読	Read
+ページ	Page
+
+# ---- field and battle commands
+話す	Talk
+はなす	Talk
+調べる	Examine
+しらべる	Search
+使う	Use
+渡す	Give
+捨てる	Discard
+たたかう	Fight
+戦う	Fight
+にげる	Run
+逃げる	Run
+ぼうぎょ	Defend
+こうげき	Attack
+攻撃	Attack
+オートバトル	Auto Battle
+作戦変更	Change Tactics
+ターン終了	End Turn
+行動	Action
+待機	Wait
+移動	Move
+アイテムを使う	Use Item
+スキルを使う	Use Skill
+ターゲット	Target
+対象	Target
+自分	Self
+味方	Ally
+味方全体	All Allies
+敵全体	All Enemies
+敵単体	One Enemy
+味方単体	One Ally
+ボス戦	Boss Battle
+
+# ---- shop, crafting and inventory
+買う	Buy
+売る	Sell
+購入	Purchase
+購入する	Buy
+売却	Sell
+売却する	Sell
+交換	Exchange
+合成	Synthesize
+強化	Upgrade
+進化	Evolve
+分解	Dismantle
+修理	Repair
+預ける	Deposit
+引き出す	Withdraw
+所持数	Owned
+価格	Price
+値段	Price
+合計	Total
+個数	Quantity
+数量	Quantity
+在庫	Stock
+売り切れ	Sold Out
+品切れ	Out of Stock
+新商品	New Item
+必要素材	Required Materials
+所持上限	Carry Limit
+倉庫	Storage
+預かり所	Storage
+
+# ---- results, progress and rewards
+次のレベルまで	To Next Level
+獲得経験値	EXP Gained
+獲得ゴールド	Gold Gained
+獲得アイテム	Items Obtained
+リザルト	Results
+結果	Results
+クリアタイム	Clear Time
+プレイ時間	Play Time
+プレイタイム	Play Time
+ベストスコア	Best Score
+ベストタイム	Best Time
+タイム	Time
+ランク	Rank
+評価	Rating
+総合評価	Overall Rating
+報酬一覧	Reward List
+ウィークリーミッション	Weekly Missions
+期間限定	Limited Time
+開催中	Now Live
+受け取る	Claim
+一括受け取り	Claim All
+受け取り済み	Claimed
+未達成	Incomplete
+達成	Achieved
+達成済み	Completed
+クリア	Clear
+クリア済み	Cleared
+未クリア	Not Cleared
+ロック中	Locked
+未解放	Locked
+残り時間	Time Remaining
+制限時間	Time Limit
+進行度	Progress
+達成率	Completion Rate
+収集率	Collection Rate
+
+# ---- online and social
+ホーム	Home
+マイページ	My Page
+メール	Mail
+プレゼント	Gifts
+プレゼントボックス	Gift Box
+フレンド申請	Friend Request
+フレンド一覧	Friend List
+チャット	Chat
+編成	Team Setup
+パーティ編成	Party Setup
+パーティー編成	Party Setup
+デッキ	Deck
+デッキ編集	Edit Deck
+育成	Training
+ガチャを引く	Pull
+10連ガチャ	10x Pull
+単発ガチャ	Single Pull
+
+# ---- settings
+画面設定	Display Settings
+グラフィック	Graphics
+グラフィック設定	Graphics Settings
+サウンド	Sound
+サウンド設定	Sound Settings
+マスター音量	Master Volume
+BGM音量	Music Volume
+SE音量	Sound Effects Volume
+ボイス音量	Voice Volume
+効果音	Sound Effects
+音楽	Music
+ボイス	Voice
+音声	Audio
+音声言語	Voice Language
+字幕表示	Subtitles
+言語	Language
+表示言語	Display Language
+テキスト速度	Text Speed
+メッセージ速度	Message Speed
+文字の速さ	Text Speed
+オートモード速度	Auto Mode Speed
+明るさ	Brightness
+画面の明るさ	Screen Brightness
+フルスクリーン	Fullscreen
+ウィンドウモード	Windowed
+ボーダーレス	Borderless
+垂直同期	V-Sync
+フレームレート	Frame Rate
+画質	Graphics Quality
+低	Low
+中	Medium
+高	High
+最高	Highest
+オン	On
+オフ	Off
+有効	On
+無効	Off
+カメラ感度	Camera Sensitivity
+カメラ速度	Camera Speed
+上下反転	Invert Y-Axis
+左右反転	Invert X-Axis
+コントローラー設定	Controller Settings
+キーコンフィグ	Key Bindings
+キー設定	Key Bindings
+ボタン配置	Button Layout
+操作設定	Controls
+操作方法	Controls
+難易度選択	Select Difficulty
+イージー	Easy
+ノーマル	Normal
+ハード	Hard
+ベリーハード	Very Hard
+エキスパート	Expert
+かんたん	Easy
+ふつう	Normal
+むずかしい	Hard
+アクセシビリティ	Accessibility
+色覚サポート	Color Vision Support
+文字サイズ	Text Size
+フォントサイズ	Font Size
+HUD表示	HUD Display
+ダメージ表示	Damage Numbers
+チュートリアル表示	Show Tutorials
+ヒント表示	Show Hints
+自動セーブ	Autosave
+データ管理	Data Management
+セーブデータ削除	Delete Save Data
+ユーザー名	Username
+プライバシーポリシー	Privacy Policy
+利用規約	Terms of Service
+ライセンス	Licenses
+バージョン	Version
+お問い合わせ	Contact Us
+ゲームパッド	Gamepad
+キーボード	Keyboard
+マウス	Mouse
+タッチ操作	Touch Controls
+設定を保存	Save Settings
+変更を保存	Save Changes
+変更を破棄	Discard Changes
+
+# ---- loading and prompts
+ロード中	Loading
+ロード中…	Loading...
+読み込み中	Loading
+読み込み中…	Loading...
+セーブ中	Saving
+セーブ中…	Saving...
+通信中	Connecting
+通信中…	Connecting...
+接続中…	Connecting...
+処理中…	Processing...
+しばらくお待ちください	Please wait
+しばらくお待ちください。	Please wait.
+少々お待ちください。	One moment, please.
+スタートボタンを押してください	Press Start
+何かボタンを押してください	Press Any Button
+ボタンを押してください	Press a Button
+タップしてスタート	Tap to Start
+画面をタップしてください	Tap the Screen
+クリックしてスタート	Click to Start
+空きスロット	Empty Slot
+データなし	No Data
+新規データ	New Data
+ポーズ中	Paused
+一時停止中	Paused
+準備完了	Ready
+戦闘終了	Battle Over
+時間切れ	Time's Up

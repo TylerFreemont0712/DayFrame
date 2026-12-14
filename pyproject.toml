@@ -16,6 +16,18 @@ dependencies = [
     "keyring==25.7.0",
     "cryptography==50.0.2",
     "tzdata==2026.6",
+    "SudachiPy==0.7.0",
+    "sudachidict-core==20261015",
+    "RapidFuzz==3.14.7",
+    "pyahocorasick==2.3.1",
+    "simplemma==2.0.0",
+    "charset-normalizer==3.5.3",
+    "lxml==6.2.1",
+    "openpyxl==3.1.5",
+    "python-docx==1.2.0",
+    "python-pptx==1.0.2",
+    "pdfminer.six==20260107",
+    "pillow==13.0.0",
 ]
 
 [project.scripts]
@@ -32,6 +44,8 @@ include = ["dayframe*"]
 [tool.setuptools.package-data]
 dayframe = ["resources/*.svg", "resources/*.png", "resources/prints/*.jpg", "resources/skills/**/*"]
 "dayframe.data" = ["*.json", "*.sql"]
+"dayframe.translate" = ["*.sql"]
+"dayframe.translate.starter" = ["data/*.tsv"]
 
 [tool.ruff]
 line-length = 110

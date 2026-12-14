@@ -1,0 +1,239 @@
+# LocForge starter library: business and office terms (glossary pack).
+# Columns: category <TAB> ja[;allowed ja...] <TAB> en[;allowed en...] [<TAB> notes]
+# The first form on each side is the preferred one; the rest are allowed alternatives,
+# so QA accepts any of them. English forms made only of words match by lemma.
+# Rules for this file: everyday office vocabulary only, nothing from any real company's
+# documents, and no single-kanji terms (they match inside unrelated words).
+
+# ---- organization and departments
+organization	本社	head office;headquarters;HQ
+organization	支社	branch office;branch
+organization	支店	branch;branch office
+organization	営業所	sales office
+organization	子会社	subsidiary
+organization	親会社	parent company
+organization	関連会社	affiliate;affiliated company
+organization	取締役会	board of directors;board
+organization	株主総会	general meeting of shareholders;shareholders' meeting
+organization	人事部	Human Resources Department;HR Department;HR
+organization	総務部	General Affairs Department;General Affairs
+organization	経理部	Accounting Department;Accounting
+organization	財務部	Finance Department;Finance
+organization	営業部	Sales Department;Sales
+organization	開発部	Development Department;Development
+organization	企画部	Planning Department;Planning
+organization	法務部	Legal Department;Legal
+organization	情報システム部	IT Department;Information Systems Department;IT
+organization	広報部	Public Relations Department;PR Department;Public Relations
+organization	品質保証部	Quality Assurance Department;QA Department
+organization	カスタマーサポート	customer support;customer service
+organization	事業部	division;business division
+organization	部署	department;division
+organization	チーム	team
+
+# ---- job titles
+organization	代表取締役社長	President and CEO;President & CEO
+organization	代表取締役	Representative Director
+organization	取締役	director;board member	A member of the board, not a department head.
+organization	社長	president;CEO
+organization	副社長	vice president;executive vice president
+organization	専務	senior managing director
+organization	常務	managing director
+organization	部長	general manager;department head;head of department	Head of a 部; "director" in some companies.
+organization	次長	deputy general manager
+organization	課長	manager;section manager;section chief
+organization	係長	supervisor;assistant manager
+organization	主任	team leader;chief
+organization	担当者	person in charge;contact person;representative
+organization	責任者	person responsible;manager in charge
+organization	従業員	employee;staff member
+organization	社員	employee;staff member
+organization	新入社員	new employee;new hire
+organization	派遣社員	temporary worker;agency worker
+organization	契約社員	contract employee
+organization	アルバイト	part-time worker;part-timer
+
+# ---- HR and workplace
+organization	人事異動	personnel change;transfer;reassignment
+organization	昇進	promotion
+organization	採用	recruitment;hiring
+organization	面接	interview;job interview
+organization	研修	training
+organization	新人研修	new employee training;onboarding training
+organization	評価面談	performance review;appraisal interview
+organization	人事評価	performance evaluation;performance appraisal
+organization	有給休暇	paid leave;paid time off;PTO
+organization	育児休業	childcare leave;parental leave
+organization	介護休業	family care leave;caregiver leave
+organization	休職	leave of absence
+organization	退職	resignation;retirement;leaving the company
+organization	在宅勤務	working from home;remote work;work from home
+organization	リモートワーク	remote work;working remotely
+organization	テレワーク	telework;remote work
+organization	出社	coming to the office;going into the office
+organization	フレックスタイム	flextime;flexible working hours
+organization	残業	overtime
+organization	勤怠管理	attendance management;time and attendance
+organization	就業規則	work rules;employment regulations
+organization	福利厚生	employee benefits;benefits
+organization	社会保険	social insurance
+organization	交通費	commuting allowance;transportation expenses
+organization	出張	business trip
+organization	出張費	travel expenses;business travel expenses
+
+# ---- meetings and scheduling
+business	会議	meeting
+business	定例会議	regular meeting
+business	打ち合わせ	meeting;discussion
+business	会議室	meeting room;conference room
+business	議事録	minutes;meeting minutes
+business	議題	agenda item;topic
+business	アジェンダ	agenda
+business	参加者	participant;attendee
+business	出席者	attendee;participant
+business	欠席者	absentee
+business	日程	schedule;dates
+business	日程調整	scheduling
+business	締め切り;締切	deadline
+business	期限	deadline;due date
+business	進捗	progress
+business	進捗状況	progress;status
+business	スケジュール	schedule
+business	マイルストーン	milestone
+business	今後の予定	next steps;upcoming schedule
+business	決定事項	decisions;decisions made
+business	検討事項	items for discussion;open items
+business	懸案事項	outstanding issues;pending issues
+business	課題	issue;challenge;task
+
+# ---- documents and communication
+business	資料	materials;document;documents
+business	配布資料	handout;handouts
+business	報告書	report
+business	企画書	proposal;project proposal
+business	提案書	proposal
+business	見積書	quotation;quote;estimate
+business	請求書	invoice;bill
+business	納品書	delivery note;delivery slip
+business	領収書	receipt
+business	発注書	purchase order;PO
+business	稟議書	approval request;request for approval
+business	申請書	application form;application
+business	契約書	contract;agreement
+business	覚書	memorandum;memorandum of understanding
+business	社内通知	internal notice;internal announcement
+business	添付ファイル	attachment;attached file
+business	社外秘	confidential;not for external distribution
+business	関係者各位	To all concerned;To whom it may concern
+business	各位	all;everyone concerned
+business	承認	approval
+business	決裁	approval;final approval
+business	署名	signature
+business	押印	seal;company seal;affixing a seal
+
+# ---- sales and customers
+business	顧客	customer;client
+business	取引先	business partner;client;supplier
+business	お客様	customer;client
+business	見込み客	prospect;potential customer
+business	商談	business negotiation;sales meeting
+business	受注	order received;order intake
+business	発注	order;purchase order
+business	納期	delivery date;lead time
+business	売上	sales;revenue
+business	売上高	net sales;revenue;sales
+business	市場調査	market research
+business	競合他社	competitor;competitors
+business	新規顧客	new customer;new client
+business	顧客満足度	customer satisfaction
+business	問い合わせ	inquiry;enquiry
+business	アフターサービス	after-sales service
+business	キャンペーン	campaign;promotion
+
+# ---- finance and accounting
+finance	予算	budget
+finance	予算案	draft budget;budget proposal
+finance	経費	expenses;expense
+finance	経費精算	expense reimbursement;expense claim
+finance	決算	financial results;account settlement
+finance	決算期	fiscal period;accounting period
+finance	年度	fiscal year;year
+finance	会計年度	fiscal year;financial year
+finance	四半期	quarter
+finance	上半期	first half;first half of the year;H1
+finance	下半期	second half;second half of the year;H2
+finance	営業利益	operating profit;operating income
+finance	経常利益	ordinary profit;ordinary income
+finance	純利益	net profit;net income
+finance	売上総利益	gross profit
+finance	営業損失	operating loss
+finance	利益率	profit margin
+finance	前年同期比	year on year;year-on-year;YoY;compared with the same period last year
+finance	前年比	year on year;year-on-year;compared with the previous year
+finance	前期比	compared with the previous period;period on period
+finance	計画比	against plan;versus plan
+finance	目標	target;goal
+finance	実績	actual results;results;actuals
+finance	見通し	forecast;outlook
+finance	業績予想	earnings forecast;financial forecast
+finance	売掛金	accounts receivable
+finance	買掛金	accounts payable
+finance	減価償却	depreciation
+finance	消費税	consumption tax
+finance	税込	tax included;including tax
+finance	税抜	tax excluded;excluding tax;before tax
+finance	請求金額	amount billed;billed amount
+finance	支払期日	payment due date;due date
+finance	振込	bank transfer;transfer
+finance	単価	unit price
+finance	小計	subtotal
+finance	内訳	breakdown;itemization
+finance	原価	cost;cost of sales
+finance	コスト削減	cost reduction;cost cutting
+finance	投資	investment
+finance	株主	shareholder;stockholder
+finance	配当	dividend
+
+# ---- legal and compliance
+legal	コンプライアンス	compliance
+legal	個人情報	personal information;personal data
+legal	個人情報保護方針	privacy policy
+legal	秘密保持契約	non-disclosure agreement;NDA;confidentiality agreement
+legal	機密情報	confidential information
+legal	知的財産	intellectual property;IP
+legal	著作権	copyright
+legal	商標	trademark
+legal	特許	patent
+legal	損害賠償	damages;compensation for damages
+legal	契約期間	contract period;term of the contract
+legal	契約更新	contract renewal;renewal
+legal	解約	cancellation;termination
+legal	内部統制	internal control;internal controls
+legal	監査	audit
+legal	情報セキュリティ	information security
+
+# ---- IT and systems
+technical	データベース	database
+technical	パスワード	password
+technical	ユーザー;ユーザ	user
+technical	管理者	administrator;admin
+technical	アクセス権限	access rights;access permissions;permissions
+technical	バックアップ	backup;back up
+technical	メンテナンス	maintenance
+technical	障害	outage;failure;incident	System trouble; in HR texts it can mean disability.
+technical	不具合	bug;defect;problem
+technical	仕様	specifications;specification;spec
+technical	仕様書	specification;specifications document
+technical	要件定義	requirements definition;requirements
+technical	本番環境	production environment;production
+technical	テスト環境	test environment;staging environment
+technical	リリース	release
+technical	設定画面	settings screen;settings page
+technical	ダッシュボード	dashboard
+technical	クラウド	cloud
+technical	社内システム	internal system;in-house system
+technical	ヘルプデスク	help desk;helpdesk
+technical	マニュアル	manual;user manual;guide
+technical	ユーザーガイド	user guide
+technical	手順書	procedure manual;procedure;instructions
+technical	よくある質問	frequently asked questions;FAQ

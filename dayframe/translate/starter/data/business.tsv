@@ -1,0 +1,199 @@
+# LocForge starter library: business phrases (translation-memory pack).
+# Columns: ja <TAB> en. Whole-line matches only; every line is generic office wording
+# written for LocForge, not taken from any company's documents.
+
+# ---- e-mail openings and greetings
+いつもお世話になっております。	Thank you for your continued support.
+お世話になっております。	Thank you for your continued support.
+平素より大変お世話になっております。	Thank you as always for your support.
+初めてご連絡いたします。	I am writing to you for the first time.
+突然のご連絡失礼いたします。	Please excuse this sudden message.
+ご無沙汰しております。	It has been a while since we were last in touch.
+お疲れ様です。	Hello, everyone.
+お疲れ様でした。	Thank you for your hard work.
+先日はありがとうございました。	Thank you for the other day.
+先日はお忙しい中ありがとうございました。	Thank you for taking the time to meet with us the other day.
+ご連絡ありがとうございます。	Thank you for contacting us.
+ご返信ありがとうございます。	Thank you for your reply.
+早速のご返信ありがとうございます。	Thank you for your prompt reply.
+お問い合わせいただきありがとうございます。	Thank you for your inquiry.
+ご注文いただきありがとうございます。	Thank you for your order.
+ご購入いただきありがとうございます。	Thank you for your purchase.
+
+# ---- requests
+ご確認のほど、よろしくお願いいたします。	Please confirm.
+ご確認をお願いいたします。	Please check.
+ご確認ください。	Please check.
+ご査収ください。	Please find it attached.
+ご検討のほど、よろしくお願いいたします。	We would appreciate your consideration.
+ご検討ください。	Please consider it.
+ご対応のほど、よろしくお願いいたします。	Thank you in advance for your help with this.
+ご対応をお願いいたします。	Please take care of this.
+ご協力をお願いいたします。	Thank you for your cooperation.
+ご協力のほど、よろしくお願いいたします。	Thank you in advance for your cooperation.
+ご理解とご協力をお願いいたします。	Thank you for your understanding and cooperation.
+ご回答をお願いいたします。	Please let us know your answer.
+ご返信をお待ちしております。	We look forward to hearing from you.
+ご連絡をお待ちしております。	We look forward to hearing from you.
+お手数ですが、ご確認ください。	Sorry to trouble you, but please check.
+お手数をおかけしますが、よろしくお願いいたします。	Sorry for the trouble, and thank you.
+お忙しいところ恐縮ですが、よろしくお願いいたします。	I know you are busy, but thank you for your help.
+ご意見をお聞かせください。	Please share your thoughts.
+ご都合のよい日時をお知らせください。	Please let us know a date and time that suits you.
+ご出席をお願いいたします。	Please attend.
+ご参加をお待ちしております。	We look forward to your participation.
+期限までにご提出ください。	Please submit it by the deadline.
+詳細は添付ファイルをご覧ください。	Please see the attached file for details.
+詳細は以下のとおりです。	The details are as follows.
+下記のとおりご案内いたします。	Please see the details below.
+以下の点についてご確認ください。	Please check the following points.
+ご不明な点がございましたら、お気軽にお問い合わせください。	If you have any questions, please feel free to contact us.
+ご不明な点がございましたら、担当者までご連絡ください。	If you have any questions, please contact the person in charge.
+ご質問がございましたら、お知らせください。	Please let us know if you have any questions.
+
+# ---- notices, apologies and thanks
+ご迷惑をおかけして申し訳ございません。	We apologize for the inconvenience.
+ご迷惑をおかけしますが、ご理解のほどお願いいたします。	We apologize for the inconvenience and appreciate your understanding.
+大変申し訳ございません。	We sincerely apologize.
+ご不便をおかけして申し訳ございません。	We apologize for the inconvenience.
+返信が遅くなり申し訳ございません。	I apologize for the late reply.
+ご指摘ありがとうございます。	Thank you for pointing this out.
+ご協力ありがとうございました。	Thank you for your cooperation.
+ご参加ありがとうございました。	Thank you for participating.
+ご清聴ありがとうございました。	Thank you for your attention.
+お忙しい中、ありがとうございました。	Thank you for your time.
+引き続きよろしくお願いいたします。	Thank you for your continued support.
+今後ともよろしくお願いいたします。	We look forward to working with you.
+よろしくお願いいたします。	Best regards.
+以上、よろしくお願いいたします。	Thank you.
+取り急ぎご連絡まで。	Just a quick note to let you know.
+取り急ぎお礼まで。	Just a quick note to say thank you.
+承知いたしました。	Understood.
+かしこまりました。	Certainly.
+了解しました。	Got it.
+確認いたします。	I will check.
+確認しました。	I have checked it.
+対応いたします。	We will take care of it.
+対応しました。	It has been taken care of.
+修正しました。	It has been corrected.
+共有いたします。	I am sharing this with you.
+ご報告いたします。	I would like to report the following.
+ご案内いたします。	We would like to inform you of the following.
+お知らせいたします。	We would like to let you know the following.
+変更がありましたので、お知らせいたします。	We would like to let you know about a change.
+
+# ---- memos and notices: set lines
+以上	End
+記	Details
+件名	Subject
+宛先	To
+差出人	From
+日時	Date and time
+場所	Location
+対象者	Who this applies to
+目的	Purpose
+概要	Overview
+背景	Background
+内容	Details
+備考	Remarks
+注意事項	Notes
+留意事項	Points to note
+補足	Supplementary information
+参考資料	Reference materials
+添付資料	Attachments
+問い合わせ先	Contact
+お問い合わせ先	Contact
+担当	Contact person
+実施期間	Period
+適用開始日	Effective date
+施行日	Effective date
+改訂履歴	Revision history
+目次	Contents
+はじめに	Introduction
+まとめ	Summary
+結論	Conclusion
+今後の課題	Future challenges
+今後の対応	Next steps
+次のステップ	Next steps
+質疑応答	Q&A
+ご質問	Questions
+付録	Appendix
+用語集	Glossary
+本書について	About this document
+免責事項	Disclaimer
+取扱注意	Handle with care
+部外秘	Internal use only
+社内限り	Internal use only
+回覧	For circulation
+重要	Important
+至急	Urgent
+要確認	Needs checking
+済	Done
+未定	TBD
+未着手	Not started
+対応中	In progress
+完了	Completed
+保留	On hold
+中止	Cancelled
+延期	Postponed
+変更なし	No change
+
+# ---- shared with the game kit's UI pack (same English, so either kit has them)
+お問い合わせ	Contact Us
+合計	Total
+利用規約	Terms of Service
+
+# ---- table labels
+項目	Item
+番号	No.
+日付	Date
+氏名	Name
+所属	Department
+役職	Position
+連絡先	Contact information
+電話番号	Phone number
+メールアドレス	Email address
+住所	Address
+金額	Amount
+小計	Subtotal
+税額	Tax
+総額	Total amount
+前年度	Previous year
+今年度	This year
+前期	Previous period
+当期	Current period
+増減	Change
+増減率	Rate of change
+構成比	Share
+前年同期	Same period last year
+計画	Plan
+差異	Difference
+状況	Status
+期日	Due date
+担当者名	Person in charge
+承認者	Approver
+申請者	Applicant
+作成者	Author
+作成日	Date created
+更新日	Last updated
+版数	Version
+
+# ---- presentations
+本日のアジェンダ	Today's agenda
+本日の内容	Today's topics
+本日のご報告内容	What we will report today
+エグゼクティブサマリー	Executive summary
+市場環境	Market environment
+現状分析	Analysis of the current situation
+現状と課題	Current situation and issues
+課題と対策	Issues and countermeasures
+施策	Measures
+重点施策	Key initiatives
+今後の取り組み	Future initiatives
+今後のスケジュール	Future schedule
+実施体制	Organization
+推進体制	Project structure
+期待される効果	Expected benefits
+リスクと対策	Risks and countermeasures
+ご清聴ありがとうございます。	Thank you for listening.
+ご質問はありますか？	Any questions?

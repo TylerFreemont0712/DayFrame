@@ -1,0 +1,85 @@
+# LocForge starter library: dates and figures (pattern-rule pack, business kit).
+# Columns: name <TAB> source regex <TAB> target template <TAB> slots <TAB> priority [<TAB> notes [<TAB> direction]]
+# Direction is ja>en unless the last column says en>ja. A rule fires only when every slot
+# resolves: month and weekday names, era years (令和8 → 2026) and ordinals are converted,
+# numbers keep their thousands separators. Higher priority runs first.
+# \d also matches full-width digits (２０２６年４月１日).
+
+# ---- dates (ja>en)
+Date range	^(?P<y1>\d{4}|(?:令和|平成|昭和)\s*(?:\d{1,2}|元))年(?P<m1>\d{1,2})月(?P<d1>\d{1,2})日\s*[～〜~\-－–—]\s*(?P<y2>\d{4}|(?:令和|平成|昭和)\s*(?:\d{1,2}|元))年(?P<m2>\d{1,2})月(?P<d2>\d{1,2})日$	{m1} {d1}, {y1} to {m2} {d2}, {y2}	y1=year; m1=month; d1=number; y2=year; m2=month; d2=number	40
+Date range in one year	^(?P<y>\d{4}|(?:令和|平成|昭和)\s*(?:\d{1,2}|元))年(?P<m1>\d{1,2})月(?P<d1>\d{1,2})日\s*[～〜~\-－–—]\s*(?P<m2>\d{1,2})月(?P<d2>\d{1,2})日$	{m1} {d1} to {m2} {d2}, {y}	y=year; m1=month; d1=number; m2=month; d2=number	39
+Date with weekday	^(?P<y>\d{4}|(?:令和|平成|昭和)\s*(?:\d{1,2}|元))年(?P<m>\d{1,2})月(?P<d>\d{1,2})日\s*[（(](?P<w>[月火水木金土日](?:曜日?)?)[）)]$	{w}, {m} {d}, {y}	y=year; m=month; d=number; w=weekday	36
+Date as of	^(?P<y>\d{4}|(?:令和|平成|昭和)\s*(?:\d{1,2}|元))年(?P<m>\d{1,2})月(?P<d>\d{1,2})日\s*現在$	As of {m} {d}, {y}	y=year; m=month; d=number	35
+Date until	^(?P<y>\d{4}|(?:令和|平成|昭和)\s*(?:\d{1,2}|元))年(?P<m>\d{1,2})月(?P<d>\d{1,2})日\s*(?:まで|迄)$	By {m} {d}, {y}	y=year; m=month; d=number	35
+Date revised	^(?P<y>\d{4}|(?:令和|平成|昭和)\s*(?:\d{1,2}|元))年(?P<m>\d{1,2})月(?P<d>\d{1,2})日\s*改訂$	Revised {m} {d}, {y}	y=year; m=month; d=number	35
+Date created	^(?P<y>\d{4}|(?:令和|平成|昭和)\s*(?:\d{1,2}|元))年(?P<m>\d{1,2})月(?P<d>\d{1,2})日\s*作成$	Created {m} {d}, {y}	y=year; m=month; d=number	35
+Date updated	^(?P<y>\d{4}|(?:令和|平成|昭和)\s*(?:\d{1,2}|元))年(?P<m>\d{1,2})月(?P<d>\d{1,2})日\s*更新$	Updated {m} {d}, {y}	y=year; m=month; d=number	35
+Date effective	^(?P<y>\d{4}|(?:令和|平成|昭和)\s*(?:\d{1,2}|元))年(?P<m>\d{1,2})月(?P<d>\d{1,2})日\s*(?:施行|適用|より施行)$	Effective {m} {d}, {y}	y=year; m=month; d=number	35
+Date	^(?P<y>\d{4}|(?:令和|平成|昭和)\s*(?:\d{1,2}|元))年(?P<m>\d{1,2})月(?P<d>\d{1,2})日$	{m} {d}, {y}	y=year; m=month; d=number	30
+Year and month	^(?P<y>\d{4}|(?:令和|平成|昭和)\s*(?:\d{1,2}|元))年(?P<m>\d{1,2})月$	{m} {y}	y=year; m=month	30
+Era year	^(?P<y>(?:令和|平成|昭和)\s*(?:\d{1,2}|元))年$	{y}	y=year	30
+Month and day with weekday	^(?P<m>\d{1,2})月(?P<d>\d{1,2})日\s*[（(](?P<w>[月火水木金土日](?:曜日?)?)[）)]$	{w}, {m} {d}	m=month; d=number; w=weekday	30
+Month and day until	^(?P<m>\d{1,2})月(?P<d>\d{1,2})日\s*(?:まで|迄)$	By {m} {d}	m=month; d=number	29
+Month and day	^(?P<m>\d{1,2})月(?P<d>\d{1,2})日$	{m} {d}	m=month; d=number	28
+Deadline	^(?:締切|締め切り|提出期限|期限)\s*[:：]\s*(?P<m>\d{1,2})月(?P<d>\d{1,2})日$	Deadline: {m} {d}	m=month; d=number	28
+
+# ---- fiscal periods (ja>en)
+Fiscal year quarter	^(?P<y>\d{4}|(?:令和|平成)\s*(?:\d{1,2}|元))年度\s*第(?P<q>[1-4１-４])四半期$	Q{q} FY{y}	y=year; q=number	32
+Fiscal year first half	^(?P<y>\d{4}|(?:令和|平成)\s*(?:\d{1,2}|元))年度\s*上半期$	H1 FY{y}	y=year	32
+Fiscal year second half	^(?P<y>\d{4}|(?:令和|平成)\s*(?:\d{1,2}|元))年度\s*下半期$	H2 FY{y}	y=year	32
+Fiscal year	^(?P<y>\d{4}|(?:令和|平成)\s*(?:\d{1,2}|元))年度$	FY{y}	y=year	30
+Fiscal year ending	^(?P<y>\d{4}|(?:令和|平成)\s*(?:\d{1,2}|元))年(?P<m>\d{1,2})月期$	Fiscal year ending {m} {y}	y=year; m=month	30
+Quarter	^第(?P<q>[1-4１-４])四半期$	Q{q}	q=number	28
+Numbered meeting	^第(?P<n>\d{1,3})回(?P<what>.+)$	{n} {what}	n=ordinal; what=termbase	20	"第3回定例会議" → "3rd regular meeting" when 定例会議 is a glossary term.
+Edition	^第(?P<n>\d{1,3})版$	Version {n}	n=number	20
+
+# ---- figures (ja>en)
+Yen tax included	^(?P<n>\d[\d,，]*)\s*円\s*[（(]税込(?:み)?[）)]$	¥{n} (tax included)	n=number	26
+Yen tax excluded	^(?P<n>\d[\d,，]*)\s*円\s*[（(]税抜(?:き)?[）)]$	¥{n} (excluding tax)	n=number	26
+Thousand yen	^(?P<n>\d[\d,，]*)\s*千円$	¥{n} thousand	n=number	25
+Million yen	^(?P<n>\d[\d,，]*)\s*百万円$	¥{n} million	n=number	25
+Yen	^(?P<n>\d[\d,，]*)\s*円$	¥{n}	n=number	24
+Unit thousand yen	^[（(]単位\s*[:：]\s*千円[）)]$	(Thousands of yen)	-	24
+Unit million yen	^[（(]単位\s*[:：]\s*百万円[）)]$	(Millions of yen)	-	24
+Unit yen	^[（(]単位\s*[:：]\s*円[）)]$	(Yen)	-	24
+Up year on year	^前年同期比\s*(?P<n>\d+(?:[.．]\d+)?)\s*[%％]\s*(?:増|増加|アップ)$	Up {n}% year on year	n=number	26
+Down year on year	^前年同期比\s*(?P<n>\d+(?:[.．]\d+)?)\s*[%％]\s*(?:減|減少|ダウン)$	Down {n}% year on year	n=number	26
+Up on previous year	^前年比\s*(?P<n>\d+(?:[.．]\d+)?)\s*[%％]\s*(?:増|増加|アップ)$	Up {n}% on the previous year	n=number	26
+Down on previous year	^前年比\s*(?P<n>\d+(?:[.．]\d+)?)\s*[%％]\s*(?:減|減少|ダウン)$	Down {n}% on the previous year	n=number	26
+Percent of previous year	^前年比\s*(?P<n>\d+(?:[.．]\d+)?)\s*[%％]$	{n}% of the previous year	n=number	25
+Percent up	^(?P<n>\d+(?:[.．]\d+)?)\s*[%％]\s*(?:増|増加|アップ|上昇)$	Up {n}%	n=number	24
+Percent down	^(?P<n>\d+(?:[.．]\d+)?)\s*[%％]\s*(?:減|減少|ダウン|低下)$	Down {n}%	n=number	24
+About percent	^約\s*(?P<n>\d+(?:[.．]\d+)?)\s*[%％]$	About {n}%	n=number	24
+People (one)	^(?:1|１)\s*(?:名|人)$	1 person	-	23
+People	^(?P<n>[2-9２-９]|\d{2,}|\d{1,3}(?:[,，]\d{3})+)\s*(?:名|人)$	{n} people	n=number	22
+Page	^(?P<n>\d{1,4})\s*ページ$	Page {n}	n=number	20
+Page count	^全\s*(?P<n>\d{1,4})\s*ページ$	{n} pages	n=number	20
+
+# ---- times (ja>en)
+Time range	^(?P<h1>\d{1,2})[:：](?P<n1>\d{2})\s*[～〜~\-－–]\s*(?P<h2>\d{1,2})[:：](?P<n2>\d{2})$	{h1}:{n1}–{h2}:{n2}	h1=number; n1=number; h2=number; n2=number	26
+Hour range	^(?P<h1>\d{1,2})時\s*[～〜~\-－–]\s*(?P<h2>\d{1,2})時$	{h1}:00–{h2}:00	h1=number; h2=number	26
+Time with minutes	^(?P<h>\d{1,2})時(?P<n>\d{2})分$	{h}:{n}	h=number; n=number	25
+Time on the hour	^(?P<h>\d{1,2})時$	{h}:00	h=number	24
+Time from	^(?P<h>\d{1,2})[:：](?P<n>\d{2})\s*(?:から|より)$	From {h}:{n}	h=number; n=number	24
+
+# ---- en>ja
+EN date with weekday	^(?P<w>[A-Z][a-z]{2,8}\.?),\s+(?P<m>[A-Z][a-z]{2,8}\.?)\s+(?P<d>\d{1,2}),\s*(?P<y>\d{4})$	{y}年{m}月{d}日（{w}）	w=weekday; m=month; d=number; y=year	36		en>ja
+EN date as of	^As of\s+(?P<m>[A-Z][a-z]{2,8}\.?)\s+(?P<d>\d{1,2}),\s*(?P<y>\d{4})$	{y}年{m}月{d}日現在	m=month; d=number; y=year	35		en>ja
+EN date	^(?P<m>[A-Z][a-z]{2,8}\.?)\s+(?P<d>\d{1,2}),\s*(?P<y>\d{4})$	{y}年{m}月{d}日	m=month; d=number; y=year	30		en>ja
+EN date day first	^(?P<d>\d{1,2})\s+(?P<m>[A-Z][a-z]{2,8}\.?)\s+(?P<y>\d{4})$	{y}年{m}月{d}日	d=number; m=month; y=year	30		en>ja
+EN month and year	^(?P<m>[A-Z][a-z]{2,8}\.?)\s+(?P<y>\d{4})$	{y}年{m}月	m=month; y=year	29		en>ja
+EN month and day	^(?P<m>[A-Z][a-z]{2,8}\.?)\s+(?P<d>\d{1,2})$	{m}月{d}日	m=month; d=number	28		en>ja
+EN fiscal year quarter	^Q(?P<q>[1-4])\s+FY\s?(?P<y>\d{4})$	{y}年度第{q}四半期	q=number; y=year	32		en>ja
+EN fiscal year quarter (FY first)	^FY\s?(?P<y>\d{4})\s+Q(?P<q>[1-4])$	{y}年度第{q}四半期	y=year; q=number	32		en>ja
+EN fiscal year	^FY\s?(?P<y>\d{4})$	{y}年度	y=year	30		en>ja
+EN quarter	^Q(?P<q>[1-4])$	第{q}四半期	q=number	28		en>ja
+EN yen	^¥\s?(?P<n>\d[\d,]*)$	{n}円	n=number	24		en>ja
+EN dollars	^\$(?P<n>\d[\d,]*(?:\.\d{2})?)$	{n}ドル	n=number	24		en>ja
+EN up year on year	^Up\s+(?P<n>\d+(?:\.\d+)?)%\s+(?:year on year|year-on-year|YoY)$	前年同期比{n}%増	n=number	26		en>ja
+EN down year on year	^Down\s+(?P<n>\d+(?:\.\d+)?)%\s+(?:year on year|year-on-year|YoY)$	前年同期比{n}%減	n=number	26		en>ja
+EN people	^(?P<n>\d[\d,]*)\s+people$	{n}名	n=number	22		en>ja
+EN page	^Page\s+(?P<n>\d{1,4})$	{n}ページ	n=number	20		en>ja
+EN page of	^Page\s+(?P<n>\d{1,4})\s+of\s+(?P<t>\d{1,4})$	{n}／{t}ページ	n=number; t=number	21		en>ja
+EN version	^Version\s+(?P<n>\d+(?:\.\d+)*)$	バージョン{n}	n=copy	20		en>ja
+EN time range	^(?P<h1>\d{1,2}):(?P<n1>\d{2})\s*[-–~]\s*(?P<h2>\d{1,2}):(?P<n2>\d{2})$	{h1}:{n1}～{h2}:{n2}	h1=number; n1=number; h2=number; n2=number	26		en>ja
+EN ordinal meeting	^(?P<n>\d{1,3}(?:st|nd|rd|th))\s+(?P<what>.+)$	第{n}回{what}	n=ordinal; what=termbase	18		en>ja
