@@ -38,6 +38,7 @@ from .translate_drafts import TranslateDrafts
 from .translate_editor import TranslateEditor
 from .translate_preview import TranslatePreview
 from .translate_library import TranslateLibrary
+from .translate_modes import TranslateModes
 from .translate_review import TranslateReview
 from .workcodes import WorkCodesMixin
 from .trash import TrashMixin
@@ -67,6 +68,7 @@ class DayFrame(
     TranslateEditor,
     TranslateDrafts,
     TranslatePreview,
+    TranslateModes,
     TranslateReview,
     TranslateLibrary,
     AssistantPage,

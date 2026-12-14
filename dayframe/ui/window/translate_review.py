@@ -400,7 +400,13 @@ class TranslateReview:
         side = QWidget()
         sl = QVBoxLayout(side)
         sl.setContentsMargins(0, 0, 0, 0)
-        for part in (self.learn_waiting, self.learn_trend, self.learn_corrections, self.learned_so_far):
+        for part in (
+            self.learn_waiting,
+            self.learn_trend,
+            self.learn_corrections,
+            self.learned_so_far,
+            self.learn_phrases,
+        ):
             sl.addWidget(part(wb, project))
         sl.addStretch()
         split.addWidget(scroll(side))
@@ -538,6 +544,25 @@ class TranslateReview:
                 QTreeWidgetItem([KIND_NAMES.get(p["kind"], p["kind"]), proposal_text(p), when])
             )
         fit_rows(listing, min(len(learned), 12))
+        bl.addWidget(listing)
+        return box
+
+    def learn_phrases(self, wb, project):
+        box, bl = panel("Phrase table")
+        phrases = wb.phrase_table(project["id"], limit=40)
+        if not phrases:
+            hint = label(
+                "Empty: save alignments in the editor's Align mode (F5) and their phrase pairs gather here.",
+                "muted",
+            )
+            hint.setWordWrap(True)
+            bl.addWidget(hint)
+            return box
+        listing = table(("Source", "Translation", "Saved"), 1)
+        listing.setAccessibleName("Phrase table")
+        for p in phrases:
+            listing.addTopLevelItem(QTreeWidgetItem([p["source"], p["target"], "×%d" % p["count"]]))
+        fit_rows(listing, min(len(phrases), 12))
         bl.addWidget(listing)
         return box
 

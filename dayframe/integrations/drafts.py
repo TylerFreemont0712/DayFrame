@@ -34,7 +34,8 @@ SYSTEM = (
     "are given, write the translation a careful human translator would deliver. Follow the brief "
     "exactly: use the glossary's targets and never the forms it marks as not to use, keep every "
     "placeholder and tag exactly as written, stay within the length limit, and match the speaker "
-    "and tone. Use the memory matches as references, not as answers to copy. Reply with one JSON "
+    "and tone; a speaker_profile says how that character talks. Use the memory matches and the "
+    "phrases the owner has used before as references, not as answers to copy. Reply with one JSON "
     'object only: {{"results": [{{"id": <line id>, "target": "<translation>", "note": "<optional '
     'doubt>"}}]}}, with one result for every line.'
 )
@@ -91,6 +92,20 @@ def line_brief(bundle):
             {"source": m["source"], "target": m["target"], "similarity": round(m["similarity"])}
             for m in matches
         ]
+    phrases = bundle.get("phrases") or []
+    if phrases:
+        brief["phrases"] = [{"source": p["source"], "target": p["target"]} for p in phrases]
+    character = bundle.get("profile")
+    if character:
+        voice = {
+            k: character[k]
+            for k in ("first_person", "addresses", "register", "pronouns", "voice")
+            if character.get(k)
+        }
+        if character.get("samples"):
+            voice["sample_lines"] = list(character["samples"])[:3]
+        if voice:
+            brief["speaker_profile"] = voice
     if bundle["placeholders"]:
         brief["keep"] = bundle["placeholders"]
     if seg.get("max_length"):

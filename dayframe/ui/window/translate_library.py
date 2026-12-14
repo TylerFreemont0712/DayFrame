@@ -78,6 +78,9 @@ class TranslateLibrary:
         project = self.no_project()
         if project is None:
             return
+        if getattr(self, "translate_term_view", "terms") == "characters":
+            self.show_translate_characters(project)
+            return
         wb = self.workbench()
         search = QLineEdit(self.translate_term_search)
         search.setPlaceholderText("Find a term (either language, readings and notes)")
@@ -86,7 +89,10 @@ class TranslateLibrary:
         search.returnPressed.connect(
             lambda: QTimer.singleShot(0, lambda: self.set_term_search(search.text()))
         )
-        self.library_header(search, None, button("New term…", lambda: self.edit_term(None), "plus", True))
+        views = [self.term_view_picker()] if hasattr(self, "term_view_picker") else []
+        self.library_header(
+            *views, search, None, button("New term…", lambda: self.edit_term(None), "plus", True)
+        )
         concepts = wb.search_terms(self.translate_term_search, project=project["id"], limit=PAGE)
         glossaries = {g["id"]: g["name"] for g in wb.list_glossaries(project["id"])}
         count = wb.count_terms(project=project["id"])

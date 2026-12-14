@@ -108,7 +108,9 @@ class TranslateEditor:
         return documents, found
 
     def editor_rows(self, wb, doc):
-        _key, _name, flags, statuses = next(f for f in LINE_FILTERS if f[0] == self.translate_line_filter)
+        # The Scene view reads every line in order, whatever the filter.
+        chosen = "all" if getattr(self, "translate_view", "lines") == "scene" else self.translate_line_filter
+        _key, _name, flags, statuses = next(f for f in LINE_FILTERS if f[0] == chosen)
         return wb.rows(
             doc["project_id"], document_id=doc["id"], flags=flags, statuses=statuses,
             search=self.translate_search or None, limit=MAX_ROWS,
@@ -172,7 +174,14 @@ class TranslateEditor:
         menu.addAction(icon("file-import"), "Import another file…", self.import_document_file)
         menu.addAction(icon("trash"), "Delete this document…", lambda: self.delete_document(doc))
         more.setMenu(menu)
-        controls = [picker, which, search, None]
+        scene = getattr(self, "translate_view", "lines") == "scene"
+        if scene:
+            which.setEnabled(False)
+            which.setToolTip("The Scene view shows every line of the scene")
+        controls = [picker, which, search]
+        if hasattr(self, "view_picker"):
+            controls.append(self.view_picker())
+        controls.append(None)
         draft = self.draft_document_button(doc) if hasattr(self, "draft_document_button") else None
         if draft is not None:
             controls.append(draft)
@@ -202,9 +211,13 @@ class TranslateEditor:
         self.translate_rows = rows
         split = QSplitter()
         split.setChildrenCollapsible(False)
-        self.segment_table = SegmentTable(self, rows, current)
-        self.segment_table.setMinimumWidth(380)
-        split.addWidget(self.segment_table)
+        if scene:
+            self.segment_table = None
+            split.addWidget(self.scene_panel(wb, doc, current))
+        else:
+            self.segment_table = SegmentTable(self, rows, current)
+            self.segment_table.setMinimumWidth(380)
+            split.addWidget(self.segment_table)
         split.addWidget(self.line_panel(wb, current))
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
@@ -214,6 +227,7 @@ class TranslateEditor:
     # The line panel ------------------------------------------------------------------------------
 
     def line_panel(self, wb, segment_id):
+        self.__dict__.pop("_mode", None)  # the last line's mode widgets are gone with its panel
         box, bl = panel("Line")
         box.setMinimumWidth(360)
         if segment_id is None:
@@ -241,6 +255,9 @@ class TranslateEditor:
         heading = label(" · ".join(f for f in facts if f), "muted")
         heading.setWordWrap(True)
         bl.addWidget(heading)
+        speaker = self.speaker_note(bundle) if hasattr(self, "speaker_note") else None
+        if speaker is not None:
+            bl.addWidget(speaker)
         flags = [
             FLAG_NAMES.get(f["flag"], f["flag"]) + (": " + f["reason"] if f.get("reason") else "")
             for f in bundle["flags"]
@@ -270,8 +287,13 @@ class TranslateEditor:
         )
         target.setMinimumHeight(90)
         target.setMaximumHeight(160)
+        modes = hasattr(self, "mode_bar")
+        if modes:
+            bl.addWidget(self.mode_bar(box, bundle, target))
         bl.addWidget(target)
         self.line_editor = target
+        if modes:
+            bl.addWidget(self.mode_holder())
         checks = label("", "muted")
         checks.setWordWrap(True)
         checks.setAccessibleName("Checks")
@@ -409,6 +431,9 @@ class TranslateEditor:
     def check_line(self, segment_id, target, checks):
         wb = self.workbench()
         text = target.toPlainText()
+        follow = getattr(self, "update_mode", None)
+        if follow is not None:
+            follow(text)
         if wb is None or not text.strip():
             checks.setText("")
             return

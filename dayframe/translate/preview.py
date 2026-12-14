@@ -96,6 +96,108 @@ def wrap(text: str, columns: int) -> list[str]:
     return lines
 
 
+# -------------------------------------------------------------------------------- box mode
+BREAK_TOKENS = ("\n", "\\n", "<br>", "<br/>", "<br />")
+
+
+def break_token(source: str) -> str:
+    """The line break a game's text writes, taken from its source line: a real newline, a written
+    \\n or <br>. A real newline when the source has none."""
+    lowered = source.lower()
+    return next((t for t in BREAK_TOKENS if t in lowered), "\n")
+
+
+def box_lines(text: str, columns: int, brk: str = "\n") -> list[tuple[int, int, bool]]:
+    """The lines a text box shows, as (start, end, hard) spans of ``text``. Hard lines end at one
+    of the text's own breaks (``brk``); the others end where wrapping (with kinsoku) put them."""
+    spans: list[tuple[int, int, bool]] = []
+    base = 0
+    paragraphs = _split_breaks(text, brk)
+    for n, para in enumerate(paragraphs):
+        lines = wrap(para, columns) if columns else [para.rstrip()]
+        at = 0
+        for k, line in enumerate(lines):
+            found = para.find(line, at) if line else at
+            start = found if found >= 0 else at
+            spans.append(
+                (base + start, base + start + len(line), k == len(lines) - 1 and n < len(paragraphs) - 1)
+            )
+            at = start + len(line)
+        base += len(para) + len(brk)
+    return spans
+
+
+def _split_breaks(text: str, brk: str) -> list[str]:
+    if brk.startswith("<"):
+        return re.split(re.escape(brk), text, flags=re.I)
+    return text.split(brk)
+
+
+def box_issues(
+    text: str, spans: list[tuple[int, int, bool]], columns: int, rows: int
+) -> list[dict[str, Any]]:
+    """What does not fit: lines wider than the box, more lines than it holds, and lines that
+    break kinsoku (start with a closing mark or small kana, or end with an opening bracket)."""
+    issues = []
+    for i, (start, end, _hard) in enumerate(spans):
+        line = text[start:end].strip()
+        used = width(line)
+        if columns and used > columns:
+            issues.append(
+                {
+                    "kind": "over",
+                    "line": i,
+                    "message": "Line %d is %d wide; the box holds %d." % (i + 1, used, columns),
+                }
+            )
+        if line and line[0] in KINSOKU_START:
+            issues.append(
+                {"kind": "kinsoku", "line": i, "message": "Line %d starts with %s." % (i + 1, line[0])}
+            )
+        if line and line[-1] in KINSOKU_END:
+            issues.append(
+                {"kind": "kinsoku", "line": i, "message": "Line %d ends with %s." % (i + 1, line[-1])}
+            )
+    if rows and len(spans) > rows:
+        issues.append(
+            {"kind": "lines", "line": rows, "message": "%d lines; the box holds %d." % (len(spans), rows)}
+        )
+    return issues
+
+
+def move_break(
+    text: str, spans: list[tuple[int, int, bool]], index: int, position: int, brk: str = "\n"
+) -> str:
+    """``text`` with the break after line ``index`` moved so the next line starts at ``position``
+    (a character offset). A break the text wrote is moved; a wrapped one becomes written."""
+    start, end, hard = spans[index]
+    if hard and text[end : end + len(brk)].lower() == brk.lower():
+        joined = remove_breaks(text[:end] + brk + text[end + len(brk) :][:1], brk)
+        filler = " " if joined.endswith(" " + text[end + len(brk) : end + len(brk) + 1]) else ""
+        text = text[:end] + filler + text[end + len(brk) :]
+        if position > end:
+            position -= len(brk) - len(filler)
+    elif not hard:
+        # A wrapped break sat in the spaces after the line; those go with it.
+        gap = len(text[end:]) - len(text[end:].lstrip(" "))
+        if gap and position >= end + gap:
+            text = text[:end] + " " + text[end + gap :]
+            position -= gap - 1
+    position = max(0, min(len(text), position))
+    before, after = text[:position].rstrip(" "), text[position:].lstrip(" ")
+    return before + brk + after
+
+
+def remove_breaks(text: str, brk: str = "\n") -> str:
+    """``text`` without its written breaks: Latin words keep a space between them."""
+    parts = _split_breaks(text, brk)
+    out = parts[0]
+    for part in parts[1:]:
+        wide = (out[-1:] and char_width(out[-1]) == 2) or (part[:1] and char_width(part[0]) == 2)
+        out = out.rstrip(" ") + ("" if wide or not out or not part else " ") + part.lstrip(" ")
+    return out
+
+
 def _fit(text: str, columns: int) -> int:
     used = 0
     for i, ch in enumerate(text):

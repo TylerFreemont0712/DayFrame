@@ -387,6 +387,11 @@ class ReviewMixin:
                 for n in around
             ],
         }  # fmt: skip
+        character = self.profile_for(project["id"], seg["speaker"])
+        data["profile"] = None if character is None else {
+            k: character[k] for k in ("id", "name", "first_person", "addresses", "register", "pronouns", "voice", "samples", "colour")
+        }  # fmt: skip
+        data["phrases"] = self.phrases_in(project["id"], seg["source_raw"], seg["source_lang"])
         profiles = config.placeholders.profiles()
         source, lang = seg["source_raw"], seg["source_lang"]
         data["placeholders"] = [ph.original for ph in extract(source, profiles)]

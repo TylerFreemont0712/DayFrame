@@ -25,7 +25,58 @@ from pathlib import Path
 
 from ..errors import NotFoundError, WorkspaceError
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# Each later version's tables, applied in order on top of schema.sql (version 1, LocForge's).
+# They are written to run safely on a file that already has them.
+UPGRADES = {
+    # Alignments the owner saved, the phrase pairs taken from them, and character profiles (D-138).
+    2: """
+CREATE TABLE IF NOT EXISTS alignments (
+	id INTEGER NOT NULL,
+	segment_id INTEGER NOT NULL,
+	project_id INTEGER NOT NULL,
+	target TEXT NOT NULL,
+	links JSON NOT NULL,
+	actor VARCHAR(120) NOT NULL,
+	updated_at DATETIME NOT NULL,
+	CONSTRAINT pk_alignments PRIMARY KEY (id),
+	CONSTRAINT uq_alignments_segment_id UNIQUE (segment_id),
+	CONSTRAINT fk_alignments_segment_id_segments FOREIGN KEY(segment_id) REFERENCES segments (id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS phrase_pairs (
+	id INTEGER NOT NULL,
+	alignment_id INTEGER NOT NULL,
+	project_id INTEGER NOT NULL,
+	source_lang VARCHAR(2) NOT NULL,
+	source TEXT NOT NULL,
+	source_norm TEXT NOT NULL,
+	target TEXT NOT NULL,
+	CONSTRAINT pk_phrase_pairs PRIMARY KEY (id),
+	CONSTRAINT fk_phrase_pairs_alignment_id_alignments FOREIGN KEY(alignment_id) REFERENCES alignments (id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS ix_phrase_pairs_lookup ON phrase_pairs (project_id, source_lang, source_norm);
+CREATE TABLE IF NOT EXISTS character_profiles (
+	id INTEGER NOT NULL,
+	project_id INTEGER NOT NULL,
+	name VARCHAR(200) NOT NULL,
+	concept_id INTEGER,
+	first_person VARCHAR(40),
+	addresses TEXT,
+	register VARCHAR(60),
+	pronouns VARCHAR(60),
+	voice TEXT,
+	samples JSON NOT NULL,
+	colour VARCHAR(9),
+	revision INTEGER NOT NULL,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL,
+	CONSTRAINT pk_character_profiles PRIMARY KEY (id),
+	CONSTRAINT uq_character_profiles_project_id_name UNIQUE (project_id, name),
+	CONSTRAINT fk_character_profiles_project_id_projects FOREIGN KEY(project_id) REFERENCES projects (id) ON DELETE RESTRICT,
+	CONSTRAINT fk_character_profiles_concept_id_concepts FOREIGN KEY(concept_id) REFERENCES concepts (id) ON DELETE SET NULL
+);
+""",
+}
 BUSY_TIMEOUT_MS = 5000
 # Backups kept in the translation folder's backups/ (each reason keeps its own newest few).
 KEEP_BACKUPS = 5
@@ -49,6 +100,8 @@ JSON_COLUMNS = {
     "document_versions": ("profile", "summary"),
     "job_results": ("breakdown",),
     "segment_flags": ("detail",),
+    "alignments": ("links",),
+    "character_profiles": ("samples",),
 }
 BOOL_COLUMNS = {
     "projects": ("archived",),
@@ -126,6 +179,7 @@ class Database:
                 )
             if "projects" not in tables:
                 script = resources.files("dayframe.translate").joinpath("schema.sql").read_text("utf-8")
+                script += "".join(UPGRADES[v] for v in sorted(UPGRADES))
                 self.conn.executescript(
                     "BEGIN;" + script + "PRAGMA user_version=%d; COMMIT;" % SCHEMA_VERSION
                 )
@@ -146,6 +200,11 @@ class Database:
                 self.conn.executescript(
                     "BEGIN; DROP TABLE alembic_version; DROP TABLE IF EXISTS packets;"
                     " PRAGMA user_version=1; COMMIT;"
+                )
+                version = 1
+            for upgrade in sorted(v for v in UPGRADES if v > version):
+                self.conn.executescript(
+                    "BEGIN;" + UPGRADES[upgrade] + "PRAGMA user_version=%d; COMMIT;" % upgrade
                 )
 
     def close(self):

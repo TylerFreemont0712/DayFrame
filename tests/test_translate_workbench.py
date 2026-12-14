@@ -263,6 +263,151 @@ class LearningTests(WorkbenchCase):
         self.assertEqual(self.wb.trend(self.pid, weeks=1)[0]["approved"], 4)
 
 
+class AlignmentTests(WorkbenchCase):
+    """Units, proposed links and the phrase table (D-138)."""
+
+    def test_units_keep_tags_whole_and_join_reads_like_prose(self):
+        from dayframe.translate.learn.align import join, units
+
+        found = [(u.text, u.kind) for u in units("Aria found {0} <b>Flame Swords</b>!", "en")]
+        self.assertEqual(
+            found,
+            [("Aria", "word"), ("found", "word"), ("{0}", "tag"), ("<b>", "tag"), ("Flame", "word"),
+             ("Swords", "word"), ("</b>", "tag"), ("!", "punct")],
+        )  # fmt: skip
+        self.assertEqual(join([t for t, _k in found], "en"), "Aria found {0} <b>Flame Swords</b>!")
+        self.assertEqual(join(["“", "Run", "”", ",", "she", "said", "."], "en"), "“Run”, she said.")
+        self.assertEqual(join(["Aria", "'s", "sword", "(", "old", ")"], "en"), "Aria's sword (old)")
+        ja = units("アリアは{0}本の剣を拾った。", "ja")
+        self.assertIn(("{0}", "tag"), [(u.text, u.kind) for u in ja])
+        self.assertEqual(join(ja, "ja"), "アリアは{0}本の剣を拾った。")
+
+    def test_links_come_from_terms_tags_phrases_and_cooccurrence(self):
+        glossary = self.wb.default_glossary(self.pid)
+        self.wb.add_concept(
+            glossary["id"], [{"lang": "ja", "text": "炎の剣"}, {"lang": "en", "text": "Flame Sword"}]
+        )
+        lines = [
+            ("a1", "ミナは剣を買った。", "Mina bought a sword."),
+            ("a2", "ミナは港に行った。", "Mina went to the harbor."),
+            ("a3", "剣が折れた。", "The sword broke."),
+            ("a4", "剣を拾った。", "Picked up a sword."),
+            ("x", "ミナは炎の剣を{0}本拾った。", ""),
+        ]
+        self.wb.import_bytes(
+            self.pid,
+            ("key,ja,en\n" + "".join("%s,%s,\n" % (k, ja) for k, ja, _en in lines)).encode("utf-8"),
+            "lines.csv",
+        )
+        for key, _ja, en in lines[:4]:
+            line = self.row(key)
+            self.wb.approve(line["id"], base_revision=line["revision"], target=en)
+        line = self.row("x")
+        target = "Mina picked up {0} Flame Swords."
+        found = self.wb.alignment(line["id"], target)
+        source = found["source"]
+        pairs = {(source[s0:s1], target[t0:t1], how) for s0, s1, t0, t1, how in found["links"]}
+        self.assertIn(("炎の剣", "Flame Swords", "term"), pairs)
+        self.assertIn(("{0}", "{0}", "same"), pairs)
+        self.assertIn(("ミナ", "Mina", "dice"), pairs)
+        self.assertFalse(found["saved"])
+        # Saving an alignment adds its pairs to the phrase table; placeholders are left out.
+        links = [link for link in found["links"] if link[4] != "dice"]
+        s0, s1 = source.index("拾っ"), source.index("拾っ") + 2
+        t0 = target.index("picked up")
+        links.append([s0, s1, t0, t0 + len("picked up"), "owner"])
+        saved = self.wb.save_alignment(line["id"], target, links)
+        self.assertTrue(saved["saved"])
+        table = {(r["source"], r["target"]): r["count"] for r in self.wb.phrase_table(self.pid)}
+        self.assertEqual(table, {("炎の剣", "Flame Swords"): 1, ("拾っ", "picked up"): 1})
+        # A saved pair is proposed for the next line and offered as an alternative.
+        line4 = self.row("a4")
+        again = self.wb.alignment(line4["id"], "Picked up a sword.")
+        how = {(again["source"][a:b], again["target"][c:d]): h for a, b, c, d, h in again["links"]}
+        self.assertEqual(how[("拾っ", "Picked up")], "phrase")
+        choices = self.wb.alternatives(line["id"], source.index("炎の剣"), source.index("炎の剣") + 3)
+        self.assertEqual(
+            [(c["text"], c["usage"]) for c in choices],
+            [("Flame Sword", "preferred"), ("Flame Swords", "phrase")],
+        )
+        self.assertEqual(self.wb.bundle(line4["id"])["phrases"][0]["target"], "picked up")
+        # The saved alignment holds while the target is the same; a new target is proposed afresh.
+        self.assertTrue(self.wb.alignment(line["id"], target)["saved"])
+        self.assertTrue(self.wb.alignment(line["id"], target + "!")["stale"])
+        with self.assertRaises(ValidationError):
+            self.wb.save_alignment(line["id"], target, [[0, 2, 0, 4, "owner"], [1, 3, 5, 9, "owner"]])
+        self.assertTrue(self.wb.clear_alignment(line["id"]))
+        self.assertEqual(self.wb.phrase_table(self.pid), [])
+
+
+class CharacterTests(WorkbenchCase):
+    """Character profiles and scenes (D-138)."""
+
+    def lines(self):
+        rows = [
+            ("ch1.s1.001", "ミナ", "おはよう。"), ("ch1.s1.002", "ゴロウ", "俺はもう行くぜ。"),
+            ("ch1.s1.003", "ＭＩＮＡ", "気をつけてね。"), ("ch1.s2.001", "ゴロウ", "着いたぞ。"),
+            ("ch1.s2.002", "", "港に朝日が昇る。"),
+        ]  # fmt: skip
+        data = "key,speaker,ja,en\n" + "".join("%s,%s,%s,\n" % r for r in rows)
+        return self.wb.import_bytes(self.pid, data.encode("utf-8"), "script.csv")
+
+    def test_profiles_match_speakers_and_reach_the_line(self):
+        self.lines()
+        goro = self.wb.create_profile(
+            self.pid, name="ゴロウ", first_person="俺", register="rough", pronouns="he/him",
+            voice="Short sentences, gruff.", samples=["Let's go.", " "], colour="#C05040",
+        )  # fmt: skip
+        self.assertEqual((goro["samples"], goro["colour"], goro["revision"]), (["Let's go."], "#c05040", 1))
+        with self.assertRaises(ValidationError):
+            self.wb.create_profile(self.pid, name="ｺﾞﾛｳ ")
+        with self.assertRaises(ValidationError):
+            self.wb.create_profile(self.pid, name="ゴロウ")
+        mina = self.wb.create_profile(self.pid, name="mina")
+        speakers = {s["speaker"]: (s["lines"], s["profile_id"]) for s in self.wb.speakers(self.pid)}
+        self.assertEqual(speakers["ゴロウ"], (2, goro["id"]))
+        self.assertEqual(sum(v[0] for k, v in speakers.items() if k in ("ミナ",)), 1)
+        bundle = self.wb.bundle(self.row("ch1.s1.002")["id"])
+        self.assertEqual((bundle["profile"]["name"], bundle["profile"]["first_person"]), ("ゴロウ", "俺"))
+        self.assertEqual(self.wb.bundle(self.row("ch1.s1.003")["id"])["profile"]["id"], mina["id"])
+        updated = self.wb.update_profile(goro["id"], base_revision=1, voice="Gruff but kind.")
+        self.assertEqual(updated["revision"], 2)
+        with self.assertRaises(ConflictError):
+            self.wb.update_profile(goro["id"], base_revision=1, voice="Other")
+        self.wb.delete_profile(mina["id"])
+        self.assertEqual([p["name"] for p in self.wb.list_profiles(self.pid)], ["ゴロウ"])
+
+    def test_scenes_follow_keys_places_or_runs(self):
+        from dayframe.translate.context.scenes import group
+
+        summary = self.lines()
+        scenes = self.wb.scenes(summary["document"]["id"])
+        self.assertEqual([(s["label"], len(s["ids"])) for s in scenes], [("ch1.s1", 3), ("ch1.s2", 2)])
+        second = self.row("ch1.s2.002")["id"]
+        view = self.wb.scene_lines(summary["document"]["id"], second)
+        self.assertEqual((view["label"], view["index"], view["count"]), ("ch1.s2", 1, 2))
+        self.assertEqual([line["speaker"] for line in view["lines"]], ["ゴロウ", None])
+        cuts = [{"id": i, "key": "P%d" % i, "locator": {"cut": 1 + i // 3}} for i in range(6)]
+        self.assertEqual([s["label"] for s in group(cuts)], ["Cut 1", "Cut 2"])
+        plain = [{"id": i, "key": "L%d" % i} for i in range(130)]
+        self.assertEqual(
+            [s["label"] for s in group(plain)], ["Lines 1–40", "Lines 41–80", "Lines 81–120", "Lines 121–130"]
+        )
+        long = [{"id": i, "key": "scene.%d" % i, "context": {"scene": "A"}} for i in range(70)]
+        self.assertEqual([len(s["ids"]) for s in group(long)], [60, 10])
+        self.assertEqual([s["label"] for s in group(long)], ["Scene A (part 1)", "Scene A (part 2)"])
+
+    def test_deleting_a_project_removes_profiles_and_alignments(self):
+        summary = self.lines()
+        self.wb.create_profile(self.pid, name="ゴロウ")
+        line = self.row("ch1.s1.001")
+        self.wb.save_alignment(line["id"], "Good morning.", [[0, 4, 0, 12, "owner"]])
+        report = self.wb.delete_document(summary["document"]["id"])
+        self.assertEqual(report["counts"]["alignments"], 1)
+        report = self.wb.delete_project(self.pid)
+        self.assertEqual(report["counts"]["profiles"], 1)
+
+
 class DeletionTests(WorkbenchCase):
     def test_documents_and_projects_are_backed_up_before_deletion(self):
         summary = self.import_lines()
@@ -312,10 +457,11 @@ class MigrationTests(unittest.TestCase):
         target = import_file(source, self.root / "translation.db")
         wb = Workbench(target, "human:tester")
         try:
-            self.assertEqual(wb.db.scalar("PRAGMA user_version"), 1)
+            self.assertEqual(wb.db.scalar("PRAGMA user_version"), 2)
             tables = {
                 r[0] for r in wb.db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             }
+            self.assertTrue({"alignments", "phrase_pairs", "character_profiles"} <= tables)
             self.assertNotIn("alembic_version", tables)
             self.assertNotIn("packets", tables)
             self.assertEqual([p["name"] for p in wb.list_projects()], ["Sample"])

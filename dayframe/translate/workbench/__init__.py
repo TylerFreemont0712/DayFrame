@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 
 from ..errors import ValidationError
+from .alignment import AlignmentMixin
+from .characters import CharactersMixin
 from .db import Database
 from .documents import DocumentsMixin
 from .flags import FlagsMixin
@@ -60,6 +62,8 @@ class Workbench(
     LibraryMixin,
     LearningMixin,
     OverviewMixin,
+    AlignmentMixin,
+    CharactersMixin,
 ):
     def __init__(self, path, actor, *, create=True, db=None):
         self.actor = check_actor(actor)

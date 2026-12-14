@@ -78,6 +78,12 @@ def purge_segments(db, segment_ids, *, forget_tm, counts):
     _in(db, "DELETE FROM edit_events WHERE segment_id IN (%s)", ids)
     _in(db, "DELETE FROM drafts WHERE entity='segment' AND entity_id IN (%s)", ids)
     _in(db, "DELETE FROM job_results WHERE segment_id IN (%s)", ids)
+    _in(
+        db,
+        "DELETE FROM phrase_pairs WHERE alignment_id IN (SELECT id FROM alignments WHERE segment_id IN (%s))",
+        ids,
+    )
+    _in(db, "DELETE FROM alignments WHERE segment_id IN (%s)", ids, counts, "alignments")
     _in(db, "DELETE FROM proposals WHERE entity='segment' AND entity_id IN (%s)", ids, counts, "proposals")
     if forget_tm:
         _in(db, "DELETE FROM tm_units WHERE segment_id IN (%s)", ids, counts, "tm_units")
@@ -157,6 +163,7 @@ def purge_project(db, project_id, *, delete_glossaries, counts):
     _add(counts, "proposals", _delete(db, "DELETE FROM proposals WHERE project_id=?", (project_id,)))
     _add(counts, "candidates", _delete(db, "DELETE FROM term_candidates WHERE project_id=?", (project_id,)))
     _add(counts, "rules", _delete(db, "DELETE FROM pattern_rules WHERE project_id=?", (project_id,)))
+    _add(counts, "profiles", _delete(db, "DELETE FROM character_profiles WHERE project_id=?", (project_id,)))
     snap_ids = [
         r[0] for r in db.execute("SELECT id FROM glossary_snapshots WHERE project_id=?", (project_id,))
     ]

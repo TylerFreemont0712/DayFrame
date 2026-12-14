@@ -62,6 +62,8 @@ def made_up_locforge(workspace):
         conn.executescript(
             "PRAGMA user_version=0; CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);"
             "INSERT INTO alembic_version VALUES ('0005');"
+            # LocForge never had DayFrame's later tables.
+            "DROP TABLE phrase_pairs; DROP TABLE alignments; DROP TABLE character_profiles;"
         )
     conn.close()
     return source, doc["document"]["id"]
