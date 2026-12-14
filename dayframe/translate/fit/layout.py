@@ -158,19 +158,64 @@ def _set_child(parent: Any, tag: str, attrs: dict[str, str], first: bool = False
     return found
 
 
+# Schema order of the paragraph and run properties the fit writes, so Word reads the file.
+P_ORDER = (
+    "pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers pBdr shd tabs "
+    "suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi "
+    "adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection "
+    "textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange"
+).split()
+R_ORDER = (
+    "rStyle rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof snapToGrid "
+    "vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs "
+    "em lang eastAsianLayout specVanish oMath"
+).split()
+
+
+def _set_ordered(parent: Any, tag: str, attrs: dict[str, str], order: list[str]) -> Any:
+    """Like _set_child, but a new child goes where the schema puts it."""
+    from ..formats import ooxml
+
+    found = parent.find(tag)
+    if found is None:
+        found = parent.makeelement(tag, {})
+        rank = order.index(ooxml.local(found))
+        later = next(
+            (
+                i
+                for i, child in enumerate(parent)
+                if ooxml.local(child) in order and order.index(ooxml.local(child)) > rank
+            ),
+            None,
+        )
+        if later is None:
+            parent.append(found)
+        else:
+            parent.insert(later, found)
+    for k, v in attrs.items():
+        found.set(k, v)
+    return found
+
+
 def _word_runs(element: Any, values: dict[str, Any]) -> None:
+    """Line spacing and font size of the paragraphs in a text box, cell or body. Both take the
+    paragraphs off the page's line grid: in a document with one (as Japanese Word makes them)
+    every line otherwise keeps the grid's height whatever its spacing or font."""
     from ..formats import ooxml
 
     w = "{%s}" % ooxml.W
     for p in element.iter(w + "p"):
         if ooxml.in_fallback(p):
             continue
-        if "line_spacing" in values:
+        if "line_spacing" in values or "scale" in values:
             ppr = _set_child(p, w + "pPr", {}, first=True)
-            _set_child(
+            _set_ordered(ppr, w + "snapToGrid", {w + "val": "0"}, P_ORDER)
+        if "line_spacing" in values:
+            _set_ordered(
                 ppr,
                 w + "spacing",
                 {w + "line": str(round(240 * float(values["line_spacing"]))), w + "lineRule": "auto"},
+                P_ORDER,
             )
         if "scale" in values:
             for r in p.iter(w + "r"):
@@ -181,8 +226,8 @@ def _word_runs(element: Any, values: dict[str, Any]) -> None:
                     continue
                 half = str(int(_half(size * float(values["scale"])) * 2))
                 rpr = _set_child(r, w + "rPr", {}, first=True)
-                _set_child(rpr, w + "sz", {w + "val": half})
-                _set_child(rpr, w + "szCs", {w + "val": half})
+                _set_ordered(rpr, w + "sz", {w + "val": half}, R_ORDER)
+                _set_ordered(rpr, w + "szCs", {w + "val": half}, R_ORDER)
 
 
 def _word_box(txbx: Any, values: dict[str, Any]) -> None:

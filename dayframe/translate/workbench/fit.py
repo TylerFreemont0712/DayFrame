@@ -63,6 +63,23 @@ class FitMixin:
                 (document_id, *statuses),
             )
 
+    def fit_segments(self, document_id):
+        """The document's lines with where they sit in the file and their translation."""
+        with self.db.read() as db:
+            rows = db.execute(
+                "SELECT s.id, s.string_key, s.locator, s.source_raw, t.target, t.status, t.revision FROM segments s"
+                " LEFT JOIN translations t ON t.segment_id=s.id WHERE s.document_id=? AND s.archived=0"
+                " ORDER BY s.ordinal, s.id",
+                (document_id,),
+            ).fetchall()
+        from .db import loads
+
+        return [
+            {"id": r[0], "key": r[1], "locator": loads(r[2]) or {}, "source": r[3], "target": r[4],
+             "status": r[5], "revision": r[6] or 0}
+            for r in rows
+        ]  # fmt: skip
+
     def fit_layout(self, document_id, statuses=("accepted",)):
         """The layout changes to write into the document, oldest first."""
         return [

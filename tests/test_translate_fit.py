@@ -362,6 +362,8 @@ class LayoutTests(unittest.TestCase):
         self.assertIn("height:66pt", xml)
         self.assertIn('inset="3.6pt,1.8pt,3.6pt,1.8pt"', xml)
         self.assertIn('<w:spacing w:line="216" w:lineRule="auto"/>', xml)
+        # Off the page's line grid, where the schema puts it: before the spacing.
+        self.assertRegex(xml, r'<w:snapToGrid w:val="0"/><w:spacing w:line="216"')
         self.assertIn('<w:sz w:val="18"/>', xml)  # 10.5 x 0.85 = 8.9, kept as 9 pt
         self.assertIn('w:hRule="atLeast"', xml)
         # The text is still read as the same lines.
@@ -392,7 +394,9 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(sheet["C2"].font.size, 10)  # 11 x 0.9 = 9.9, kept as 10
 
 
-class WorkbenchFitTests(unittest.TestCase):
+class FitWorkbenchCase(unittest.TestCase):
+    """A workbench with a one-slide deck whose one line is approved."""
+
     def setUp(self):
         import shutil
         import uuid
@@ -438,6 +442,8 @@ class WorkbenchFitTests(unittest.TestCase):
         shape = next(s for s in Presentation(io.BytesIO(data)).slides[0].shapes if s.shape_id == self.shape)
         return (shape.top.pt, shape.height.pt)
 
+
+class WorkbenchFitTests(FitWorkbenchCase):
     def test_a_run_waits_for_the_owner(self):
         from dayframe.translate.errors import ValidationError
 
@@ -505,3 +511,272 @@ class WorkbenchFitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def box(
+    key,
+    kind="box",
+    rect=(36, 144, 216, 57.6),
+    need=(202, 120),
+    room=None,
+    size=20.0,
+    problem="overflow",
+    **extra,
+):
+    room = room or (rect[2] - 14.4, rect[3] - 7.2)
+    place = {"slide": [720, 540], "others": [], "top": True}
+    place.update(extra)
+    return Container(key, "pptx", kind, {"slide": 1, "shape": 3}, [1], rect, room, need, size, 5,
+                     (7.2, 3.6, 7.2, 3.6), 1.0, True, problem, "", 1.0, place)  # fmt: skip
+
+
+class LadderTests(unittest.TestCase):
+    def setUp(self):
+        from dayframe.translate.fit import ladder
+
+        self.ladder = ladder
+
+    def test_steps_go_in_order_and_stop_once_it_fits(self):
+        # Free space below: tighter spacing, then a taller box, and no font change.
+        step = self.ladder.plan([box("S1.sh3")], Limits(), {})
+        self.assertEqual([c.kind for c in step.changes], ["spacing", "box"])
+        spacing, grown = step.changes
+        self.assertEqual(spacing.values["margins"], [3.6, 1.8, 3.6, 1.8])
+        self.assertEqual(spacing.values["line_spacing"], 0.9)
+        x, y, w, h = grown.values["rect"]
+        self.assertEqual((x, y, w), (36, 144, 216))
+        self.assertGreater(h, 108)
+        self.assertEqual(step.wording, [])
+
+    def test_a_box_keeps_clear_of_its_neighbours_and_the_slide_edge(self):
+        # Shapes right above, below and to the right: it grows and widens up to the gap, then the
+        # font goes down.
+        crowded = box("S1.sh3", others=[(36, 60, 216, 70), (36, 210, 216, 100), (300, 100, 200, 200)])
+        step = self.ladder.plan([crowded], Limits(), {})
+        kinds = [c.kind for c in step.changes]
+        self.assertEqual(kinds, ["spacing", "box", "font"])
+        x, y, w, h = step.changes[1].values["rect"]
+        self.assertLessEqual(y + h, 210 - 4 + 0.01)
+        self.assertLessEqual(x + w, 300 - 4 + 0.01)
+        self.assertGreaterEqual(y, 130 + 4 - 0.01)
+        font = step.changes[2].values
+        self.assertGreaterEqual(font["scale"], 0.85 - 1e-9)
+        self.assertEqual(font["base"], 20.0)
+        # The next round has only wording left, and asks for the share of the text that fits.
+        tried = {"S1.sh3": {"spacing", "box", "font"}}
+        again = box("S1.sh3", rect=(x, y, w, h), need=(w - 7.2, h * 1.5), room=(w - 7.2, h - 3.6), size=17.0)
+        step = self.ladder.plan([again], Limits(), tried)
+        self.assertEqual(step.changes, [])
+        (request,) = step.wording
+        self.assertEqual(request["segments"], [1])
+        self.assertAlmostEqual(request["share"], round((h - 3.6) / (h * 1.5) * 0.95, 3))
+
+    def test_limits_and_earlier_runs_hold_the_floors(self):
+        only_layout = Limits(kinds=("spacing", "box", "font"))
+        boxed = box("S1.sh3", top=False)  # inside a group: not moved
+        step = self.ladder.plan([boxed], only_layout, {})
+        self.assertEqual([c.kind for c in step.changes], ["spacing", "font"])
+        self.assertEqual(step.wording, [])
+        # An earlier accepted change took it to 17 of 20 pt already: no lower than the floor of 20.
+        prior = {"S1.sh3": {"scale": 0.85, "spacing": True}}
+        step = self.ladder.plan([box("S1.sh3", top=False, size=17.0)], only_layout, {}, prior)
+        self.assertEqual(step.changes, [])
+
+    def test_word_and_excel_steps(self):
+        row = Container("T1R1C2", "docx", "row", {"cell": "T1R1C2"}, [5], None, (200, 18), (200, 36), 10.5,
+                        problem="cut", spacing=12)  # fmt: skip
+        step = self.ladder.plan([row], Limits(), {})
+        self.assertEqual([(c.kind, c.values) for c in step.changes], [("box", {"rule": "atLeast"})])
+        textbox = Container("TB1", "docx", "textbox", {"box": "TB1"}, [2], (0, 0, 180, 40), (165.6, 32.8),
+                            (165.6, 72.5), 10.5, margins=(7.2, 3.6, 7.2, 3.6), problem="overflow")  # fmt: skip
+        step = self.ladder.plan([textbox], Limits(), {})
+        grown = next(c for c in step.changes if c.kind == "box")
+        self.assertEqual(grown.values["height"], 64.0)  # at most 1.6 times its height
+        # A cut Excel cell widens when its line is not far too long, else it wraps.
+        cell = Container("Items!C2", "xlsx", "cell", {"sheet": "Items", "row": 2, "col": 3}, [6], None, (180, 15),
+                         (226, 15), 11, problem="cut", wrap=False,
+                         extra={"one": 226, "wrapped": 30, "chars": 30, "width": 180})  # fmt: skip
+        (wider,) = self.ladder.plan([cell], Limits(), {}).changes
+        self.assertEqual(wider.values, {"width": 39.2})  # 46 pt more, at 6 pt a character
+        cell.extra["one"] = 900
+        (wrapped,) = self.ladder.plan([cell], Limits(), {}).changes
+        self.assertEqual(wrapped.values, {"wrap": True, "height": 32})
+
+    def test_merge_and_prior(self):
+        from dayframe.translate.fit.layout import Change
+
+        a = Change("S1.sh3", "pptx", "font", {}, {"scale": 0.9})
+        b = Change("S1.sh3", "pptx", "font", {}, {"scale": 0.95})
+        c = Change("S1.sh3", "pptx", "spacing", {}, {"line_spacing": 0.9})
+        self.assertEqual(self.ladder.merge([a, c, b]), [b, c])
+        prior = self.ladder.prior_of([a, b, c])
+        self.assertAlmostEqual(prior["S1.sh3"]["scale"], 0.855)
+        self.assertTrue(prior["S1.sh3"]["spacing"])
+
+
+class FakePowerPoint:
+    """Measures a deck the way PowerPoint would, roughly: half an em per character, lines 1.2
+    times the font size. Enough for the run's loop; pictures are a few bytes."""
+
+    def __init__(self):
+        self.calls = []
+
+    def run(self, fmt, files):
+        import math
+
+        from pptx import Presentation
+
+        self.calls.append([dict(f, data=len(f["data"])) for f in files])
+        answers = []
+        for job in files:
+            prs = Presentation(io.BytesIO(job["data"]))
+            answer = {
+                "size": [prs.slide_width.pt, prs.slide_height.pt],
+                "count": len(prs.slides),
+                "slides": [],
+            }
+            answer["pictures"] = [b"PNG-%d" % n for n in job.get("pictures") or ()]
+            for number, slide in enumerate(prs.slides, start=1):
+                shapes = []
+                for shape in slide.shapes:
+                    rect = [shape.left.pt, shape.top.pt, shape.width.pt, shape.height.pt]
+                    if not shape.has_text_frame or not shape.text_frame.text:
+                        shapes.append({"id": shape.shape_id, "kind": "other", "rect": rect})
+                        continue
+                    tf = shape.text_frame
+                    margins = [tf.margin_left.pt, tf.margin_top.pt, tf.margin_right.pt, tf.margin_bottom.pt]
+                    para = tf.paragraphs[0]
+                    size = para.runs[0].font.size.pt if para.runs and para.runs[0].font.size else 18.0
+                    spacing = para.line_spacing if isinstance(para.line_spacing, float) else 1.0
+                    width = rect[2] - margins[0] - margins[2]
+                    per_line = max(1, int(width / (size * 0.5)))
+                    lines = sum(max(1, math.ceil(len(p.text) / per_line)) for p in tf.paragraphs)
+                    need = [width, round(lines * size * 1.2 * spacing, 2)]
+                    shapes.append({"id": shape.shape_id, "kind": "text", "rect": rect, "frame": {
+                        "autosize": 0, "wrap": -1, "lines": lines, "margins": margins, "need": need,
+                        "size": size, "spacing": spacing}})  # fmt: skip
+                answer["slides"].append({"number": number, "shapes": shapes})
+            answers.append(answer)
+        return answers
+
+
+class StubModel:
+    def __init__(self, options):
+        self.options, self.asked = options, []
+
+    def chat(self, messages, **kw):
+        lines = json.loads(messages[-1]["content"])["lines"]
+        self.asked.append(lines)
+        return {
+            "content": json.dumps(
+                {"results": [{"id": line["id"], "options": self.options} for line in lines]}
+            )
+        }
+
+
+class FitRunTests(FitWorkbenchCase):
+    def setUp(self):
+        super().setUp()
+        from dayframe.translate.workbench import ai_actor
+
+        # A long line in a box with a shape right below it.
+        self.wb.approve(
+            self.line["id"], base_revision=self.wb.rows(self.pid, document_id=self.doc)[0]["revision"],
+            target="Mina picked up the legendary Flame Sword from the ground and laughed out loud with joy.",
+        )  # fmt: skip
+        self.ai = self.wb.acting_as(ai_actor("stub"))
+        self.office = FakePowerPoint()
+
+    def fit(self, **kw):
+        from dayframe.integrations import fitting
+
+        return fitting.fit_document(
+            self.ai, self.doc, office=self.office, pictures_dir=self.root / "pictures", **kw
+        )
+
+    def test_layout_steps_fix_it_and_wait_for_review(self):
+        summary = self.fit(client=None)
+        self.assertEqual([c["key"] for c in summary["before"]], ["S1.sh%d" % self.shape])
+        self.assertEqual(summary["left"], [])
+        rows = self.wb.fit_changes(self.doc)
+        self.assertEqual([r["kind"] for r in rows], ["spacing", "box"])
+        self.assertEqual(rows[0]["place"], {"group": "S00001", "label": "Slide 1", "slide": 1})
+        self.assertTrue(all(r["actor"] == "ai:stub" for r in rows))
+        run = self.wb.fit_run(self.doc)
+        self.assertEqual(run["status"], "done")
+        pictures = summary["pictures"]["S00001"]
+        self.assertEqual(pictures["label"], "Slide 1")
+        folder = self.root / "pictures" / str(run["id"])
+        self.assertEqual((folder / pictures["before"]).read_bytes(), b"PNG-1")
+        self.assertEqual((folder / pictures["after"]).read_bytes(), b"PNG-1")
+        # The before picture is of the document without the run's changes, drawn in the same session.
+        last = self.office.calls[-1]
+        self.assertEqual(len(last), 2)
+        self.assertEqual(last[1]["measure"], False)
+        # Nothing reaches the export until the owner accepts.
+        out, _name = self.wb.export_bytes(self.doc)
+        self.assertEqual(self.shape_rect(out), (144.0, 57.6))
+        self.wb.accept_fit([r["id"] for r in rows])
+        out, _name = self.wb.export_bytes(self.doc)
+        self.assertGreater(self.shape_rect(out)[1], 57.6)
+
+    def test_shorter_wording_keeps_the_least_shortened_that_fits(self):
+        self.wb.set_fit_limits(self.pid, {"kinds": ["wording"]})
+        model = StubModel([
+            "Mina picked up the legendary Flame Sword from the ground and laughed.",
+            "Mina took the Flame Sword and laughed.",
+            "Mina took it.",
+        ])  # fmt: skip
+        summary = self.fit(client=model)
+        (brief,) = model.asked[0]
+        self.assertEqual(brief["id"], self.line["id"])
+        self.assertLess(brief["max_characters"], len(brief["translation"]))
+        (row,) = self.wb.fit_changes(self.doc)
+        self.assertEqual(row["kind"], "wording")
+        self.assertEqual(row["change"]["values"]["target"], "Mina took the Flame Sword and laughed.")
+        proposal = self.wb.list_proposals(self.pid, kind="translation")[0]
+        self.assertEqual(proposal["id"], row["proposal_id"])
+        self.assertEqual(proposal["author"], "ai:stub")
+        self.assertEqual(summary["wording"], 1)
+        self.assertEqual(summary["left"], [])
+        self.wb.accept_fit([row["id"]])
+        self.assertEqual(
+            self.wb.rows(self.pid, document_id=self.doc)[0]["target"],
+            "Mina took the Flame Sword and laughed.",
+        )
+
+    def test_without_the_ai_what_is_left_is_reported(self):
+        self.wb.set_fit_limits(self.pid, {"kinds": ["wording"]})
+        summary = self.fit(client=None)
+        self.assertEqual(summary["no_ai"], 1)
+        self.assertEqual([c["key"] for c in summary["left"]], ["S1.sh%d" % self.shape])
+        self.assertEqual(self.wb.fit_changes(self.doc), [])
+
+    def test_a_model_error_keeps_the_layout_changes(self):
+        from dayframe.integrations import llm
+
+        class Broken:
+            def chat(self, messages, **kw):
+                raise llm.LocalModelError("The local AI is not running.")
+
+        self.wb.set_fit_limits(self.pid, {"kinds": ["spacing", "wording"]})
+        summary = self.fit(client=Broken())
+        self.assertEqual(summary["error"], "The local AI is not running.")
+        self.assertEqual(summary["no_ai"], 1)
+        self.assertEqual([r["kind"] for r in self.wb.fit_changes(self.doc)], ["spacing"])
+        self.assertEqual(self.wb.fit_run(self.doc)["status"], "done")
+
+    def test_a_stopped_run_keeps_what_it_found(self):
+        summary = self.fit(client=None, cancelled=lambda: True)
+        self.assertEqual(self.wb.fit_run(self.doc)["status"], "stopped")
+        self.assertNotIn("pictures", summary)
+
+    def test_reply_options(self):
+        from dayframe.integrations import fitting
+
+        text = '<think>hm</think>```json\n{"results": [{"id": "4", "options": ["a", " ", "b", "c", "d"]}, {"id": "x"}]}\n```'
+        self.assertEqual(fitting.reply_options(text), {4: ["a", "b", "c"]})
+        self.assertEqual(
+            fitting.reply_options('{"results": [{"id": 2, "options": "short"}]}'), {2: ["short"]}
+        )
+        self.assertEqual(fitting.reply_options("no"), {})

@@ -89,12 +89,19 @@ def pptx_containers(
             others = [r for k, r in drawn.items() if k != sid]
             where = {"slide": number, "shape": sid}
             key = "S%d.sh%d" % (number, sid)
+            # What the ladder needs to move or grow it: the other shapes, and whether it is a
+            # shape of the slide itself (a group's members are placed inside the group).
+            place = {
+                "slide": [slide_w, slide_h],
+                "others": others,
+                "top": stored is None or (number, sid) in stored,
+            }
             if shape["kind"] == "table":
                 saved = (stored or {}).get((number, sid), rect)
                 avail, by = _room_below(saved, others, slide_h, limits.gap)
                 c = Container(
                     key, "pptx", "table", where, segs, rect=saved, room=(saved[2], avail), need=(rect[2], rect[3]),
-                    extra={"cells": shape.get("cells") or [], "slide": [slide_w, slide_h]},
+                    extra={"cells": shape.get("cells") or [], **place},
                 )  # fmt: skip
                 sizes = [cell.get("size") for cell in c.extra["cells"] if cell.get("size")]
                 c.size = max(sizes) if sizes else None
@@ -116,7 +123,7 @@ def pptx_containers(
             c = Container(
                 key, "pptx", kind, where, segs, rect=rect, room=room, need=(need_w, need_h),
                 size=frame.get("size"), lines=int(frame.get("lines") or 0), margins=(ml, mt, mr, mb),
-                spacing=frame.get("spacing"), wrap=wrap, extra={"slide": [slide_w, slide_h]},
+                spacing=frame.get("spacing"), wrap=wrap, extra=dict(place),
             )  # fmt: skip
             scale = font_scale(room[1], need_h, wrap)
             if not wrap and need_w > room[0]:
@@ -209,6 +216,7 @@ def docx_containers(
     original_pages: int | None = None,
 ) -> list[Container]:
     tol, out = limits.tolerance, []
+    pages = {m.get("name"): int(m.get("page") or 0) for m in answer.get("marks") or ()}
     boxed: set[str] = set()
     for box in answer.get("boxes") or ():
         names = [n for n in box.get("marks") or () if n in marks]
@@ -222,7 +230,7 @@ def docx_containers(
         key = marks[names[0]]["container"]
         c = Container(
             key, "docx", "textbox", {"box": key, "name": box.get("name")}, segs, rect=rect, room=room,
-            need=room, size=box.get("size"), margins=(ml, mt, mr, mb),
+            need=room, size=box.get("size"), margins=(ml, mt, mr, mb), extra={"page": pages.get(names[0], 0)},
         )  # fmt: skip
         if box.get("over"):
             need_h = float(box.get("need") or rect[3]) - mt - mb
@@ -246,6 +254,7 @@ def docx_containers(
         c = Container(
             key, "docx", "row", {"cell": key}, segs, room=(width, height), need=(width, need),
             size=found[0].get("size"), lines=sum(int(m.get("lines") or 1) for m in found),
+            extra={"page": int(found[0].get("page") or 0)},
         )  # fmt: skip
         if need > height + tol:
             c.problem, c.scale = "cut", font_scale(height, need)
