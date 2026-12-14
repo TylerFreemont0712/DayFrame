@@ -1,9 +1,12 @@
 """Drafts by the local AI for the translation workbench (D-132).
 
-The lines the deterministic fill could not translate go to the local model a few at a time. Each
-line's brief comes from the workbench: its speaker and kind, the lines around it, the glossary's
-targets (and forms not to use), the closest memory matches, placeholders to keep and a length
-limit, with the project's style guide. The model replies with JSON; every usable target is
+The lines the deterministic fill could not translate go to the local model a few at a time, a
+scene at a time (D-139): a batch never mixes scenes, and it carries its whole scene (the slide,
+cut, sheet or script scene) with each line's speaker and the translations already made, and the
+speakers' profiles. Each line's brief comes from the workbench: its speaker and kind, the
+glossary's targets (and forms not to use), the closest memory matches, placeholders to keep, a
+length limit and, on a slide, in a Word text box or an Excel cell, the room it has there, with the
+project's style guide. The model replies with JSON; every usable target is
 submitted as a proposal by `ai:<model>`, QA-checked and scored by the workbench, and waits in the
 Proposals inbox. Nothing is approved here, and the workbench refuses AI authors that try.
 
@@ -17,16 +20,21 @@ import json
 import re
 
 from ..translate.errors import ConflictError, TranslateError
+from ..translate.fit.room import Rooms
 from . import llm
 
 BATCH = 6
 MAX_LINES = 500
-MAX_TOKENS = 4096
+# Room for the answer after the thinking: LLMLauncher's thinking models stop thinking at 4096 tokens.
+MAX_TOKENS = 8192
 DRAFT_TIMEOUT = 600
 TEMPERATURE = 0.2
 MEMORY_FLOOR = 60
 MAX_TERMS = 12
 MAX_MATCHES = 2
+SCENE_LINES = 40  # the most of a scene a batch shows
+SCENE_TEXT = 300  # characters of each of its lines
+ROOM_FORMATS = ("pptx", "docx", "xlsx")
 DOMAINS = {"game": "video games", "business": "business documents"}
 DIRECTIONS = {"ja>en": "Japanese into English", "en>ja": "English into Japanese"}
 SYSTEM = (
@@ -35,7 +43,11 @@ SYSTEM = (
     "exactly: use the glossary's targets and never the forms it marks as not to use, keep every "
     "placeholder and tag exactly as written, stay within the length limit, and match the speaker "
     "and tone; a speaker_profile says how that character talks. Use the memory matches and the "
-    "phrases the owner has used before as references, not as answers to copy. Reply with one JSON "
+    "phrases the owner has used before as references, not as answers to copy. A scene, when given, "
+    "is every line of the slide or script scene the lines belong to, in order, with the "
+    "translations already made: translate so the scene reads as one, consistent in its terms and "
+    "in each speaker's voice. A line's room is the space it has on the page (lines, and characters "
+    "a line); keep within it when you can without losing meaning. Reply with one JSON "
     'object only: {{"results": [{{"id": <line id>, "target": "<translation>", "note": "<optional '
     'doubt>"}}]}}, with one result for every line.'
 )
@@ -147,11 +159,12 @@ def reply_items(text):
     return found
 
 
-def ask(client, system, briefs):
+def ask(client, system, briefs, scene=None):
     """The model's usable results for one batch, asking once more after an unusable reply."""
+    request = {"scene": scene, "lines": briefs} if scene else {"lines": briefs}
     messages = [
         {"role": "system", "content": system},
-        {"role": "user", "content": json.dumps({"lines": briefs}, ensure_ascii=False, indent=1)},
+        {"role": "user", "content": json.dumps(request, ensure_ascii=False, indent=1)},
     ]
     for _ in range(2):
         answer = client.chat(messages, temperature=TEMPERATURE, max_tokens=MAX_TOKENS, timeout=DRAFT_TIMEOUT)
@@ -163,6 +176,83 @@ def ask(client, system, briefs):
             {"role": "user", "content": RETRY},
         ]
     return {}
+
+
+def scene_batches(wb, segment_ids, size=BATCH):
+    """The lines in batches of at most ``size`` that keep to one scene, in document and scene
+    order: [(document id, scene label, [line ids])]."""
+    wanted, by_document = set(segment_ids), {}
+    for sid in segment_ids:
+        by_document.setdefault(wb.get_segment(sid)["document_id"], []).append(sid)
+    batches = []
+    for document_id, ids in by_document.items():
+        placed = set()
+        for scene in wb.scenes(document_id):
+            chosen = [i for i in scene["ids"] if i in wanted]
+            placed.update(chosen)
+            batches += [
+                (document_id, scene["label"], chosen[k : k + size]) for k in range(0, len(chosen), size)
+            ]
+        rest = [i for i in ids if i not in placed]
+        batches += [(document_id, "", rest[k : k + size]) for k in range(0, len(rest), size)]
+    return batches
+
+
+def scene_block(wb, document_id, label, batch_ids):
+    """The scene a batch belongs to, for the model: its label and lines (id, speaker, source and
+    the translation so far), at most SCENE_LINES of them round the batch."""
+    if not label:
+        return None
+    lines = wb.scene_lines(document_id, batch_ids[0])["lines"]
+    if len(lines) > SCENE_LINES:
+        at = next((k for k, line in enumerate(lines) if line["id"] == batch_ids[0]), 0)
+        start = max(0, min(at - SCENE_LINES // 3, len(lines) - SCENE_LINES))
+        lines = lines[start : start + SCENE_LINES]
+    shown = []
+    for line in lines:
+        item = {"id": line["id"], "source": " ".join((line["source"] or "").split())[:SCENE_TEXT]}
+        if line.get("speaker"):
+            item["speaker"] = line["speaker"]
+        if line.get("target"):
+            item["translation"] = line["target"][:SCENE_TEXT]
+        shown.append(item)
+    return {"label": label, "lines": shown}
+
+
+def with_scene(briefs, scene):
+    """Briefs for a batch shown with its scene: the scene replaces each line's neighbours, and
+    each speaker's profile is given once, with the scene."""
+    if scene is None:
+        return briefs
+    speakers = {}
+    for brief in briefs:
+        brief.pop("before", None)
+        brief.pop("after", None)
+        profile = brief.pop("speaker_profile", None)
+        if profile and brief.get("speaker"):
+            speakers[brief["speaker"]] = profile
+    if speakers:
+        scene["speakers"] = speakers
+    return briefs
+
+
+class RoomFinder:
+    """Each line's room in its document, reading each document's file once."""
+
+    def __init__(self, wb):
+        self.wb, self.rooms = wb, {}
+
+    def __call__(self, segment):
+        if segment.get("format") not in ROOM_FORMATS:
+            return None
+        key = (segment["document_id"], segment["target_lang"])
+        if key not in self.rooms:
+            try:
+                content, profile, _name, _targets = self.wb.export_targets(segment["document_id"])
+            except TranslateError:
+                content, profile = None, {}
+            self.rooms[key] = Rooms(content, profile, segment["target_lang"])
+        return self.rooms[key].get(segment)
 
 
 def todo(wb, project_id, *, document_id=None, segment_ids=None, limit=MAX_LINES):
@@ -203,21 +293,28 @@ def draft(wb, client, project_id, segment_ids, *, kit="business", cancelled=lamb
     style = wb.get_project(project_id)["config"].style_guide
     result = {"lines": len(segment_ids), "proposed": 0, "refused": 0, "unusable": 0, "changed": 0}
     result.update(reasons=[], stopped=False, error="")
-    for start in range(0, len(segment_ids), BATCH):
+    room_of, done = RoomFinder(wb), 0
+    for document_id, label, chunk in scene_batches(wb, segment_ids):
         if cancelled():
             result["stopped"] = True
             break
-        chunk = segment_ids[start : start + BATCH]
         bundles = {sid: wb.bundle(sid, neighbours=2) for sid in chunk}
+        briefs = []
+        for bundle in bundles.values():
+            brief = line_brief(bundle)
+            room = room_of(bundle["segment"])
+            if room:
+                brief["room"] = room
+            briefs.append(brief)
+        scene = scene_block(wb, document_id, label, chunk)
+        briefs = with_scene(briefs, scene)
         # A project may hold both directions: each line's own source language decides.
         directions = {
             b["segment"]["source_lang"] + ">" + b["segment"]["target_lang"] for b in bundles.values()
         }
         direction = directions.pop() if len(directions) == 1 else ""
         try:
-            found = ask(
-                client, system_message(direction, kit, style), [line_brief(b) for b in bundles.values()]
-            )
+            found = ask(client, system_message(direction, kit, style), briefs, scene)
         except llm.Aborted:
             result["stopped"] = True
             break
@@ -239,8 +336,9 @@ def draft(wb, client, project_id, segment_ids, *, kit="business", cancelled=lamb
             except TranslateError as exc:
                 result["refused"] += 1
                 result["reasons"].append(str(exc))
+        done += len(chunk)
         if progress:
-            progress(min(start + BATCH, len(segment_ids)), len(segment_ids))
+            progress(done, len(segment_ids))
         if cancelled():
             result["stopped"] = True
             break

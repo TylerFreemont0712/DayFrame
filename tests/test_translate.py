@@ -324,6 +324,41 @@ class DraftTests(unittest.TestCase):
         self.assertEqual((lines, waiting), ([self.rows["b"]["id"]], 2))
         self.assertIn("drafted 2 lines", DR.summary(result))
 
+    def test_batches_keep_to_scenes_and_carry_them(self):
+        script = (
+            "key,speaker,ja,en\n"
+            "s1.001,ミナ,港に着いた。,\n"
+            "s1.002,カイ,遅かったな。,\n"
+            "s2.001,ミナ,勇者はどこ？,\n"
+            "s2.002,カイ,船の上だ。,\n"
+            "s2.003,ミナ,行こう。,\n"
+        )
+        doc = self.wb.import_bytes(self.project, script.encode("utf-8"), "script.csv")["document"]["id"]
+        rows = {r["key"]: r for r in self.wb.rows(self.project, document_id=doc)}
+        self.wb.approve(rows["s2.002"]["id"], base_revision=rows["s2.002"]["revision"], target="On the ship.")
+        self.wb.create_profile(self.project, name="ミナ", register="casual", first_person="あたし")
+        lines, _ = DR.todo(self.wb, self.project, document_id=doc)
+        self.assertEqual(len(lines), 4)
+        batches = DR.scene_batches(self.wb, lines)
+        self.assertEqual([(label, len(ids)) for _doc, label, ids in batches], [("s1", 2), ("s2", 2)])
+        model = StubModel()
+        result = DR.draft(self.ai, model, self.project, lines, kit="game")
+        self.assertEqual(result["proposed"], 4)
+        # One request a scene, though one batch could hold every line.
+        self.assertEqual(len(model.requests), 2)
+        second = json.loads(model.requests[1][1]["content"])
+        scene = second["scene"]
+        self.assertEqual(
+            [line["source"] for line in scene["lines"]], ["勇者はどこ？", "船の上だ。", "行こう。"]
+        )
+        self.assertEqual(scene["lines"][1], {"id": rows["s2.002"]["id"], "source": "船の上だ。", "speaker": "カイ",
+                                             "translation": "On the ship."})  # fmt: skip
+        self.assertEqual(scene["speakers"]["ミナ"]["register"], "casual")
+        for brief in second["lines"]:
+            self.assertNotIn("before", brief)
+            self.assertNotIn("speaker_profile", brief)
+        self.assertIn("A scene, when given", model.requests[1][0]["content"])
+
     def test_stopping_and_model_errors(self):
         lines, _ = DR.todo(self.wb, self.project, document_id=self.doc)
         stop = threading.Event()

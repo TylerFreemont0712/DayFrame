@@ -23,7 +23,7 @@ from . import drafts, llm, officefit
 
 ROUNDS = 4
 OPTIONS = 3
-BATCH = 6
+BATCH = 3  # lines a request: thinking models weigh each version at length
 MAX_WORDING = 80
 MAX_PICTURES = 24
 SYSTEM = (
@@ -33,7 +33,9 @@ SYSTEM = (
     "the most shortened, each within max_characters. Keep the meaning and everything that matters; "
     "drop filler, repetition and words the reader can do without. Use the glossary's targets and "
     "never the forms it marks as not to use, keep every placeholder and tag exactly as written, and "
-    "keep the speaker's voice. Use the scene's other lines to understand the line. Reply with one "
+    "keep the speaker's voice. max_characters is a guide: Office measures the layout afterwards, "
+    "so do not count letters one by one. A scene, when given, is every line of the slide or script scene "
+    "the lines belong to: keep the shortened lines consistent with it. Reply with one "
     'JSON object only: {"results": [{"id": <line id>, "options": ["<shorter>", "<shorter still>"]}]}.'
 )
 RETRY = (
@@ -175,26 +177,30 @@ def wording_brief(wb, segment_id, current, budget):
 
 
 def shorten(wb, client, requests, texts, by_id, cancelled=lambda: False):
-    """Ask the local AI for shorter versions: {line id: [options, least shortened first]}."""
-    briefs = []
+    """Ask the local AI for shorter versions, a scene at a time: {line id: [options, least
+    shortened first]}."""
+    budgets = {}
     for request in requests:
         for sid in request["segments"]:
             current = texts.get(sid) or (by_id.get(sid) or {}).get("target")
-            if not current:
-                continue
-            budget = max(1, int(len(current) * request["share"]))
-            if budget >= len(current):
-                continue
-            briefs.append(wording_brief(wb, sid, current, budget))
-    briefs = briefs[:MAX_WORDING]
+            budget = max(1, int(len(current or "") * request["share"]))
+            if current and budget < len(current):
+                budgets[sid] = (current, budget)
+    wanted = [sid for sid in budgets][:MAX_WORDING]
     found = {}
-    for start in range(0, len(briefs), BATCH):
+    for document_id, label, chunk in drafts.scene_batches(wb, wanted, BATCH):
         if cancelled():
             raise Stopped()
-        chunk = briefs[start : start + BATCH]
+        briefs = [wording_brief(wb, sid, *budgets[sid]) for sid in chunk]
+        scene = drafts.scene_block(wb, document_id, label, chunk)
+        if scene is not None:
+            for line in scene["lines"]:  # the scene as it reads with the run's changes so far
+                if line["id"] in texts:
+                    line["translation"] = texts[line["id"]]
+        request = {"scene": scene, "lines": drafts.with_scene(briefs, scene)} if scene else {"lines": briefs}
         messages = [
             {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": json.dumps({"lines": chunk}, ensure_ascii=False, indent=1)},
+            {"role": "user", "content": json.dumps(request, ensure_ascii=False, indent=1)},
         ]
         for _ in range(2):
             answer = client.chat(
@@ -205,7 +211,7 @@ def shorten(wb, client, requests, texts, by_id, cancelled=lambda: False):
             )
             got = reply_options(answer["content"])
             if got:
-                found.update({k: v for k, v in got.items() if k in {b["id"] for b in chunk}})
+                found.update({k: v for k, v in got.items() if k in set(chunk)})
                 break
             messages += [
                 {"role": "assistant", "content": (answer["content"] or "")[:4000]},

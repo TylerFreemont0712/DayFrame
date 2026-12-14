@@ -614,6 +614,70 @@ class LadderTests(unittest.TestCase):
         self.assertTrue(prior["S1.sh3"]["spacing"])
 
 
+class RoomTests(unittest.TestCase):
+    def test_slide_shapes(self):
+        from pptx import Presentation
+        from pptx.enum.text import MSO_AUTO_SIZE
+        from pptx.util import Pt
+
+        from dayframe.translate.fit.room import Rooms
+
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        fixed = slide.shapes.add_textbox(Pt(36), Pt(144), Pt(216), Pt(57.6))
+        fixed.text_frame.auto_size = MSO_AUTO_SIZE.NONE
+        fixed.text_frame.text = "炎の剣を拾った。"
+        fixed.text_frame.paragraphs[0].runs[0].font.size = Pt(20)
+        fixed.text_frame.add_paragraph().text = "笑った。"
+        grows = slide.shapes.add_textbox(Pt(36), Pt(300), Pt(400), Pt(30))
+        grows.text_frame.auto_size = MSO_AUTO_SIZE.SHAPE_TO_FIT_TEXT
+        grows.text_frame.text = "港町の朝。"
+        out = io.BytesIO()
+        prs.save(out)
+        rooms = Rooms(out.getvalue(), {"format": "pptx"}, "en")
+        here = {"locator": {"slide": 1, "shape": fixed.shape_id, "para": 1}}
+        # 216 pt less 0.1 inch each side, at 20 pt and half an em a letter; 57.6 pt less the
+        # insets, at 24 pt a line.
+        self.assertEqual(rooms.get(here), {"characters_per_line": 20, "lines": 2, "shared_with": 1})
+        room = rooms.get({"locator": {"slide": 1, "shape": grows.shape_id, "para": 1}})
+        self.assertNotIn("lines", room)
+        self.assertIn("grows", room["note"])
+        self.assertEqual(Rooms(out.getvalue(), {"format": "pptx"}, "ja").get(here)["characters_per_line"], 10)
+        self.assertIsNone(rooms.get({"locator": {"slide": 1, "shape": fixed.shape_id, "notes": True}}))
+        self.assertIsNone(rooms.get({"locator": {"slide": 1, "shape": 99}}))
+
+    def test_word_text_box_and_excel_cell(self):
+        import openpyxl
+        from openpyxl.styles import Alignment
+
+        from dayframe.translate.fit.room import Rooms
+        from dayframe.translate.formats import registry
+
+        data = word_with_box_and_row()
+        found = registry.extract_document(data, "page.docx", None, "ja")
+        segments = {s.key: s for s in found.segments}
+        rooms = Rooms(data, found.profile, "en")
+        box = rooms.get({"locator": segments["TB1P1"].locator})
+        self.assertEqual(box["note"], "a text box")
+        self.assertGreaterEqual(box["lines"], 1)
+        self.assertIsNone(rooms.get({"locator": segments["T1R1C2P1"].locator}))  # a cell grows
+        book = openpyxl.Workbook()
+        sheet = book.active
+        sheet.title = "Items"
+        sheet.append(["ID", "Japanese", "English"])
+        sheet.append(["a1", "炎の剣", None])
+        sheet.column_dimensions["C"].width = 30
+        sheet["C2"].alignment = Alignment(wrap_text=True)
+        sheet.row_dimensions[2].height = 45
+        out = io.BytesIO()
+        book.save(out)
+        found = registry.extract_document(out.getvalue(), "sheet.xlsx", None, "ja")
+        rooms = Rooms(out.getvalue(), found.profile, "en")
+        self.assertEqual(
+            rooms.get({"locator": found.segments[0].locator}), {"characters_per_line": 30, "lines": 3}
+        )
+
+
 class FakePowerPoint:
     """Measures a deck the way PowerPoint would, roughly: half an em per character, lines 1.2
     times the font size. Enough for the run's loop; pictures are a few bytes."""
@@ -774,6 +838,22 @@ class FitRunTests(FitWorkbenchCase):
         summary = self.fit(client=None, cancelled=lambda: True)
         self.assertEqual(self.wb.fit_run(self.doc)["status"], "stopped")
         self.assertNotIn("pictures", summary)
+
+    def test_a_draft_brief_has_the_room_of_its_shape(self):
+        from dayframe.integrations import drafts
+
+        bundle = self.wb.bundle(self.line["id"])
+        room = drafts.RoomFinder(self.wb)(bundle["segment"])
+        # A new text box grows with its text: 216 pt less its insets at 18 pt, and no line limit.
+        self.assertEqual(room["characters_per_line"], 22)
+        self.assertNotIn("lines", room)
+
+    def test_shortening_sees_the_scene(self):
+        self.wb.set_fit_limits(self.pid, {"kinds": ["wording"]})
+        model = StubModel(["Mina took the Flame Sword and laughed."])
+        self.fit(client=model)
+        self.assertEqual(model.asked[0][0]["id"], self.line["id"])
+        self.assertNotIn("before", model.asked[0][0])
 
     def test_reply_options(self):
         from dayframe.integrations import fitting
