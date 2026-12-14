@@ -36,6 +36,7 @@ from .assistant import AssistantPage
 from .translate import TranslatePage
 from .translate_drafts import TranslateDrafts
 from .translate_editor import TranslateEditor
+from .translate_preview import TranslatePreview
 from .translate_library import TranslateLibrary
 from .translate_review import TranslateReview
 from .workcodes import WorkCodesMixin
@@ -65,6 +66,7 @@ class DayFrame(
     TranslatePage,
     TranslateEditor,
     TranslateDrafts,
+    TranslatePreview,
     TranslateReview,
     TranslateLibrary,
     AssistantPage,

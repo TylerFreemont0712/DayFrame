@@ -70,10 +70,12 @@ _JA_PUNCT: Final = re.compile(r"[。、「」『』！？（）：；～【】�
 _LATIN_WORD: Final = re.compile(r"[A-Za-z][A-Za-z'’\-]*")
 _JP_CHAR = r"[぀-ヿ一-鿿㐀-䶿々〆]"
 _JP_SPACE: Final = re.compile(rf"{_JP_CHAR} +{_JP_CHAR}")
-_KINSOKU_START: Final = frozenset(
+# Kinsoku shori: characters a line may not start with, and ones it may not end with (also used
+# by the editor's preview to break lines the way a game or subtitle renderer does).
+KINSOKU_START: Final = frozenset(
     "、。，．・：；？！゛゜ヽヾゝゞ々ー）］｝」』〕〉》】ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ!?),.]}"
 )
-_KINSOKU_END: Final = frozenset("（［｛「『〔〈《【([{")
+KINSOKU_END: Final = frozenset("（［｛「『〔〈《【([{")
 
 
 @dataclass(frozen=True, slots=True)
@@ -346,12 +348,12 @@ def _check_style(inp: QAInput, tgt_masked: str) -> list[QAIssue]:
             lines = target.split("\n")
             pos = 0
             for idx, line in enumerate(lines):
-                if idx > 0 and line[:1] in _KINSOKU_START:
+                if idx > 0 and line[:1] in KINSOKU_START:
                     issues.append(
                         QAIssue("kinsoku", "warning", f"Line starts with {line[0]!r} (kinsoku)", pos, pos + 1)
                     )
                     break
-                if idx < len(lines) - 1 and line[-1:] in _KINSOKU_END:
+                if idx < len(lines) - 1 and line[-1:] in KINSOKU_END:
                     issues.append(
                         QAIssue(
                             "kinsoku",

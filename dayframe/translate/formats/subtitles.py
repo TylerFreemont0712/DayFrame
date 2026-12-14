@@ -68,6 +68,12 @@ def _split(text: str) -> tuple[list[str], str]:
     return text.replace("\r\n", "\n").split("\n"), newline
 
 
+def cue_times(data: bytes) -> dict[int, tuple[float, float]]:
+    """Each cue's (start, end) in seconds by its 1-based position, for the editor's preview."""
+    lines, _nl = _split(decode_bytes(data).text.lstrip("\ufeff"))
+    return {cue.index: (_seconds(cue.start), _seconds(cue.end)) for cue in _cues(lines)}
+
+
 def extract(data: bytes, filename: str, profile: FormatProfile, source_lang: str) -> ExtractResult:
     decoded = decode_bytes(data)
     lines, _nl = _split(decoded.text.lstrip("﻿"))
