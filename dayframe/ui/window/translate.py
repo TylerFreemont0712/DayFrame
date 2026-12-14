@@ -1,39 +1,45 @@
-"""Translate page (D-096): translation jobs, worked on with LocForge.
+"""Translate page (D-096, D-130–D-137): translation jobs and the translation workbench.
 
 A job is a ticket of kind Translation (core/translation.py). New files are read in a worker to
 suggest the direction, size and document type; the owner confirms them in JobIntakeDialog, and
-each job, its source file and its work block are saved in one transaction. LocForge stays a
-separate program: its JSON command line runs in a worker (integrations/locforge.py), and the
-job records the LocForge project, document and progress, so every device sees where it stands.
-Lines are edited in LocForge's own window.
+each job, its source file and its work block are saved in one transaction. Importing a job puts
+its file into the account's translation workbench (integrations/workbench.py, dayframe/translate),
+a database of its own on this device, and fills it from memory, terms and rules; the job records
+its document and progress, so every device sees where it stands.
+
+The page has inner tabs. Jobs lives here with the page itself (tabs, the Ctrl+K palette, moving
+LocForge's work in, the queue of slow workbench tasks); the Editor, the review tabs (Proposals,
+Learn, Stats) and the library tabs (Termbase, Memory, Rules) are mixins of their own.
 """
 
 from __future__ import annotations
 
-import shutil
-import tempfile
-import threading
+import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
-    QLabel,
     QDialog,
     QFileDialog,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMenu,
     QProgressBar,
     QSpinBox,
     QSplitter,
+    QTabBar,
+    QVBoxLayout,
 )
 
 from ...core import domain as D
 from ...core import kinds as K
 from ...core import translation as TR
-from ...integrations import drafts as DR
-from ...integrations import locforge as LF
+from ...integrations import workbench as W
+from ...translate.errors import TranslateError
 from ..code_dialogs import confirm
 from ..details_form import DetailsForm
 from ..theme import icon
@@ -42,10 +48,10 @@ from ..views.files import FileList
 from ..views.jobs import JobList, job_state
 from ..widgets import button, combo, error, fit_combo_width, label, panel, row, scroll
 
-CHECK_EVERY = 60
+TABS = ("Jobs", "Editor", "Proposals", "Termbase", "Memory", "Rules", "Learn", "Stats")
 PROGRESS_EVERY = 60
 MAX_INTAKE = 20
-FILE_FILTER = "Files LocForge reads (" + " ".join("*" + s for s in TR.SUPPORTED) + ");;All files (*)"
+FILE_FILTER = "Files the workbench reads (" + " ".join("*" + s for s in TR.SUPPORTED) + ");;All files (*)"
 EDIT_KIND = K.Kind(
     TR.KIND,
     "Translation",
@@ -53,11 +59,15 @@ EDIT_KIND = K.Kind(
 )
 INTRO = (
     "Drop the files you are asked to translate on the list, or choose New job. DayFrame reads each "
-    "file to suggest its direction, document type and size, finds the client's LocForge project and "
-    "plans time before the deadline. You confirm all of it before anything is saved.\n\n"
-    "Sending a job imports its file into LocForge and runs Translate (memory, glossary and rules). "
-    "Edit the lines in LocForge's own window; DayFrame keeps the progress, the QA result and the "
-    "exported files with the job."
+    "file to suggest its direction, document type and size, finds the client's translation project "
+    "and plans time before the deadline. You confirm all of it before anything is saved.\n\n"
+    "Importing a job reads its file into the workbench and fills what it can from memory, terms and "
+    "rules. Work on the lines in the Editor tab; the job keeps the progress, the QA result and the "
+    "exported files."
+)
+LINUX_NOTICE = (
+    "The translation workbench runs on Windows for now (D-134). Translation jobs still show on "
+    "Tickets and the calendar here, with their progress from your Windows computer."
 )
 
 
@@ -65,193 +75,414 @@ def plural(count, word):
     return "%d %s%s" % (count, word, "" if count == 1 else "s")
 
 
-def analyse_file(path, lf=None):
-    """What DayFrame can tell about a file before it becomes a job. Runs in a worker."""
-    path = Path(path)
-    sample = LF.sample_text(path)
-    texts, segments = [], 0
-    if lf is not None:
-        try:
-            preview = lf.preview(path)
-            texts, segments = preview["texts"], preview["count"]
-        except LF.LocForgeError:
-            pass  # The file's own text still gives the direction and size.
-    direction = TR.detect_direction([sample]) or TR.detect_direction(texts)
-    characters = TR.source_characters(texts) or TR.source_characters([sample])
-    note = ""
-    if not direction or not characters:
-        note = "DayFrame could not read the text of " + path.name + ": check its direction and size."
-    return {
-        "path": str(path),
-        "name": path.name,
-        "title": path.stem,
-        "direction": direction,
-        "document_type": TR.guess_type(path.name),
-        "characters": characters,
-        "segments": segments,
-        "note": note,
-    }
-
-
 class TranslatePage:
+    translate_tab = "Jobs"
     translate_job = None
     translate_filter = "open"
-    locforge_status = None
-    locforge_checked = 0.0
-    locforge_checking = False
     translate_progress_at = 0.0
-    translate_progress_busy = False
-    locforge_busy = False
+    workbench_busy = False
     draft_run = None
+    _workbench = None
+    _workbench_for = None
 
     @property
     def translate_running(self):
-        """Job id -> what LocForge is doing for it, while a worker runs."""
+        """Job id -> what the workbench is doing for it, while a worker runs."""
         running = self.__dict__.get("_translate_running")
         if running is None:
             running = self.__dict__["_translate_running"] = {}
         return running
 
     def reset_translate(self):
-        """Forget page state on log out; running workers check the account when they finish."""
-        self.translate_job = None
-        self.locforge_status = None
-        self.locforge_checked = 0.0
-        self.translate_progress_at = 0.0
-        self.translate_running.clear()
-        self.__dict__.setdefault("_locforge_queue", []).clear()
+        """Forget the signed-in account's workbench state (logging out)."""
         self.stop_draft(quiet=True)
+        self.translate_running.clear()
+        self.__dict__.setdefault("_workbench_queue", []).clear()
+        self.translate_tab = "Jobs"
+        self.translate_job = None
+        self.translate_progress_at = 0.0
+        for name in ("translate_doc", "translate_segment", "translate_project"):
+            self.__dict__.pop(name, None)
+        self.close_workbench()
 
     def same_account(self, account):
-        return bool(self.data) and self.store.account is not None and self.data["account"]["id"] == account
+        return bool(self.data) and self.data["account"]["id"] == account
 
-    # LocForge --------------------------------------------------------------------------------
+    # The workbench -------------------------------------------------------------------------------
 
-    def locforge(self, job=None):
-        """The LocForge client; a job that was sent keeps using the workspace it was sent to."""
-        settings = self.data["settings"]
-        actor = settings["locforgeActor"] or LF.actor_for(self.data["account"]["username"])
-        workspace = settings["locforgeWorkspace"]
-        details = (job or {}).get("details") or {}
-        if details.get("locforge_document") and details.get("locforge_workspace"):
-            workspace = details["locforge_workspace"]
-        return LF.LocForge(settings["locforgeFolder"], workspace, actor)
+    @staticmethod
+    def translate_supported():
+        return sys.platform == "win32"
 
-    def check_locforge(self, force=False):
-        if self.locforge_checking:
+    def workbench(self):
+        """The signed-in account's workbench (opened on first use; created empty if new). It
+        records work under the name set in Settings > Integrations."""
+        account = self.store.account
+        if not account or not self.translate_supported():
+            return None
+        actor = self.workbench_actor()
+        key = (account["id"], actor)
+        if self._workbench is not None and self._workbench_for == key:
+            return self._workbench
+        # Workers have connections of their own, so closing this one never cuts one short.
+        self.close_workbench()
+        self._workbench = W.open_workbench(self.store.root, account, actor)
+        self._workbench_for = key
+        return self._workbench
+
+    def workbench_actor(self):
+        """The name set in Settings > Integrations, or None for human:<user name>."""
+        return (self.data or {}).get("settings", {}).get("locforgeActor") or None
+
+    def close_workbench(self):
+        if self._workbench is not None:
+            self._workbench.close()
+        self._workbench = None
+        self._workbench_for = None
+
+    def workbench_ready(self):
+        account = self.store.account
+        return bool(account) and W.has_database(self.store.root, account["id"])
+
+    def workbench_project(self):
+        """The workbench project the library and review tabs show (the first one by default)."""
+        wb = self.workbench()
+        if wb is None:
+            return None
+        projects = wb.list_projects()
+        chosen = self.__dict__.get("translate_project")
+        found = next((p for p in projects if p["id"] == chosen), None)
+        if found is None and projects:
+            found = projects[0]
+            self.__dict__["translate_project"] = found["id"]
+        return found
+
+    def choose_workbench_project(self, project_id):
+        if self.leave_editor():
+            self.__dict__["translate_project"] = project_id
+        self.refresh_page()
+
+    def project_picker(self):
+        """The project drop-down shared by the tabs that work on one project."""
+        wb = self.workbench()
+        projects = wb.list_projects() if wb else []
+        current = self.workbench_project()
+        box = combo([(p["id"], p["name"]) for p in projects], current["id"] if current else None)
+        box.setAccessibleName("Translation project")
+        fit_combo_width(box)
+        box.currentIndexChanged.connect(lambda: self.choose_workbench_project(box.currentData()))
+        return box
+
+    # The page ------------------------------------------------------------------------------------
+
+    def show_translate(self):
+        self.ensure_translate_palette()
+        if not self.translate_supported():
+            note = label(LINUX_NOTICE, "muted")
+            note.setWordWrap(True)
+            self.work_layout.addWidget(note)
+            self.show_translate_jobs(workbench=False)
             return
-        fresh = time.time() - self.locforge_checked < CHECK_EVERY
-        if not force and fresh and self.locforge_status is not None:
-            return
-        try:
-            lf = self.locforge()
-        except ValueError as exc:
-            self.locforge_status = {"ok": False, "error": str(exc), "projects": []}
-            return
-        self.locforge_checking = True
-        account = self.data["account"]["id"]
-
-        def work():
-            try:
-                return {"ok": True, **lf.check()}
-            except Exception as exc:
-                return {"ok": False, "error": str(exc), "projects": []}
-
-        def done(status):
-            self.locforge_checking = False
-            if not self.same_account(account):
+        if not self.workbench_ready():
+            offer = self.migration_offer()
+            if offer is not None:
+                self.work_layout.addWidget(offer)
+                self.show_translate_jobs(workbench=False)
                 return
-            changed = status != self.locforge_status
-            self.locforge_status = status
-            self.locforge_checked = time.time()
-            if changed and self.page == "Translate":
+        self.refresh_progress()
+        tabs = QTabBar()
+        tabs.setObjectName("translateTabs")
+        tabs.setAccessibleName("Translate sections")
+        tabs.setDrawBase(False)
+        tabs.setExpanding(False)
+        counts = self.translate_tab_counts()
+        for name in TABS:
+            tabs.addTab(name + (" (%d)" % counts[name] if counts.get(name) else ""))
+        tabs.setCurrentIndex(TABS.index(self.translate_tab))
+        tabs.currentChanged.connect(
+            lambda index: QTimer.singleShot(0, lambda: self.set_translate_tab(TABS[index]))
+        )
+        palette = button("", self.open_translate_palette, "search")
+        palette.setToolTip("Go to a tab, a job, a document or a command (Ctrl+K)")
+        palette.setAccessibleName("Translate commands")
+        self.work_layout.addWidget(row(tabs, None, palette))
+        getattr(self, "show_translate_" + self.translate_tab.lower())()
+
+    def translate_tab_counts(self):
+        wb = self.workbench()
+        if wb is None:
+            return {}
+        try:
+            return {"Proposals": sum(wb.count_pending().values())}
+        except TranslateError:
+            return {}
+
+    def set_translate_tab(self, name, refresh=True):
+        if name == self.translate_tab or not self.leave_editor():
+            if refresh:
                 self.refresh_page()
-
-        self.run_async(work, done, guard=False)
-
-    def locforge_ready(self):
-        return bool(self.locforge_status and self.locforge_status.get("ok"))
-
-    def locforge_task(self, job_id, text, prepare):
-        """Queue LocForge work for one job; the job shows text until it is done.
-
-        LocForge runs one command at a time for DayFrame, so two jobs never create the same
-        project at once. prepare() runs on the GUI thread when the job's turn comes, so it sees
-        what the jobs before it recorded, and returns (work, done) or None to give up; work()
-        runs in a worker and done(result) records the result. LocForge writes its own database
-        and done() writes DayFrame's, so DayFrame waits for a running command before closing.
-        """
-        if job_id in self.translate_running:
-            self.toast.setText("LocForge is already working on this job.")
             return
-        queue = self.__dict__.setdefault("_locforge_queue", [])
-        queue.append((job_id, text, prepare, self.data["account"]["id"]))
-        self.translate_running[job_id] = "Waiting for LocForge…"
-        self.next_locforge_task()
-        if self.page == "Translate" and self.translate_running.get(job_id) == "Waiting for LocForge…":
+        self.translate_tab = name
+        if refresh:
             self.refresh_page()
 
-    def next_locforge_task(self):
-        queue = self.__dict__.setdefault("_locforge_queue", [])
-        while queue and not self.locforge_busy:
-            job_id, text, prepare, account = queue.pop(0)
-            if not self.same_account(account):
-                continue
+    def open_translate(self, tab):
+        """Go to a Translate tab from anywhere."""
+        if self.page != "Translate":
+            self.translate_tab = tab
+            self.navigate("Translate")
+        else:
+            self.set_translate_tab(tab)
+
+    # Ctrl+K --------------------------------------------------------------------------------------
+
+    def ensure_translate_palette(self):
+        if self.__dict__.get("_translate_palette_key") is None:
+            key = QShortcut(QKeySequence("Ctrl+K"), self)
+            key.setContext(Qt.WindowShortcut)
+            key.activated.connect(lambda: self.page == "Translate" and self.open_translate_palette())
+            self.__dict__["_translate_palette_key"] = key
+
+    def palette_entries(self):
+        """(text, glyph, action) for everything the palette offers."""
+        entries = [
+            ("Go to " + name, "arrow-right", lambda n=name: self.set_translate_tab(n)) for name in TABS
+        ]
+        entries += [
+            ("New job…", "plus", lambda: self.new_jobs()),
+            ("New job from a template…", "clone", lambda: self.new_from_template(group="Translation")),
+        ]
+        for job in TR.jobs(self.data["ticket"]):
+            entries.append(("Job: " + job["title"], "language", lambda j=job["id"]: self.palette_job(j)))
+        wb = self.workbench() if self.workbench_ready() else None
+        if wb is not None:
+            for doc in wb.document_rows():
+                text = "Document: %s · %s (%d%%)" % (doc["name"], doc["project"], doc["percent_approved"])
+                entries.append((text, "file-alt", lambda d=doc["id"]: self.open_document(d)))
+            entries += [
+                ("Fill the open document again", "magic", lambda: self.fill_document()),
+                ("Run QA on the open document", "spell-check", lambda: self.qa_document()),
+                ("Import a review sheet…", "file-import", lambda: self.import_review_file()),
+                ("Run the learning loop", "graduation-cap", lambda: self.run_learning()),
+            ]
+        return entries
+
+    def open_translate_palette(self):
+        if not self.data:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Translate")
+        dialog.resize(560, 420)
+        layout = QVBoxLayout(dialog)
+        query = QLineEdit()
+        query.setPlaceholderText("Type to find a tab, job, document or command")
+        query.setAccessibleName("Find")
+        found = QListWidget()
+        found.setAccessibleName("Matches")
+        layout.addWidget(query)
+        layout.addWidget(found, 1)
+        entries = self.palette_entries()
+
+        def fill():
+            words = query.text().casefold().split()
+            found.clear()
+            for text, glyph, action in entries:
+                if all(w in text.casefold() for w in words):
+                    item = QListWidgetItem(icon(glyph), text)
+                    item.setData(Qt.UserRole, action)
+                    found.addItem(item)
+            if found.count():
+                found.setCurrentRow(0)
+
+        def run(item=None):
+            item = item or found.currentItem()
+            if item is None:
+                return
+            action = item.data(Qt.UserRole)
+            dialog.accept()
+            QTimer.singleShot(0, action)
+
+        query.textChanged.connect(fill)
+        query.returnPressed.connect(run)
+        found.itemActivated.connect(run)
+        fill()
+        dialog.exec()
+
+    def palette_job(self, job_id):
+        self.translate_job = job_id
+        self.set_translate_tab("Jobs", refresh=False)
+        self.refresh_page()
+
+    # Moving LocForge's work in (D-130) ----------------------------------------------------------
+
+    def migration_offer(self):
+        """A panel offering the one-time move from LocForge, or None when there is nothing to move."""
+        source = W.find_locforge(self.data["settings"])
+        if source is None:
+            return None
+        box, bl = panel("Bring your LocForge work into DayFrame")
+        text = label(
+            "Translate now has LocForge's workbench built in. DayFrame can copy your LocForge "
+            "workspace (%s) into its own translation database once: projects, documents and their "
+            "lines, terms, memory, rules and history. LocForge's files are only read, never changed. "
+            "Jobs sent to LocForge are linked to their documents again, and DayFrame backs up its own "
+            "database first." % source.parent,
+            "muted",
+        )
+        text.setWordWrap(True)
+        bl.addWidget(text)
+        move = button("Move LocForge's work in", lambda: self.move_locforge(source), "file-import", True)
+        empty = button("Start with an empty workbench", self.start_empty_workbench, "file")
+        busy = "translate-move" in self.translate_running
+        move.setEnabled(not busy)
+        empty.setEnabled(not busy)
+        bl.addWidget(row(move, empty, None))
+        if busy:
+            bl.addWidget(label(self.translate_running["translate-move"], "muted"))
+        return box
+
+    def start_empty_workbench(self):
+        self.workbench()
+        self.refresh_page()
+
+    def move_locforge(self, source):
+        if "translate-move" in self.translate_running:
+            return
+        store = self.store
+        account = dict(store.account)
+        tickets = [dict(t) for t in self.data["ticket"]]
+        self.translate_running["translate-move"] = "Copying LocForge's workspace…"
+        self.refresh_page()
+
+        def work():
+            folder = Path(store.root) / "backups"
+            folder.mkdir(exist_ok=True)
+            store.backup(folder / ("before-translate-move-" + time.strftime("%Y%m%d-%H%M%S") + ".db"))
+            result = W.migrate(source, store.root, account)
+            wb = W.open_workbench(store.root, account)
+            try:
+                result["patches"] = W.relink_plan(tickets, wb, source.parent)
+            finally:
+                wb.close()
+            return result
+
+        def done(result):
+            self.translate_running.pop("translate-move", None)
+            if not self.same_account(account["id"]):
+                return
+            if result["patches"]:
+                self.save_tickets(result["patches"], refresh=False)
+            counts = result["counts"]
+            again = sum(1 for p in result["patches"] if p["details"].get(W.REIMPORT))
+            message = "Moved %s, %s and %s from LocForge" % (
+                plural(counts["documents"], "document"),
+                plural(counts["concepts"], "term"),
+                plural(counts["tm_units"], "memory unit"),
+            )
+            if again:
+                message += "; " + plural(again, "job") + " need importing again"
+            self.toast.setText(message + ".")
+            self.refresh_page()
+
+        def failed(message):
+            self.translate_running.pop("translate-move", None)
+            self.refresh_page()
+            error(self, message)
+
+        self.run_task(work, done, failed)
+
+    def run_task(self, work, done, failed):
+        """run_async with a failure callback of its own."""
+        from ..workers import Worker
+        from PySide6.QtCore import QThreadPool
+
+        job = Worker(work)
+        self.jobs.add(job)
+
+        def finished(result):
+            self.jobs.discard(job)
+            try:
+                done(result)
+            except Exception as exc:
+                error(self, exc)
+
+        def broke(message):
+            self.jobs.discard(job)
+            failed(message)
+
+        job.signals.done.connect(finished)
+        job.signals.failed.connect(broke)
+        QThreadPool.globalInstance().start(job)
+
+    # Slow workbench tasks for a job, one at a time ------------------------------------------------
+
+    def workbench_task(self, job_id, text, prepare):
+        """Queue a slow workbench task for a job. prepare() runs on the GUI thread when the task
+        starts and returns (work, done), or None to skip it. work(wb) runs in a worker with a
+        connection of its own, so the window keeps reading while it writes (WAL)."""
+        queue = self.__dict__.setdefault("_workbench_queue", [])
+        if job_id in self.translate_running:
+            return
+        self.translate_running[job_id] = text
+        queue.append((job_id, text, prepare))
+        self.refresh_page()
+        self.next_workbench_task()
+
+    def next_workbench_task(self):
+        queue = self.__dict__.setdefault("_workbench_queue", [])
+        while queue and not self.workbench_busy:
+            job_id, text, prepare = queue.pop(0)
             try:
                 steps = prepare()
             except Exception as exc:
-                steps = None
+                self.translate_running.pop(job_id, None)
                 error(self, exc)
+                continue
             if steps is None:
                 self.translate_running.pop(job_id, None)
-                if self.page == "Translate":
-                    self.refresh_page()
                 continue
-            self.start_locforge_task(job_id, text, account, *steps)
+            work, done = steps
+            account = self.data["account"]["id"]
+            root, signed_in, actor = self.store.root, dict(self.store.account), self.workbench_actor()
+            self.workbench_busy = True
 
-    def start_locforge_task(self, job_id, text, account, work, done):
-        self.locforge_busy = True
-        self.translate_running[job_id] = text
-        self.toast.setText(text)
-        if self.page == "Translate":
-            self.refresh_page()
+            def run(work=work):
+                wb = W.open_workbench(root, signed_in, actor)
+                try:
+                    return work(wb)
+                finally:
+                    wb.close()
 
-        def run():
-            try:
-                return {"ok": True, "result": work()}
-            except Exception as exc:
-                return {"ok": False, "error": str(exc) or exc.__class__.__name__}
-
-        def finished(outcome):
-            self.locforge_busy = False
-            self.translate_running.pop(job_id, None)
-            if (self.draft_run or {}).get("job_id") == job_id:
-                self.draft_run = None
-            if self.same_account(account):
-                if outcome["ok"]:
-                    done(outcome["result"])
-                else:
-                    self.toast.setText("LocForge did not finish")
-                    error(self, outcome["error"])
-                if self.page == "Translate":
+            def finished(result, job_id=job_id, done=done):
+                self.workbench_busy = False
+                self.translate_running.pop(job_id, None)
+                if self.same_account(account):
+                    done(result)
                     self.refresh_page()
-            QTimer.singleShot(0, self.next_locforge_task)
+                QTimer.singleShot(0, self.next_workbench_task)
 
-        self.run_async(run, finished)
+            def failed(message, job_id=job_id):
+                self.workbench_busy = False
+                self.translate_running.pop(job_id, None)
+                self.refresh_page()
+                error(self, message)
+                QTimer.singleShot(0, self.next_workbench_task)
+
+            self.run_task(run, finished, failed)
 
     def job_target(self, job):
-        """(project, document) for LocForge commands, or None before the job was sent."""
+        """(project id, document id) of an imported job, or None."""
         details = (job or {}).get("details") or {}
-        if not details.get("locforge_document"):
+        if not details.get("locforge_document") or details.get(W.REIMPORT):
             return None
-        project = details.get("locforge_project_id") or details.get("locforge_project") or ""
-        return str(project), int(details["locforge_document"])
+        try:
+            return int(details.get("locforge_project_id") or 0), int(details["locforge_document"])
+        except (TypeError, ValueError):
+            return None
 
-    # Page -------------------------------------------------------------------------------------
+    # Jobs tab ------------------------------------------------------------------------------------
 
-    def show_translate(self):
-        self.check_locforge()
-        self.refresh_progress()
+    def show_translate_jobs(self, workbench=True):
         jobs = TR.visible(self.data["ticket"], self.translate_filter)
         if self.translate_job not in {j["id"] for j in jobs}:
             self.translate_job = jobs[0]["id"] if jobs else None
@@ -259,19 +490,12 @@ class TranslatePage:
         which.setAccessibleName("Show jobs")
         fit_combo_width(which)
         which.currentIndexChanged.connect(lambda: self.filter_jobs(which.currentData()))
-        open_lf = button("Open LocForge", lambda: self.open_job_in_locforge(None), "external-link-alt")
         self.work_layout.addWidget(
             row(
                 label("Show", "muted"),
                 which,
-                *self.locforge_state(),
                 None,
-                open_lf,
-                button(
-                    "From template…",
-                    lambda: self.new_from_template(group="Translation"),
-                    "clone",
-                ),
+                button("From template…", lambda: self.new_from_template(group="Translation"), "clone"),
                 button("New job…", lambda: self.new_jobs(), "plus", True),
             )
         )
@@ -280,38 +504,11 @@ class TranslatePage:
         self.job_list = JobList(self, jobs)
         self.job_list.setMinimumWidth(340)
         split.addWidget(self.job_list)
-        split.addWidget(self.job_panel(self.find_ticket(self.translate_job)))
-        split.setStretchFactor(0, 3)
-        split.setStretchFactor(1, 2)
-        split.setSizes([600, 400])
+        split.addWidget(self.job_panel(self.find_ticket(self.translate_job), workbench))
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 1)
+        split.setSizes([540, 540])
         self.work_layout.addWidget(split, 1)
-
-    def locforge_state(self):
-        status = self.locforge_status
-        if status is None:
-            state = label("Checking LocForge…", "muted")
-        elif status["ok"]:
-            state = label(
-                "LocForge " + status["version"] + " · " + plural(len(status["projects"]), "project"), "muted"
-            )
-            state.setToolTip("Workspace: " + status["workspace"])
-        else:
-            state = label("LocForge is not available", "warning")
-            state.setToolTip(status["error"])
-        state.setAccessibleName("LocForge state")
-        parts = [state]
-        if status is not None and not status["ok"]:
-            parts.append(button("Set up…", self.open_translation_settings, "cog"))
-        again = button("", lambda: self.check_locforge(force=True), "sync-alt")
-        again.setToolTip("Check LocForge again and refresh the jobs' progress")
-        again.setAccessibleName("Check LocForge")
-        again.clicked.connect(lambda: self.refresh_progress(force=True))
-        parts.append(again)
-        return parts
-
-    def open_translation_settings(self):
-        self.settings_section = "integrations"
-        self.navigate("Settings")
 
     def filter_jobs(self, which):
         if which != self.translate_filter and self.leave_editor():
@@ -325,7 +522,7 @@ class TranslatePage:
             self.translate_job = job_id
         self.refresh_page()
 
-    def job_panel(self, job):
+    def job_panel(self, job, workbench=True):
         box, bl = panel("Job")
         box.setMinimumWidth(340)
         if not job:
@@ -364,10 +561,19 @@ class TranslatePage:
             if details.get("locforge_project"):
                 counts += " · " + details["locforge_project"]
             bl.addWidget(label(counts, "muted"))
-        bl.addWidget(self.locforge_actions(job, running))
+        if details.get(W.REIMPORT):
+            again = label(
+                "This job's document did not come over from LocForge. Its files are kept: import the "
+                "source again to work on it here.",
+                "warning",
+            )
+            again.setWordWrap(True)
+            bl.addWidget(again)
+        if workbench:
+            bl.addWidget(self.workbench_actions(job, running))
         bl.addWidget(self.job_actions(job))
         if running:
-            busy = label(running + " DayFrame waits for LocForge before closing.", "muted")
+            busy = label(running, "muted")
             busy.setObjectName("translateBusy")
             busy.setWordWrap(True)
             bl.addWidget(busy)
@@ -398,24 +604,22 @@ class TranslatePage:
         bl.addStretch()
         return scroll(box)
 
-    def locforge_actions(self, job, running):
+    def workbench_actions(self, job, running):
         target = self.job_target(job)
         ready = not running
         if not target:
-            send = button("Send to LocForge", lambda: self.send_job(job["id"]), "paper-plane", True)
+            send = button("Import and fill", lambda: self.import_job(job["id"]), "file-import", True)
             has_source = TR.source_file(self.data["file"], job["id"]) is not None
             send.setEnabled(ready and has_source)
             send.setToolTip(
-                "Imports the job's file into LocForge and runs Translate"
+                "Reads the job's file into the workbench and fills it from memory, terms and rules"
                 if has_source
                 else "Add the file to translate first (Add source file)."
             )
             return row(send, None)
-        open_lf = button(
-            "Open in LocForge", lambda: self.open_job_in_locforge(job["id"]), "external-link-alt", True
-        )
-        again = button("Translate", lambda: self.rerun_translate(job["id"]), "language")
-        again.setToolTip("Run LocForge's Translate again: memory, glossary and rules fill empty lines")
+        edit = button("Open in editor", lambda: self.open_job_document(job["id"]), "edit", True)
+        again = button("Fill again", lambda: self.fill_job(job["id"]), "magic")
+        again.setToolTip("Fill empty lines again from memory, terms and rules")
         check = button("Run QA", lambda: self.qa_job(job["id"]), "spell-check")
         export = button("Export", None, "file-export")
         menu = QMenu(export)
@@ -424,21 +628,20 @@ class TranslatePage:
             icon("check-double"), "Export approved lines only", lambda: self.export_job(job["id"], True)
         )
         export.setMenu(menu)
-        resend = button("", lambda: self.send_job(job["id"]), "file-import")
-        resend.setToolTip("Send the job's newest source file again; LocForge keeps the work done")
-        resend.setAccessibleName("Send the source again")
-        drafting = (self.draft_run or {}).get("job_id") == job["id"]
-        if drafting:
-            draft = button("Stop drafting", self.stop_draft, "stop")
-        else:
-            draft = button("Draft with local AI", lambda: self.draft_job(job["id"]), "robot")
-            draft.setToolTip(
-                "The local model drafts the lines that still need translating, a few at a time, into "
-                "LocForge's proposals inbox. Nothing is approved until you accept it in LocForge."
-            )
-        for widget in (again, check, export, draft, resend):
-            widget.setEnabled(ready or widget is draft and drafting)
-        return row(open_lf, again, check, export, draft, resend, None)
+        menu.addSeparator()
+        resend = menu.addAction(
+            icon("file-import"),
+            "Import the source again (the work done is kept)",
+            lambda: self.import_job(job["id"]),
+        )
+        resend.setEnabled(ready)
+        widgets = [edit, check, again, export]
+        draft = self.draft_button(job) if hasattr(self, "draft_button") else None
+        if draft is not None:
+            widgets.insert(1, draft)
+        for widget in (again, check, export):
+            widget.setEnabled(ready)
+        return row(*widgets, None)
 
     def job_actions(self, job):
         timer = button(
@@ -448,14 +651,20 @@ class TranslatePage:
         )
         plan = button("Plan time", lambda: self.plan_job_time(job["id"]), "calendar-plus")
         plan.setToolTip("Add a work block in free work time before the deadline")
-        ticket = button("Open ticket", lambda: self.open_ticket_details(job["id"]), "file-alt")
-        follow = button("Follow-ups…", lambda: self.job_follow_ups(job), "sitemap")
-        follow.setToolTip("Add review, delivery or waiting-for-feedback tickets under this job")
         if job["status"] == "done":
             finish = button("Reopen", lambda: self.reopen_job(job["id"]), "undo")
         else:
             finish = button("Mark delivered", lambda: self.mark_delivered(job["id"]), "check")
-        return row(timer, plan, ticket, follow, None, finish)
+        more = button("", None, "ellipsis-h")
+        more.setAccessibleName("More for this job")
+        menu = QMenu(more)
+        menu.addAction(icon("file-alt"), "Open ticket", lambda: self.open_ticket_details(job["id"]))
+        menu.addAction(
+            icon("sitemap"), "Follow-ups (review, delivery, feedback)…", lambda: self.job_follow_ups(job)
+        )
+        menu.addAction(icon("archive"), "Archive", lambda: self.archive_job(job["id"]))
+        more.setMenu(menu)
+        return row(timer, plan, None, finish, more)
 
     def job_follow_ups(self, job):
         """Tickets under a translation job from a template, filled in from the job."""
@@ -467,7 +676,7 @@ class TranslatePage:
         )
 
     def job_form(self, job):
-        """The job's own fields, its deadline and estimate; Save job keeps LocForge's numbers."""
+        """The job's own fields, its deadline and estimate; Save job keeps the workbench's numbers."""
         details = job.get("details") or {}
         form = DetailsForm(EDIT_KIND, details)
         layout = form.layout()
@@ -503,7 +712,7 @@ class TranslatePage:
         self.draft_save = lambda: self.save_job(job["id"])
         return form
 
-    # Editing ----------------------------------------------------------------------------------
+    # Editing jobs --------------------------------------------------------------------------------
 
     def save_tickets(self, patches, refresh=True, quiet=False):
         """Save several tickets in one transaction; quiet reports a failure in the toast only."""
@@ -534,7 +743,7 @@ class TranslatePage:
         except ValueError as exc:
             error(self, exc)
             return False
-        # LocForge's numbers may have changed since the form opened: keep the current ones.
+        # The workbench's numbers may have changed since the form opened: keep the current ones.
         details = {k: v for k, v in (job.get("details") or {}).items() if k not in TR.EDITABLE}
         details.update({k: v for k, v in values.items() if k in TR.EDITABLE})
         before = {k: job[k] for k in ("details", "due_date", "estimate_min")}
@@ -585,7 +794,7 @@ class TranslatePage:
         if not job or not confirm(
             self,
             "Archive job",
-            job["title"] + " leaves the Translate page. Its LocForge document stays in LocForge.",
+            job["title"] + " leaves the Translate page. Its document stays in the workbench.",
             action="Archive",
         ):
             return
@@ -614,7 +823,7 @@ class TranslatePage:
             self.toast.setText("No free work time before the deadline; choose a time yourself.")
         self.schedule_ticket(job, suggested=suggested)
 
-    # New jobs ---------------------------------------------------------------------------------
+    # New jobs ------------------------------------------------------------------------------------
 
     def new_jobs(self, paths=None):
         if not self.data:
@@ -629,7 +838,7 @@ class TranslatePage:
         if not files:
             error(
                 self,
-                "LocForge cannot read "
+                "The workbench cannot read "
                 + (", ".join(unreadable) if unreadable else "folders")
                 + ". It reads "
                 + ", ".join(s[1:] for s in TR.SUPPORTED)
@@ -647,7 +856,6 @@ class TranslatePage:
         if len(files) > MAX_INTAKE:
             error(self, "Choose up to %d files at a time." % MAX_INTAKE)
             return
-        lf = self.locforge() if self.locforge_ready() else None
         account = self.data["account"]["id"]
         self.toast.setText("Reading " + plural(len(files), "file") + "…")
 
@@ -655,24 +863,24 @@ class TranslatePage:
             if not self.same_account(account):
                 return
             if unreadable:
-                self.toast.setText("Skipped files LocForge cannot read: " + ", ".join(unreadable))
+                self.toast.setText("Skipped files the workbench cannot read: " + ", ".join(unreadable))
             QTimer.singleShot(0, lambda: self.confirm_jobs(analyses))
 
-        self.run_async(lambda: [analyse_file(p, lf) for p in files], done, guard=False)
+        self.run_async(lambda: [W.analyse_file(p) for p in files], done, guard=False)
 
     def confirm_jobs(self, analyses):
         if not self.data or not self.leave_editor():
             return
-        ready = self.locforge_ready()
-        note = "" if ready else "LocForge is not available. Send the jobs later from the Translate page."
-        dialog = JobIntakeDialog(
-            self, analyses, (self.locforge_status or {}).get("projects", []), ready, note
-        )
+        ready = self.translate_supported()
+        wb = self.workbench() if ready else None
+        projects = wb.list_projects() if wb else []
+        note = "" if ready else "The workbench runs on Windows: import the jobs there."
+        dialog = JobIntakeDialog(self, analyses, projects, ready, note)
         if dialog.exec() == QDialog.Accepted:
             self.create_jobs(dialog.values())
 
     def create_jobs(self, values):
-        """Save the jobs, their source files and work blocks together, then send them if asked."""
+        """Save the jobs, their source files and work blocks together, then import them if asked."""
         store = self.store
         account = self.data["account"]["id"]
         self.toast.setText("Saving " + plural(len(values["jobs"]), "job") + "…")
@@ -735,6 +943,7 @@ class TranslatePage:
                 return
             self.data = store.snapshot()
             self.page = "Translate"
+            self.translate_tab = "Jobs"
             self.translate_filter = "open"
             self.translate_job = created[0]
             self.refresh_page()
@@ -743,17 +952,17 @@ class TranslatePage:
             self.toast.setText("Added " + plural(len(created), "translation job") + " · Ctrl+Z to undo")
             if values["send"]:
                 for job_id in created:
-                    self.send_job(job_id)
+                    self.import_job(job_id)
 
         self.run_async(work, done)
 
-    # LocForge actions -------------------------------------------------------------------------
+    # Workbench actions for a job ------------------------------------------------------------------
 
-    def send_job(self, job_id):
-        if self.find_ticket(job_id):
-            self.locforge_task(job_id, "Sending to LocForge…", lambda: self.prepare_send(job_id))
+    def import_job(self, job_id):
+        if self.find_ticket(job_id) and self.workbench() is not None:
+            self.workbench_task(job_id, "Importing and filling…", lambda: self.prepare_import(job_id))
 
-    def prepare_send(self, job_id):
+    def prepare_import(self, job_id):
         job = self.find_ticket(job_id)
         if not job:
             return None
@@ -765,7 +974,6 @@ class TranslatePage:
         if details.get("direction") not in TR.DIRECTION_SHORT:
             error(self, "Choose the job's direction first.")
             return None
-        lf = self.locforge(job)
         path = self.store.file_copy(source["id"])
         tickets = self.data["ticket"]
         project_name = (
@@ -773,58 +981,63 @@ class TranslatePage:
             or TR.project_for_client(tickets, details.get("client"))
             or TR.safe_project_name(details.get("client"), NEW_PROJECT_NAME)
         )
-        sent = self.job_target(job)
-        project_id = details.get("locforge_project_id") if sent else None
-        current = sent[1] if sent else None
-        linked = TR.linked_documents(tickets, lf.workspace, job_id)
+        target = self.job_target(job)
+        project_id = details.get("locforge_project_id") if target else None
+        current = target[1] if target else None
+        linked = TR.linked_documents(tickets, job_id)
         day = D.day_key(self.data["settings"]["timezone"])
         direction, kit = details["direction"], TR.kit(details.get("document_type"))
 
-        def work():
-            return LF.send_document(
-                lf, path, project_name, direction, kit, source["sha256"], current, linked, day, project_id
-            )
+        def work(wb):
+            return W.import_job(
+                wb, path, project_name=project_name, project_id=project_id, direction=direction, kit=kit,
+                sha256=source["sha256"], current=current, linked=linked, day=day,
+            )  # fmt: skip
 
         def done(result):
             job = self.find_ticket(job_id)
             if not job:
                 return
-            fresh = dict(job.get("details") or {})
+            fresh = {
+                k: v
+                for k, v in (job.get("details") or {}).items()
+                if k not in (W.REIMPORT, "locforge_workspace")
+            }
             fresh.update(
                 {
                     "locforge_project": result["project"]["name"],
                     "locforge_project_id": result["project"]["id"],
                     "locforge_document": result["document"],
-                    "locforge_workspace": str(lf.workspace),
                     **result["progress"],
                 }
             )
             patch = {"id": job_id, "details": fresh}
-            steps = TR.tick_step(job["checklist"], "Send to LocForge")
+            steps = TR.tick_step(job["checklist"], "Import") or TR.tick_step(
+                job["checklist"], "Send to LocForge"
+            )
             if steps:
                 patch["checklist"] = steps
             if job["status"] in ("inbox", "ready"):
                 patch["status"] = "doing"
             if not self.execute("ticket.save", patch, refresh=False):
                 return
-            if result["created"]:
-                self.locforge_checked = 0.0
-            message = "Sent to LocForge: " + result["project"]["name"] + " · " + result["name"]
+            message = "Imported into " + result["project"]["name"] + " · " + result["name"]
             if result["created"]:
                 message += " (new project)"
             if not result["imported"]:
-                message += " · linked the document LocForge already had"
+                message += " · linked the document the workbench already had"
             elif current and any(result["changes"].values()):
                 message += " · %(added)d added, %(changed)d changed, %(removed)d removed" % result["changes"]
+            message += " · filled " + plural(result["filled"], "line")
             self.toast.setText(message)
 
         return work, done
 
-    def save_progress(self, job_id, progress, extra=None, checklist=None):
+    def save_progress(self, job_id, progress, checklist=None):
         job = self.find_ticket(job_id)
         if not job:
             return False
-        details = {**(job.get("details") or {}), **progress, **(extra or {})}
+        details = {**(job.get("details") or {}), **progress}
         patch = {"id": job_id}
         if details != job.get("details"):
             patch["details"] = details
@@ -832,241 +1045,170 @@ class TranslatePage:
             patch["checklist"] = checklist
         return len(patch) == 1 or bool(self.execute("ticket.save", patch, refresh=False))
 
-    def rerun_translate(self, job_id):
+    def fill_job(self, job_id):
         if self.job_target(self.find_ticket(job_id)):
-            self.locforge_task(job_id, "Running Translate…", lambda: self.prepare_rerun_translate(job_id))
+            self.workbench_task(
+                job_id, "Filling from memory, terms and rules…", lambda: self.prepare_fill(job_id)
+            )
 
-    def prepare_rerun_translate(self, job_id):
-        job = self.find_ticket(job_id)
-        target = self.job_target(job)
+    def prepare_fill(self, job_id):
+        target = self.job_target(self.find_ticket(job_id))
         if not target:
             return None
-        lf = self.locforge(job)
 
-        def work():
-            result = lf.translate(*target)
-            return result, lf.stats(*target)
+        def work(wb):
+            run = wb.run_fill(target[0], document_id=target[1])
+            return run, W.progress(wb, target[1])
 
         def done(value):
-            result, stats = value
-            self.save_progress(job_id, LF.progress_fields(stats))
-            applied = int((result.get("summary") or {}).get("applied", 0))
-            self.toast.setText(
-                "Translate filled " + plural(applied, "line") + " from memory, glossary and rules."
-            )
+            run, progress = value
+            self.save_progress(job_id, progress)
+            applied = int((run.get("summary") or {}).get("applied", 0))
+            self.toast.setText("Filled " + plural(applied, "line") + " from memory, terms and rules.")
 
         return work, done
 
     def qa_job(self, job_id):
         if self.job_target(self.find_ticket(job_id)):
-            self.locforge_task(job_id, "Running QA…", lambda: self.prepare_qa_job(job_id))
+            self.workbench_task(job_id, "Running QA…", lambda: self.prepare_qa(job_id))
 
-    def prepare_qa_job(self, job_id):
-        job = self.find_ticket(job_id)
-        target = self.job_target(job)
+    def prepare_qa(self, job_id):
+        target = self.job_target(self.find_ticket(job_id))
         if not target:
             return None
-        lf = self.locforge(job)
 
-        def work():
-            return lf.qa(*target), lf.stats(*target)
+        def work(wb):
+            report = wb.qa_report(target[0], document_id=target[1])
+            return report, W.progress(wb, target[1])
 
         def done(value):
-            qa, stats = value
-            issues = qa["issues"]
-            serious = issues.get("blocker", 0) + issues.get("error", 0)
+            report, progress = value
+            serious = sum(
+                1 for r in report if any(i["severity"] in ("blocker", "error") for i in r["issues"])
+            )
             current = self.find_ticket(job_id)
             steps = TR.tick_step(current["checklist"], "Run QA") if current and not serious else None
-            self.save_progress(job_id, LF.progress_fields(stats), {"qa_issues": qa["total"]}, steps)
-            if not qa["total"]:
+            self.save_progress(job_id, progress, steps)
+            if not report:
                 self.toast.setText("QA found no issues.")
                 return
-            parts = [plural(issues[k], k) for k in ("blocker", "error", "warning") if issues.get(k)]
-            self.toast.setText("QA: " + ", ".join(parts) + ". Fix them in LocForge.")
+            self.toast.setText(
+                "QA: %s with issues, %d serious. Open the editor to fix them."
+                % (plural(len(report), "line"), serious)
+            )
 
         return work, done
 
     def export_job(self, job_id, approved_only=False):
         if self.job_target(self.find_ticket(job_id)):
-            self.locforge_task(job_id, "Exporting…", lambda: self.prepare_export(job_id, approved_only))
+            self.workbench_task(job_id, "Exporting…", lambda: self.prepare_export(job_id, approved_only))
 
     def prepare_export(self, job_id, approved_only):
-        job = self.find_ticket(job_id)
-        target = self.job_target(job)
+        target = self.job_target(self.find_ticket(job_id))
         if not target:
             return None
-        lf = self.locforge(job)
 
-        def work():
-            folder = Path(tempfile.mkdtemp(prefix="dayframe-export-"))
-            try:
-                written, skipped = lf.export(*target, folder, approved_only)
-                files = [(p.name, p.read_bytes()) for p in written if p.is_file()]
-            finally:
-                shutil.rmtree(folder, ignore_errors=True)
-            large = [name for name, content in files if len(content) > D.MAX_FILE_BYTES]
-            if large:
+        def work(wb):
+            content, name = wb.export_bytes(target[1], approved_only=approved_only)
+            if len(content) > D.MAX_FILE_BYTES:
                 raise ValueError(
-                    f"The exported file is larger than the {D.MAX_FILE_BYTES // (1024 * 1024)} MB limit: "
-                    + ", ".join(large)
+                    f"The exported file is larger than the {D.MAX_FILE_BYTES // (1024 * 1024)} MB limit: {name}"
                 )
-            return files, skipped
+            return content, name
 
         def done(value):
-            files, skipped = value
-            if not files:
-                self.toast.setText("LocForge exported no file for this job.")
-                return
-            items = [
-                {
-                    "content": content,
-                    "name": name,
-                    "owner_kind": "ticket",
-                    "owner_id": job_id,
-                    "role": "output",
-                }
-                for name, content in files
-            ]
-            if not self.execute("file.add_many", {"files": items}, refresh=False):
+            content, name = value
+            item = {
+                "content": content,
+                "name": name,
+                "owner_kind": "ticket",
+                "owner_id": job_id,
+                "role": "output",
+            }
+            if not self.execute("file.add_many", {"files": [item]}, refresh=False):
                 return
             current = self.find_ticket(job_id)
             steps = TR.tick_step(current["checklist"], "Export") if current else None
             if steps:
                 self.execute("ticket.save", {"id": job_id, "checklist": steps}, refresh=False)
-            message = "Exported " + ", ".join(name for name, _ in files) + " to the job's files"
-            if skipped:
-                message += " (" + plural(len(skipped), "line") + " kept the source text)"
-            self.toast.setText(message + ". Drag it out or use Save a copy.")
+            self.toast.setText("Exported " + name + " to the job's files. Drag it out or use Save a copy.")
 
         return work, done
 
-    # Drafts from the local model (D-097) ---------------------------------------------------------
-
-    def draft_job(self, job_id):
-        if self.draft_run:
-            self.toast.setText("The local AI is already drafting a job.")
-            return
-        if self.job_target(self.find_ticket(job_id)):
-            self.locforge_task(job_id, "Drafting with local AI…", lambda: self.prepare_draft(job_id))
-
-    def prepare_draft(self, job_id):
-        job = self.find_ticket(job_id)
-        target = self.job_target(job)
-        if not target:
-            return None
-        details = job.get("details") or {}
-        lf = self.locforge(job)
-        client = self.ai_client()
-        stop = threading.Event()
-        run = {"job_id": job_id, "client": client, "stop": stop, "done": 0, "total": 0}
-        direction, kit = details.get("direction", ""), TR.kit(details.get("document_type"))
-
-        def progress(done, total):
-            run["done"], run["total"] = done, total
-
-        def work():
-            return DR.draft(lf, client, *target, direction, kit, stop.is_set, progress)
-
-        def done(result):
-            self.toast.setText(DR.summary(result))
-
-        self.draft_run = run
-        timer = self.__dict__.get("_draft_timer")
-        if timer is None:
-            timer = self.__dict__["_draft_timer"] = QTimer(self)
-            timer.timeout.connect(self.draft_tick)
-        timer.start(1000)
-        return work, done
-
-    def draft_tick(self):
-        run = self.draft_run
-        if not run:
-            self.__dict__["_draft_timer"].stop()
-            return
-        if not run["total"] or run["stop"].is_set():
-            return
-        text = "Drafting with local AI: %d of %d lines…" % (run["done"], run["total"])
-        if self.translate_running.get(run["job_id"]) != text:
-            self.translate_running[run["job_id"]] = text
-            busy = self.findChild(QLabel, "translateBusy")
-            if busy is not None and self.translate_job == run["job_id"]:
-                busy.setText(text + " DayFrame waits for LocForge before closing.")
+    def open_job_document(self, job_id):
+        target = self.job_target(self.find_ticket(job_id))
+        if target:
+            self.translate_job = job_id
+            self.open_document(target[1])
 
     def stop_draft(self, quiet=False):
-        """Stop drafting after the lines in progress; closing and logging out stop it too."""
+        """Stop a local AI run after the lines in progress; closing and logging out stop it too."""
         run = self.draft_run
         if not run:
             return
         run["stop"].set()
-        run["client"].abort()
+        client = run.get("client")
+        if client is not None:
+            client.abort()
         if not quiet:
             self.toast.setText("Stopping the local AI…")
 
-    def open_job_in_locforge(self, job_id):
-        job = self.find_ticket(job_id) if job_id else None
-        try:
-            self.locforge(job).open_gui()
-        except (LF.LocForgeError, ValueError, OSError) as exc:
-            error(self, exc)
-            return
-        details = (job or {}).get("details") or {}
-        where = ""
-        if details.get("locforge_document"):
-            where = ": open " + details.get("locforge_project", "the project") + " and its document there"
-        self.toast.setText("Opening LocForge" + where + ".")
-
-    # Progress ---------------------------------------------------------------------------------
+    # Progress ------------------------------------------------------------------------------------
 
     def refresh_progress(self, force=False):
-        """Read every open sent job's progress from LocForge, one call per project, now and then."""
-        if self.translate_progress_busy or not self.data:
+        """Copy every open imported job's progress from the workbench to its ticket now and then,
+        so other devices see it."""
+        if not self.data or not self.workbench_ready():
             return
         if not force and time.time() - self.translate_progress_at < PROGRESS_EVERY:
             return
-        if not force and self.locforge_status is not None and not self.locforge_status.get("ok"):
+        self.translate_progress_at = time.time()
+        wb = self.workbench()
+        try:
+            documents = {d["id"]: d for d in wb.document_rows(include_archived=True)}
+        except TranslateError:
             return
-        groups, where = {}, {}
+        patches = []
         for job in TR.jobs(self.data["ticket"]):
             target = self.job_target(job)
             if not target or job["status"] == "done" or job["id"] in self.translate_running:
                 continue
-            try:
-                lf = self.locforge(job)
-            except ValueError:
+            doc = documents.get(target[1])
+            if doc is None:
                 continue
-            key = str(lf.workspace).casefold()
-            groups.setdefault(key, (lf, []))[1].append(target[0])
-            where[job["id"]] = (key, target[1])
-        self.translate_progress_at = time.time()
-        if not groups:
+            progress = {
+                "segments": doc["lines"],
+                "translated": doc["translated"],
+                "approved": doc["approved"],
+            }
+            details = {**(job.get("details") or {}), **progress}
+            if details != job.get("details"):
+                patches.append({"id": job["id"], "details": details})
+        if patches:
+            self.save_tickets(patches, refresh=False, quiet=True)
+
+    def job_for_document(self, document_id):
+        """The open job that works on a workbench document, or None."""
+        for job in TR.jobs(self.data["ticket"]):
+            target = self.job_target(job)
+            if target and target[1] == document_id:
+                return job
+        return None
+
+    def note_document_progress(self, document_id):
+        """Copy one document's progress to its job after work in the editor."""
+        job = self.job_for_document(document_id)
+        wb = self.workbench()
+        if job is None or wb is None:
             return
-        self.translate_progress_busy = True
-        account = self.data["account"]["id"]
+        try:
+            doc = next(d for d in wb.document_rows(include_archived=True) if d["id"] == document_id)
+        except (StopIteration, TranslateError):
+            return
+        progress = {"segments": doc["lines"], "translated": doc["translated"], "approved": doc["approved"]}
+        details = {**(job.get("details") or {}), **progress}
+        if details != job.get("details"):
+            self.save_tickets([{"id": job["id"], "details": details}], refresh=False, quiet=True)
 
-        def work():
-            result = {}
-            for key, (lf, projects) in groups.items():
-                try:
-                    result[key] = LF.progress_of(lf, projects)
-                except Exception:
-                    continue  # LocForge missing or busy: try again later.
-            return result
 
-        def done(result):
-            self.translate_progress_busy = False
-            if not self.same_account(account):
-                return
-            patches = []
-            for job_id, (key, document) in where.items():
-                job = self.find_ticket(job_id)
-                progress = result.get(key, {}).get(document)
-                if not job or not progress or job_id in self.translate_running:
-                    continue
-                details = {**(job.get("details") or {}), **progress}
-                if details != job.get("details"):
-                    patches.append({"id": job_id, "details": details})
-            if not patches:
-                return
-            self.save_tickets(patches, refresh=self.page == "Translate", quiet=True)
-
-        self.run_async(work, done, guard=False)
+__all__ = ["TABS", "TranslatePage", "plural"]

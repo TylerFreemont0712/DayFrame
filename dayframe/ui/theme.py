@@ -393,8 +393,8 @@ def apply_theme(settings):
     QPlainTextEdit#assistantInput { background:transparent; border:0; padding:2px 2px; font-size:%(chat_px)spx; }
     QFrame#codingBanner { background:%(raised)s; border:1px solid %(line)s; border-left:4px solid %(code)s; border-radius:%(radius)spx; }
     QLabel#codingTitle { color:%(code)s; font-weight:700; }
-    QTabBar#assistantSpaces::tab { padding:5px 14px; }
-    QTabBar#assistantSpaces::tab:selected { color:%(accent)s; border-color:%(accent)s; }
+    QTabBar#assistantSpaces::tab, QTabBar#translateTabs::tab { padding:5px 14px; }
+    QTabBar#assistantSpaces::tab:selected, QTabBar#translateTabs::tab:selected { color:%(accent)s; border-color:%(accent)s; }
     QTextBrowser#thinkingData { background:%(input)s; border:1px solid %(line)s; border-radius:%(radius)spx; font-family:"%(mono)s",monospace; }
     QFrame#statTile { background:%(panel)s; border:1px solid %(soft_line)s; border-radius:%(radius)spx; }
     QLabel#statValue { font-size:%(heading_px)spx; font-weight:650; color:%(heading_text)s; }

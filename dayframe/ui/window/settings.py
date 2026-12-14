@@ -1,8 +1,11 @@
 """Settings page host plus backup, conflict review and sync scheduling."""
 
 from __future__ import annotations
+from pathlib import Path
+
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 from ...core import domain as D
+from ...integrations import workbench as W
 from ..views.settings_panel import SettingsPanel
 from ..dialogs import ClearWorkspaceDialog, ConflictDialog
 from ..widgets import error
@@ -20,7 +23,9 @@ class SettingsPage:
         if file:
             try:
                 self.store.backup(file)
-                self.toast.setText("Backup saved: " + file)
+                # The translation workbench has a database of its own; it goes alongside (D-131).
+                extra = W.backup_beside(self.workbench() if self.workbench_ready() else None, file)
+                self.toast.setText("Backup saved: " + file + (" and " + Path(extra).name if extra else ""))
             except Exception as exc:
                 error(self, exc)
 

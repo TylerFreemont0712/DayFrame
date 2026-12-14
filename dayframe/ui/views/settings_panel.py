@@ -32,7 +32,7 @@ from ...code.github import API_URL, TOKEN_PAGE, GitHub, check_api_url
 from ...integrations import assistant as AI
 from ...integrations import llm
 from ...integrations import trace as T
-from ...integrations import locforge as LF
+from ...integrations import workbench as W
 from ...integrations import outlook as OL
 from ...integrations import skills as SK
 from ...integrations import web as WEB
@@ -167,7 +167,7 @@ class SettingsPanel(QWidget):
             "integrations",
             "Integrations",
             "plug",
-            "Notifications and reminders, meetings from Outlook, receipts, translation with LocForge and the "
+            "Notifications and reminders, meetings from Outlook, receipts, the translation workbench and the "
             "local AI.",
         ),
         ("account", "Account", "user", "Manage your local password and sign-in."),
@@ -947,54 +947,50 @@ class SettingsPanel(QWidget):
         body.addWidget(row(button("Apply receipt settings", self.apply_receipts, "check", True), None))
 
     def build_translation(self, body):
-        settings = self.window.data["settings"]
-        layout, form = self.form(body, "Translation with LocForge")
-        default = LF.default_folder()
-        folder = QLineEdit(settings["locforgeFolder"])
-        folder.setPlaceholderText(default or "The folder with LocForge's .venv")
-        folder.setAccessibleName("LocForge folder")
-        self.fields["locforgeFolder"] = folder
-        form.addRow(
-            "LocForge folder",
-            row(
-                folder,
-                button("Browse…", lambda: self.browse_folder(folder, "LocForge folder"), "folder-open"),
-            ),
+        """The translation workbench (D-130, D-131): the name its history records, where LocForge's
+        work is moved in from, and where its database is."""
+        window = self.window
+        settings = window.data["settings"]
+        account = window.data["account"]
+        layout, form = self.form(body, "Translation")
+        actor = self.field(
+            form, "Your name in the history", "locforgeActor", QLineEdit(settings["locforgeActor"])
         )
+        actor.setPlaceholderText(W.human_actor(account["username"]))
         workspace = QLineEdit(settings["locforgeWorkspace"])
-        workspace.setPlaceholderText("The workspace folder inside it")
+        found = W.find_locforge({"locforgeFolder": settings["locforgeFolder"], "locforgeWorkspace": ""})
+        workspace.setPlaceholderText(
+            str(found.parent) if found else "LocForge's workspace folder, to move it in once"
+        )
         workspace.setAccessibleName("LocForge workspace")
         self.fields["locforgeWorkspace"] = workspace
         form.addRow(
-            "Workspace",
+            "LocForge workspace",
             row(
                 workspace,
                 button("Browse…", lambda: self.browse_folder(workspace, "LocForge workspace"), "folder-open"),
             ),
         )
-        actor = self.field(
-            form, "Your name in LocForge", "locforgeActor", QLineEdit(settings["locforgeActor"])
-        )
-        actor.setPlaceholderText(LF.actor_for(self.window.data["account"]["username"]))
-        self.locforge_note = label("", "muted")
-        self.locforge_note.setWordWrap(True)
-        self.locforge_note.hide()
-        layout.addWidget(self.locforge_note)
+        path = W.database_path(window.store.root, account["id"])
+        if path.exists():
+            where = "Translation database: %s (%.1f MB)." % (path, path.stat().st_size / 1_048_576)
+            moved = W.migrated_from(window.workbench()) if window.translate_supported() else ""
+            if moved:
+                where += " Moved in from LocForge: %s." % moved
+        else:
+            where = "The translation database is created the first time you use Translate."
         for text in (
-            "The Translate page keeps translation jobs and runs LocForge's command line for them: "
-            "import, Translate, QA and export. LocForge stays a separate program with its own "
-            "database; lines are edited in its own window.",
-            "Each job records its LocForge project, document and progress, so your other devices "
-            "see where it stands. The folders are kept on this device only.",
+            where,
+            "Translate keeps its projects, documents, terms, memory and rules in a database of its own "
+            "for each account, on this device only. Settings > Data backs it up with DayFrame's own. "
+            "Jobs and their progress sync like other tickets.",
+            "Your name is what the history and the memory record for your work; it looks like "
+            "human:yourname. Moving LocForge's work in copies its workspace once and never changes it.",
         ):
-            layout.addWidget(label(text, "muted"))
-        body.addWidget(
-            row(
-                button("Apply translation settings", self.apply_translation, "check", True),
-                button("Check LocForge", self.check_translation, "plug"),
-                None,
-            )
-        )
+            note = label(text, "muted")
+            note.setWordWrap(True)
+            layout.addWidget(note)
+        body.addWidget(row(button("Apply translation settings", self.apply_translation, "check", True), None))
 
     def build_knowledge(self, body):
         """Knowledge (D-120 to D-127): what the local AI may read, which tags make a note private,
@@ -1083,51 +1079,12 @@ class SettingsPanel(QWidget):
 
     def translation_values(self):
         return {
-            "locforgeFolder": self.fields["locforgeFolder"].text().strip(),
             "locforgeWorkspace": self.fields["locforgeWorkspace"].text().strip(),
             "locforgeActor": self.fields["locforgeActor"].text().strip(),
         }
 
     def apply_translation(self):
-        self.window.locforge_status = None
-        self.window.locforge_checked = 0.0
         self.save_preferences(self.translation_values())
-
-    def check_translation(self):
-        values = self.translation_values()
-        actor = values["locforgeActor"] or LF.actor_for(self.window.data["account"]["username"])
-        try:
-            lf = LF.LocForge(values["locforgeFolder"], values["locforgeWorkspace"], actor)
-        except ValueError as exc:
-            self.locforge_note.setText(str(exc))
-            self.locforge_note.show()
-            return
-        self.locforge_note.setText("Checking LocForge in " + str(lf.folder) + "…")
-        self.locforge_note.show()
-        panel_ = self
-
-        def work():
-            try:
-                return {"ok": True, **lf.check()}
-            except LF.LocForgeError as exc:
-                return {"ok": False, "error": str(exc)}
-
-        def done(status):
-            try:
-                if status["ok"]:
-                    names = [p["name"] for p in status["projects"]]
-                    text = "LocForge %s · workspace %s · projects: %s." % (
-                        status["version"],
-                        status["workspace"],
-                        ", ".join(names) or "none yet",
-                    )
-                else:
-                    text = status["error"]
-                panel_.locforge_note.setText(text)
-            except RuntimeError:
-                pass  # the settings page was rebuilt meanwhile
-
-        self.window.run_async(work, done, guard=False)
 
     def build_local_ai(self, body):
         settings = self.window.data["settings"]

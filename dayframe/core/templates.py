@@ -49,7 +49,7 @@ BUILTIN = (
         "details": {"client": "{client}"},
         "checklist": _steps(
             "Read the source and check the scope",
-            "Set up the LocForge project and glossary",
+            "Set up the translation project and glossary",
             "Translate",
             "Self-review against the source",
             "Run QA",
@@ -89,7 +89,7 @@ BUILTIN = (
         "checklist": _steps(
             "Collect the terms from the source",
             "Confirm the preferred translations",
-            "Add them to the LocForge glossary",
+            "Add them to the glossary in Translate",
         ),
     },
     {

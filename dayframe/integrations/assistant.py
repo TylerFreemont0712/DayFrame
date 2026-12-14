@@ -1283,7 +1283,7 @@ def time_report(ctx, args):
 
 @tool(
     "translation_jobs",
-    "Translation jobs: client, direction, deadline, estimate and how far along they are in LocForge. "
+    "Translation jobs: client, direction, deadline, estimate and how far along they are in Translate. "
     "Delivered jobs are left out unless include_delivered is true.",
     {
         "client": {"type": "string", "description": "Part of the client's name"},
@@ -1308,7 +1308,7 @@ def translation_jobs(ctx, args):
             ("characters", details.get("characters")),
             ("due", job.get("due_date")),
             ("estimate", TR.duration(job["estimate_min"]) if job.get("estimate_min") else ""),
-            ("locforge_project", details.get("locforge_project")),
+            ("translation_project", details.get("locforge_project")),
         ):
             if value:
                 brief[field] = value
@@ -3453,7 +3453,7 @@ MODES = {
     "translation": {
         "name": "Translation",
         "glyph": "language",
-        "about": "Translation jobs with LocForge: progress, deadlines, follow-ups and terminology.",
+        "about": "Translation jobs and the workbench: progress, deadlines, follow-ups and terminology.",
         "tools": (
             "overview",
             "translation_jobs",
@@ -3474,14 +3474,14 @@ MODES = {
             "web_search",
             "read_web_page",
         ),
-        "notes": "Mode: translation. Focus on translation jobs and their LocForge progress, deadlines "
+        "notes": "Mode: translation. Focus on translation jobs and their progress in Translate, deadlines "
         "and work time. Use the Translation templates for reviews, deliveries and waiting for client "
         "feedback (create_from_template with parent set to the job). Look up terminology and client "
         "notes with search_notes before answering questions about them.",
         "suggestions": (
             "Which translation jobs are due soon?",
             "Add delivery and feedback tickets for my latest job",
-            "How far along is each job in LocForge?",
+            "How far along is each translation job?",
             "What do my notes say about this client?",
         ),
     },

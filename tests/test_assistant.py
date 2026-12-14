@@ -751,7 +751,7 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(
             (manual["due"], manual["direction"], manual["estimate"]), ("2026-12-10", "JA→EN", "1h 30m")
         )
-        self.assertEqual(menu["state"], "Not in LocForge")
+        self.assertEqual(menu["state"], "Not imported")
         self.assertNotIn("lines", menu)
         acme = A.run_tool(ctx, "translation_jobs", {"client": "acme", "include_delivered": True})
         self.assertEqual(sorted(j["state"] for j in acme["jobs"]), ["Delivered", "Reviewing"])

@@ -17,8 +17,8 @@ COLUMNS = ("Job", "Client", "Direction", "Due", "Approved", "State")
 
 
 def job_state(job, running=""):
-    """A short word for where a job stands, for the list and the panel; running is a LocForge
-    command in progress for it."""
+    """A short word for where a job stands, for the list and the panel; running is a workbench
+    task in progress for it."""
     return running or TR.state(job)
 
 
@@ -77,7 +77,9 @@ class JobList(QTreeWidget):
             self.scrollToItem(current)
         self.currentItemChanged.connect(self.current_changed)
         self.itemDoubleClicked.connect(
-            lambda item, _c: self.window.open_job_in_locforge(item.data(0, Qt.UserRole))
+            lambda item, _c: QTimer.singleShot(
+                0, lambda j=item.data(0, Qt.UserRole): self.window.open_job_document(j)
+            )
         )
 
     def paintEvent(self, event):
@@ -131,13 +133,10 @@ class JobList(QTreeWidget):
             return
         w = self.window
         menu = QMenu(self)
-        sent = bool((job.get("details") or {}).get("locforge_document"))
-        if sent:
-            menu.addAction(
-                icon("external-link-alt"), "Open in LocForge", lambda: w.open_job_in_locforge(job["id"])
-            )
-        else:
-            menu.addAction(icon("paper-plane"), "Send to LocForge", lambda: w.send_job(job["id"]))
+        if w.translate_supported() and w.job_target(job):
+            menu.addAction(icon("edit"), "Open in editor", lambda: w.open_job_document(job["id"]))
+        elif w.translate_supported():
+            menu.addAction(icon("file-import"), "Import and fill", lambda: w.import_job(job["id"]))
         menu.addAction(icon("file-alt"), "Open ticket", lambda: w.open_ticket_details(job["id"]))
         menu.addAction(
             icon("sitemap"), "Add follow-ups…", lambda: QTimer.singleShot(0, lambda: w.job_follow_ups(job))

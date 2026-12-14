@@ -40,9 +40,10 @@ def short_day(day_text):
 
 
 class JobIntakeDialog(FormDialog):
-    """analyses: one dict per file from TranslatePage.analyse_files."""
+    """analyses: one dict per file from integrations.workbench.analyse_file; translation_projects: the
+    translation workbench's projects; can_send: whether the jobs can be imported here."""
 
-    def __init__(self, window, analyses, locforge_projects=(), can_send=False, send_note=""):
+    def __init__(self, window, analyses, translation_projects=(), can_send=False, send_note=""):
         super().__init__(window, "New translation job" + ("s" if len(analyses) > 1 else ""))
         self.window = window
         self.analyses = analyses
@@ -127,15 +128,15 @@ class JobIntakeDialog(FormDialog):
         self.project = combo(projects)
         self.project.setAccessibleName("DayFrame project")
         form.addRow("DayFrame project", self.project)
-        self.locforge = QComboBox()
-        self.locforge.setEditable(True)
-        self.locforge.setAccessibleName("LocForge project")
-        self.locforge.addItems([p["name"] for p in locforge_projects])
-        self.locforge.lineEdit().setPlaceholderText("Created with the starter kit when LocForge lacks it")
-        self.locforge_touched = False
-        self.locforge.lineEdit().textEdited.connect(self.locforge_edited)
-        self.locforge.activated.connect(self.locforge_edited)
-        form.addRow("LocForge project", self.locforge)
+        self.translation_project = QComboBox()
+        self.translation_project.setEditable(True)
+        self.translation_project.setAccessibleName("Translation project")
+        self.translation_project.addItems([p["name"] for p in translation_projects])
+        self.translation_project.lineEdit().setPlaceholderText("A new one starts with the starter library")
+        self.project_touched = False
+        self.translation_project.lineEdit().textEdited.connect(self.project_edited)
+        self.translation_project.activated.connect(self.project_edited)
+        form.addRow("Translation project", self.translation_project)
         self.has_due = QCheckBox("Deadline")
         self.due = QDateEdit(QDate(self.today.year, self.today.month, self.today.day).addDays(3))
         self.due.setDisplayFormat("yyyy-MM-dd")
@@ -155,7 +156,7 @@ class JobIntakeDialog(FormDialog):
         self.plan_text = label("", "muted")
         self.plan_text.setWordWrap(True)
         form.addRow(self.plan, self.plan_text)
-        self.send = QCheckBox("Send to LocForge and run Translate after saving")
+        self.send = QCheckBox("Import and fill after saving")
         self.send.setChecked(can_send)
         self.send.setEnabled(can_send)
         if send_note:
@@ -172,13 +173,13 @@ class JobIntakeDialog(FormDialog):
 
     # Routing ---------------------------------------------------------------------------------
 
-    def locforge_edited(self, *_):
-        self.locforge_touched = True
+    def project_edited(self, *_):
+        self.project_touched = True
 
     def client_changed(self, text):
         client = text.strip()
-        if not self.locforge_touched:
-            self.locforge.setCurrentText(
+        if not self.project_touched:
+            self.translation_project.setCurrentText(
                 TR.project_for_client(self.tickets, client) or TR.safe_project_name(client, NEW_PROJECT_NAME)
             )
         # The client's last job decides the DayFrame project too, until the owner picks one.
@@ -261,8 +262,8 @@ class JobIntakeDialog(FormDialog):
                 r["direction"].setFocus()
                 r["direction"].showPopup()
                 return
-        if self.send.isChecked() and not self.locforge.currentText().strip():
-            self.locforge.setFocus()
+        if self.send.isChecked() and not self.translation_project.currentText().strip():
+            self.translation_project.setFocus()
             return
         due = self.due_date()
         if due and date.fromisoformat(due) < self.today:
@@ -291,7 +292,8 @@ class JobIntakeDialog(FormDialog):
             "jobs": jobs,
             "client": " ".join(self.client.currentText().split()),
             "project_id": self.project.currentData(),
-            "locforge_project": " ".join(self.locforge.currentText().split()),
+            # The ticket detail keeps its LocForge-era key (D-130).
+            "locforge_project": " ".join(self.translation_project.currentText().split()),
             "due_date": self.due_date(),
             "priority": self.priority.currentData(),
             "send": self.send.isChecked(),

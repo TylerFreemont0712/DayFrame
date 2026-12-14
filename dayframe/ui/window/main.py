@@ -34,6 +34,9 @@ from .notifications import NotificationsMixin
 from .workclock import WorkClockMixin
 from .assistant import AssistantPage
 from .translate import TranslatePage
+from .translate_editor import TranslateEditor
+from .translate_library import TranslateLibrary
+from .translate_review import TranslateReview
 from .workcodes import WorkCodesMixin
 from .trash import TrashMixin
 from .meetings import MeetingsMixin
@@ -59,6 +62,9 @@ class DayFrame(
     WorkCodesMixin,
     ReceiptsPage,
     TranslatePage,
+    TranslateEditor,
+    TranslateReview,
+    TranslateLibrary,
     AssistantPage,
     KnowledgePage,
     KnowledgeReviewMixin,
@@ -270,7 +276,7 @@ class DayFrame(
         self.stop_draft(quiet=True)
         if self.jobs:
             self.toast.setText(
-                "Finishing a database, sync or LocForge operation. Close again once it completes."
+                "Finishing a database, sync or translation task. Close again once it completes."
             )
             event.ignore()
             return
@@ -292,6 +298,7 @@ class DayFrame(
         self.timer.stop()
         self.sync_timer.stop()
         self.stop_notifications()
+        self.close_workbench()
         event.accept()
 
     def resizeEvent(self, event):

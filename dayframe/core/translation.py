@@ -1,11 +1,14 @@
-"""Translation jobs (D-096): the rules that route a new job and read its progress.
+"""Translation jobs (D-096, D-130): the rules that route a new job and read its progress.
 
 A job is a ticket of kind "translation" whose job fields live in the ticket's details (see
 kinds.TICKET_KINDS). When a file comes in, DayFrame works out the direction from its text,
-the document type (and so LocForge's starter kit and the ticket's checklist) from the file,
-the LocForge project from the client's earlier jobs, and an estimate from the size and the
-owner's past speed, with a free slot for the work before the deadline. The owner confirms
-each of these. Pure Python: no Qt, no SQLite, no subprocesses.
+the document type (and so the workbench's starter kit and the ticket's checklist) from the
+file, the translation project from the client's earlier jobs, and an estimate from the size
+and the owner's past speed, with a free slot for the work before the deadline. The owner
+confirms each of these. Pure Python: no Qt, no SQLite, no subprocesses.
+
+The job's link to its document keeps the detail keys of the LocForge days (``locforge_project``,
+``locforge_project_id``, ``locforge_document``): they are stored on synced tickets.
 """
 
 from __future__ import annotations
@@ -20,19 +23,19 @@ from . import planning
 from . import workhours as WH
 
 KIND = "translation"
-# File types LocForge imports (its `import` help); PDFs use its built-in reader.
+# File types the translation workbench reads (dayframe/translate/formats).
 SUPPORTED = (
     ".xlsx", ".csv", ".tsv", ".json", ".txt", ".md", ".docx", ".pptx", ".pdf", ".html", ".htm",
     ".srt", ".vtt", ".po", ".xliff", ".xlf", ".odt", ".odp", ".ods",
 )  # fmt: skip
-# LocForge's own rule for who acted: human:<name>, claude:<client> or system:<part>.
+# The old LocForge actor setting's rule, kept to check stored preferences.
 LOCFORGE_ACTOR = re.compile(r"^(human|claude|system):[A-Za-z0-9_.@\-]{1,100}$")
 FILTERS = (("open", "Open"), ("done", "Delivered"), ("all", "All"))
-# Job fields the owner edits on the Translate page; LocForge's ids and counts are DayFrame's own.
+# Job fields the owner edits on the Translate page; the document link and counts are DayFrame's own.
 EDITABLE = ("client", "direction", "document_type", "characters", "locforge_project")
 DIRECTIONS = (("ja>en", "Japanese → English"), ("en>ja", "English → Japanese"))
 DIRECTION_SHORT = {"ja>en": "JA→EN", "en>ja": "EN→JA"}
-# (key, name, LocForge starter kit)
+# (key, name, starter kit)
 DOCUMENT_TYPES = (
     ("game_script", "Game script or dialogue", "game"),
     ("game_ui", "Game UI and system text", "game"),
@@ -82,7 +85,7 @@ NAME_HINTS = (
 )
 CHECKLISTS = {
     "game": (
-        "Send to LocForge and run Translate",
+        "Import and fill from memory, terms and rules",
         "Translate the remaining lines",
         "Check length limits, placeholders and tags",
         "Run QA and clear the errors",
@@ -90,7 +93,7 @@ CHECKLISTS = {
         "Deliver",
     ),
     "business": (
-        "Send to LocForge and run Translate",
+        "Import and fill from memory, terms and rules",
         "Translate the remaining lines",
         "Check terms, names, numbers and dates",
         "Run QA and clear the errors",
@@ -161,7 +164,7 @@ def clients(tickets):
 
 
 def project_for_client(tickets, client):
-    """The LocForge project of the client's latest job, or ""."""
+    """The translation project of the client's latest job, or ""."""
     client = (client or "").strip().casefold()
     if not client:
         return ""
@@ -269,7 +272,7 @@ def free_slot(snapshot, due_date, minutes, zone, now_ms, today=None, taken=()):
 
 
 def progress(details):
-    """Approved share of the job's lines in LocForge, 0–100, or None before it was sent."""
+    """Approved share of the job's lines, 0–100, or None before it was imported."""
     total = (details or {}).get("segments")
     if not total:
         return None
@@ -281,8 +284,10 @@ def state(job):
     details = job.get("details") or {}
     if job["status"] == "done":
         return "Delivered"
+    if details.get("reimport"):
+        return "Import again"
     if not details.get("locforge_document"):
-        return "Not in LocForge"
+        return "Not imported"
     total = details.get("segments") or 0
     if total and details.get("approved", 0) >= total:
         return "Ready to export"
@@ -300,12 +305,12 @@ def describe(record, today):
     if done is not None:
         parts.append("%d%% approved" % done)
     elif not details.get("locforge_document"):
-        parts.append("not in LocForge yet")
+        parts.append("not imported yet")
     return " · ".join(p for p in parts if p)
 
 
 def safe_project_name(client, title=""):
-    """A LocForge project name for a new client."""
+    """A translation project name for a new client."""
     name = " ".join((client or title or "Translation").split())
     return name[:80]
 
@@ -331,7 +336,7 @@ def unique_name(name, taken, day):
         candidate = "%s (%s%s)%s" % (path.stem, day, "" if number == 1 else " " + str(number), path.suffix)
         if candidate.casefold() not in used:
             return candidate
-    raise ValueError("LocForge already has too many documents called " + name + ".")
+    raise ValueError("The project already has too many documents called " + name + ".")
 
 
 def visible(tickets, which, today=""):
@@ -346,7 +351,7 @@ def visible(tickets, which, today=""):
 
 
 def source_file(files, ticket_id):
-    """The job's newest source file, else its newest file LocForge can read, or None."""
+    """The job's newest source file, else its newest file the workbench can read, or None."""
     own = [
         f for f in files if f["owner_kind"] == "ticket" and f["owner_id"] == ticket_id and not f["archived"]
     ]
@@ -361,15 +366,12 @@ def source_file(files, ticket_id):
     return None
 
 
-def linked_documents(tickets, workspace, except_id=""):
-    """LocForge document ids that jobs other than except_id use in this workspace."""
-    folded = str(workspace).casefold()
+def linked_documents(tickets, except_id=""):
+    """Workbench document ids that jobs other than except_id use."""
     return {
         (t.get("details") or {}).get("locforge_document")
         for t in jobs(tickets)
-        if t["id"] != except_id
-        and str((t.get("details") or {}).get("locforge_workspace", "")).casefold() == folded
-        and (t.get("details") or {}).get("locforge_document")
+        if t["id"] != except_id and (t.get("details") or {}).get("locforge_document")
     }
 
 

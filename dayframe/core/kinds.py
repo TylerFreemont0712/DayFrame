@@ -64,15 +64,20 @@ def _translation_fields():
     from . import translation as TR
 
     return (
-        Field("client", "Client", help="Who the job is for; DayFrame remembers their LocForge project."),
+        Field("client", "Client", help="Who the job is for; DayFrame remembers their translation project."),
         Field("direction", "Direction", "choice", choices=TR.DIRECTIONS),
         Field(
             "document_type", "Document type", "choice", choices=tuple((k, n) for k, n, _ in TR.DOCUMENT_TYPES)
         ),
         Field("characters", "Source characters", "number"),
-        Field("locforge_project", "LocForge project"),
-        Field("locforge_document", "LocForge document", "number", help="The document's id in LocForge."),
-        Field("locforge_workspace", "LocForge workspace", maximum=1000),
+        # The keys keep their LocForge-era names: they are stored on synced tickets (D-130).
+        Field("locforge_project", "Translation project"),
+        Field(
+            "locforge_document",
+            "Document",
+            "number",
+            help="The document's number in the translation workbench.",
+        ),
         Field("segments", "Lines", "number"),
         Field("translated", "Lines translated", "number"),
         Field("approved", "Lines approved", "number"),

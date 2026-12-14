@@ -930,7 +930,7 @@ TYPE_HINTS = {
     "task": "A ticket: something to get done, with a deadline, estimate and checklist.",
     "email": "An email to answer or a reply to wait for.",
     "admin": "Approvals, expenses and paperwork that wait on someone else.",
-    "translation": "A translation job; the Translate page adds files and LocForge.",
+    "translation": "A translation job; the Translate page adds its files and works on them.",
     "meeting": "A meeting: a calendar event that is also a ticket with time and codes.",
     "appointment": "An appointment: a calendar event that is also a ticket.",
     "work": "A work session: planned time that is also a ticket.",
