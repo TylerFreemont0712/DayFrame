@@ -52,7 +52,7 @@ from ..views.files import FileList
 from ..views.jobs import JobList, job_state
 from ..widgets import button, combo, error, fit_combo_width, label, panel, row, scroll
 
-TABS = ("Jobs", "Editor", "Proposals", "Termbase", "Memory", "Rules", "Learn", "Stats")
+TABS = ("Jobs", "Editor", "Proposals", "Fit", "Termbase", "Memory", "Rules", "Learn", "Stats")
 PROGRESS_EVERY = 60
 MAX_INTAKE = 20
 FILE_FILTER = "Files the workbench reads (" + " ".join("*" + s for s in TR.SUPPORTED) + ");;All files (*)"
@@ -108,6 +108,7 @@ class TranslatePage:
     def reset_translate(self):
         """Forget the signed-in account's workbench state (logging out)."""
         self.stop_draft(quiet=True)
+        self.stop_fit(quiet=True)
         self.translate_running.clear()
         self.__dict__.setdefault("_workbench_queue", []).clear()
         self.translate_tab = "Jobs"
@@ -225,7 +226,7 @@ class TranslatePage:
         if wb is None:
             return {}
         try:
-            return {"Proposals": sum(wb.count_pending().values())}
+            return {"Proposals": sum(wb.count_pending().values()), "Fit": wb.count_fit_pending()}
         except TranslateError:
             return {}
 
@@ -274,6 +275,7 @@ class TranslatePage:
             entries += [
                 ("Fill the open document again", "magic", lambda: self.fill_document()),
                 ("Run QA on the open document", "spell-check", lambda: self.qa_document()),
+                ("Fit the open document to its layout", "expand", lambda: self.fit_open_document()),
                 ("Import a review sheet…", "file-import", lambda: self.import_review_file()),
                 ("Run the learning loop", "graduation-cap", lambda: self.run_learning()),
             ]

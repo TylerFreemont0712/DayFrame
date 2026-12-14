@@ -166,6 +166,8 @@ class TranslateEditor:
         menu = QMenu(more)
         menu.addAction(icon("magic"), "Fill again from memory, terms and rules", self.fill_document)
         menu.addAction(icon("spell-check"), "Run QA", self.qa_document)
+        if wb.fit_format(doc["id"]):
+            menu.addAction(icon("expand"), "Fit to layout…", lambda: self.open_fit(doc["id"]))
         menu.addSeparator()
         menu.addAction(icon("file-export"), "Export a copy…", lambda: self.export_document_file(doc["id"]))
         menu.addAction(icon("table"), "Export a review sheet…", lambda: self.export_review_file(doc))

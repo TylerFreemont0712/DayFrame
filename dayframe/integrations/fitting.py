@@ -130,6 +130,15 @@ class Measurer:
         return found, drawn
 
 
+def excerpt(c, texts, by_id, size=70):
+    """The start of a container's text as it was before the run, so the review can say which
+    shape, box or cell a change is for."""
+    words = " ".join(
+        " ".join(str((by_id.get(s) or {}).get("target") or texts.get(s) or "").split()) for s in c.segments
+    ).strip()
+    return words if len(words) <= size else words[: size - 1].rstrip() + "…"
+
+
 def reply_options(text):
     """{line id: [options]} from the model's reply; {} when it has nothing usable."""
     text = drafts.THINK.sub("", text or "")
@@ -277,6 +286,7 @@ def fit_document(wb, document_id, *, client=None, office=officefit, cancelled=la
         places[c.key] = {
             "group": sort,
             "label": label,
+            "text": excerpt(c, texts, by_id),
             **({"slide": c.where["slide"]} if fmt == "pptx" else {}),
         }
     result = wb.add_fit_changes(run["id"], layout + wording, places)
@@ -376,3 +386,25 @@ def draw(m, run_id, added, current, texts, changes, folder):
                 entry[side] = name
         out[key] = entry
     return out
+
+
+def report(summary):
+    """A one-line report of a run for the toast."""
+    where = {"pptx": "shape", "xlsx": "cell"}.get(summary.get("format"), "place")
+    before = len(summary.get("before") or ())
+    if not before and not summary.get("changes"):
+        return "Everything fits; nothing to change."
+    count = summary.get("changes") or 0
+    parts = ["%d %s%s did not fit" % (before, where, "" if before == 1 else "s")] if before else []
+    parts.append("%d change%s wait%s for you" % (count, "" if count == 1 else "s", "s" if count == 1 else ""))
+    if summary.get("wording"):
+        parts.append("%d of them shorter wording" % summary["wording"])
+    left = len(summary.get("left") or ())
+    if left:
+        parts.append("%d still do%s not fit" % (left, "es" if left == 1 else ""))
+    text = ", ".join(parts) + "."
+    if summary.get("no_ai") and not summary.get("error"):
+        text += " Shorter wording needs the local AI."
+    if summary.get("error"):
+        text += " The local AI stopped: " + summary["error"]
+    return text

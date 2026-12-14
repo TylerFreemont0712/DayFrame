@@ -63,6 +63,15 @@ class FitMixin:
                 (document_id, *statuses),
             )
 
+    def count_fit_pending(self, project=None):
+        """Changes waiting for review, in one project or all of them."""
+        with self.db.read() as db:
+            sql, params = "SELECT count(id) FROM fit_changes WHERE status='pending'", []
+            if project is not None:
+                sql += " AND project_id=?"
+                params.append(resolve_project(db, project)["id"])
+            return db.execute(sql, params).fetchone()[0]
+
     def fit_segments(self, document_id):
         """The document's lines with where they sit in the file and their translation."""
         with self.db.read() as db:

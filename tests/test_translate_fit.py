@@ -700,7 +700,11 @@ class FitRunTests(FitWorkbenchCase):
         self.assertEqual(summary["left"], [])
         rows = self.wb.fit_changes(self.doc)
         self.assertEqual([r["kind"] for r in rows], ["spacing", "box"])
-        self.assertEqual(rows[0]["place"], {"group": "S00001", "label": "Slide 1", "slide": 1})
+        self.assertEqual(
+            rows[0]["place"],
+            {"group": "S00001", "label": "Slide 1", "slide": 1,
+             "text": "Mina picked up the legendary Flame Sword from the ground and laughed…"},
+        )  # fmt: skip
         self.assertTrue(all(r["actor"] == "ai:stub" for r in rows))
         run = self.wb.fit_run(self.doc)
         self.assertEqual(run["status"], "done")
@@ -780,3 +784,188 @@ class FitRunTests(FitWorkbenchCase):
             fitting.reply_options('{"results": [{"id": 2, "options": "short"}]}'), {2: ["short"]}
         )
         self.assertEqual(fitting.reply_options("no"), {})
+
+
+def png(width=60, height=40):
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QColor, QImage
+
+    image = QImage(width, height, QImage.Format_RGB32)
+    image.fill(QColor("#336699"))
+    data = QByteArray()
+    buffer = QBuffer(data)
+    buffer.open(QIODevice.WriteOnly)
+    image.save(buffer, "PNG")
+    return bytes(data)
+
+
+class PicturePowerPoint(FakePowerPoint):
+    def run(self, fmt, files):
+        answers = super().run(fmt, files)
+        for answer in answers:
+            answer["pictures"] = [png() for _ in answer["pictures"]]
+        return answers
+
+
+class FitPageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        import shutil
+        import uuid
+
+        from pptx import Presentation
+        from pptx.util import Pt
+
+        from dayframe.data.store import Store
+        from dayframe.ui.window import DayFrame
+
+        self.errors = []
+        for where in ("translate", "translate_editor", "translate_fit"):
+            patcher = mock.patch(
+                "dayframe.ui.window.%s.error" % where, lambda parent, exc: self.errors.append(str(exc))
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.root = Path("build/test-data").absolute() / ("fit-page-" + uuid.uuid4().hex[:8])
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.s = Store(self.root / "profile")
+        self.s.register("owner", "pw")
+        self.w = DayFrame(self.s)
+        self.w.sync.persist_tokens = False
+        self.w.show()
+        self.settle()
+        wb = self.w.workbench()
+        self.pid = wb.create_project("Harbor Tale", direction="ja>en")["id"]
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        box = slide.shapes.add_textbox(Pt(36), Pt(144), Pt(216), Pt(57.6))
+        box.text_frame.text = "炎の剣を拾った。"
+        out = io.BytesIO()
+        prs.save(out)
+        self.doc = wb.import_bytes(self.pid, out.getvalue(), "deck.pptx")["document"]["id"]
+        line = wb.rows(self.pid, document_id=self.doc)[0]
+        wb.approve(
+            line["id"], base_revision=line["revision"],
+            target="Mina picked up the legendary Flame Sword from the ground and laughed out loud with joy.",
+        )  # fmt: skip
+        wb.set_fit_limits(self.pid, {"kinds": ["spacing", "box", "font"]})
+
+    def tearDown(self):
+        from PySide6.QtCore import QEvent, QThreadPool
+
+        QThreadPool.globalInstance().waitForDone()
+        self.w.draft_reader = None
+        self.w.close()
+        self.w.deleteLater()
+        self.w = None
+        self.app.processEvents()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.s.close()
+
+    def settle(self, rounds=4):
+        for _ in range(rounds):
+            self.app.processEvents()
+
+    def wait(self, condition, seconds=30):
+        import time
+
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.app.processEvents()
+            if condition():
+                self.settle()
+                return
+            time.sleep(0.02)
+        self.fail("timed out")
+
+    def buttons(self, text):
+        from PySide6.QtWidgets import QPushButton
+
+        return [b for b in self.w.findChildren(QPushButton) if b.text() == text and b.isVisible()]
+
+    def test_fit_review_accept_and_undo(self):
+        from PySide6.QtWidgets import QDialog, QLabel, QTabBar
+
+        from dayframe.ui.window import translate_fit
+
+        office = PicturePowerPoint()
+        with (
+            mock.patch.object(officefit, "run", office.run),
+            mock.patch.object(officefit, "available", lambda fmt: True),
+            mock.patch.object(translate_fit.FitDialog, "exec", lambda _d: QDialog.Accepted),
+        ):
+            self.w.open_fit(self.doc)
+            self.settle()
+            self.assertEqual(self.w.translate_tab, "Fit")
+            self.assertTrue(
+                any(lab.text().startswith("Not fitted yet") for lab in self.w.findChildren(QLabel))
+            )
+            (start,) = self.buttons("Fit to layout")
+            start.click()
+            self.assertIsNotNone(self.w.fit_job)
+            self.wait(lambda: self.w.fit_job is None)
+        self.assertEqual(self.errors, [])
+        self.assertEqual(self.w.toast.text(), "1 shape did not fit, 2 changes wait for you.")
+        self.assertEqual(self.w.translate_tab_counts()["Fit"], 2)
+        tabs = [t for t in self.w.findChildren(QTabBar, "translateTabs") if t.isVisible()]
+        self.assertIn("Fit (2)", [tabs[-1].tabText(i) for i in range(tabs[-1].count())])
+        pictures = [
+            lab
+            for lab in self.w.findChildren(QLabel)
+            if lab.accessibleName() in ("Before picture", "After picture")
+        ]
+        self.assertEqual(len(pictures), 2)
+        self.assertTrue(all(not p.pixmap().isNull() for p in pictures))
+        changes = [w for w in self.w.findChildren(QWidget_()) if w.accessibleName() == "Fit change"]
+        self.assertEqual(len(changes), 2)
+        # The run's actor is the system when the AI does not take part; only the owner reviews.
+        wb = self.w.workbench()
+        self.assertEqual(wb.fit_run(self.doc)["actor"], "system:fit")
+        (accept,) = self.buttons("Accept this slide")
+        accept.click()
+        self.settle()
+        self.assertEqual(self.w.toast.text(), "Accepted 2 changes")
+        self.assertEqual(wb.count_fit_pending(), 0)
+        self.assertEqual(len(wb.fit_layout(self.doc)), 2)
+        # An accepted layout change can be undone, after a question.
+        with mock.patch.object(translate_fit, "confirm", lambda *_a: True):
+            self.buttons("Undo")[0].click()
+            self.settle()
+        self.assertEqual(len(wb.fit_layout(self.doc)), 1)
+        # The editor's Document menu and Ctrl+K lead here.
+        self.w.open_document(self.doc)
+        self.settle()
+        self.w.fit_open_document()
+        self.settle()
+        self.assertEqual(self.w.translate_tab, "Fit")
+        self.assertIn("Fit the open document to its layout", [e[0] for e in self.w.palette_entries()])
+
+    def test_limits_dialog_saves_per_project(self):
+        from PySide6.QtWidgets import QDialog
+
+        from dayframe.ui.window import translate_fit
+
+        def accept(dialog):
+            dialog.kinds["wording"].setChecked(True)
+            dialog.font_floor.setValue(80)
+            dialog.keep_pages.setChecked(True)
+            return QDialog.Accepted
+
+        with mock.patch.object(translate_fit.LimitsDialog, "exec", accept):
+            self.w.edit_fit_limits(self.pid)
+        limits = self.w.workbench().fit_limits(self.pid)
+        self.assertEqual(limits.kinds, ("spacing", "box", "font", "wording"))
+        self.assertEqual(limits.font_floor, 0.8)
+        self.assertTrue(limits.keep_pages)
+        self.assertEqual(self.w.toast.text(), "Fit limits saved")
+
+
+def QWidget_():
+    from PySide6.QtWidgets import QWidget
+
+    return QWidget

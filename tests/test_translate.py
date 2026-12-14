@@ -917,7 +917,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.w.find_ticket(job["id"])["details"]["client"], "Acme")
 
 
-W_TABS = ("Jobs", "Editor", "Proposals", "Termbase", "Memory", "Rules", "Learn", "Stats")
+W_TABS = ("Jobs", "Editor", "Proposals", "Fit", "Termbase", "Memory", "Rules", "Learn", "Stats")
 
 
 if __name__ == "__main__":

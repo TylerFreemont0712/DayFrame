@@ -85,6 +85,11 @@ def database_path(root, account_id):
     return Path(root) / FOLDER / (str(account_id) + ".db")
 
 
+def fit_pictures(root, account_id):
+    """Where the fit review's pictures are kept, beside the account's database."""
+    return Path(root) / FOLDER / (str(account_id) + "-fit")
+
+
 def has_database(root, account_id):
     return database_path(root, account_id).is_file()
 

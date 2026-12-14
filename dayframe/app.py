@@ -71,7 +71,7 @@ def smoke_translate(window, grab):
 
     from .translate.learn import align
     from .ui.window import translate, translate_drafts, translate_editor, translate_library
-    from .ui.window import translate_modes, translate_review
+    from .ui.window import translate_fit, translate_modes, translate_review
 
     words = [u.text for u in align.units("炎の剣を拾った。", "ja")]
     if "剣" not in words:
@@ -128,6 +128,7 @@ def smoke_translate(window, grab):
     modules = (
         translate,
         translate_drafts,
+        translate_fit,
         translate_editor,
         translate_library,
         translate_modes,
@@ -156,6 +157,9 @@ def smoke_translate(window, grab):
         window.set_translate_view("lines")
         show_line("deck.pptx", 1)
         grab("native-translate-slide")
+        window.draft_reader = None
+        window.open_fit(documents["deck.pptx"])
+        grab("native-translate-fit")
         for tab in ("Proposals", "Termbase", "Learn"):
             window.draft_reader = None
             window.set_translate_tab(tab)

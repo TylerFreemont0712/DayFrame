@@ -35,6 +35,7 @@ from .workclock import WorkClockMixin
 from .assistant import AssistantPage
 from .translate import TranslatePage
 from .translate_drafts import TranslateDrafts
+from .translate_fit import TranslateFit
 from .translate_editor import TranslateEditor
 from .translate_preview import TranslatePreview
 from .translate_library import TranslateLibrary
@@ -67,6 +68,7 @@ class DayFrame(
     TranslatePage,
     TranslateEditor,
     TranslateDrafts,
+    TranslateFit,
     TranslatePreview,
     TranslateModes,
     TranslateReview,
@@ -280,6 +282,7 @@ class DayFrame(
         self.abort_assistant()
         self.close_knowledge()
         self.stop_draft(quiet=True)
+        self.stop_fit(quiet=True)
         if self.jobs:
             self.toast.setText(
                 "Finishing a database, sync or translation task. Close again once it completes."
