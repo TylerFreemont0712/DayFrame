@@ -59,6 +59,115 @@ def watch_for_hangs(app, data_dir):
     return log, timer
 
 
+def smoke_translate(window, grab):
+    """Translate in the packaged app (D-130): the workbench's database, Sudachi's dictionary, the
+    starter library, the Office readers and writers, the line's preview and the editor's modes
+    all depend on packaged files and libraries. Made-up lines only."""
+    import io
+
+    import docx
+    import openpyxl
+    import pptx
+
+    from .translate.learn import align
+    from .ui.window import translate, translate_drafts, translate_editor, translate_library
+    from .ui.window import translate_modes, translate_review
+
+    words = [u.text for u in align.units("炎の剣を拾った。", "ja")]
+    if "剣" not in words:
+        raise RuntimeError("Sudachi did not cut Japanese into words: %r" % words)
+    window.navigate("Translate")
+    wb = window.workbench()
+    if wb is None:
+        raise RuntimeError("Translate's workbench did not open.")
+    project = wb.create_project("Harbor Tale", direction="ja>en")["id"]
+    wb.install_starter(project)
+    glossary = wb.default_glossary(project)
+    wb.add_concept(
+        glossary["id"],
+        [
+            {"lang": "ja", "text": "炎の剣"},
+            {"lang": "en", "text": "Flame Sword"},
+            {"lang": "en", "text": "Fire Sword", "usage": "forbidden"},
+        ],
+    )
+    deck = pptx.Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[1])
+    slide.shapes.title.text = "港町の朝"
+    slide.placeholders[1].text = "炎の剣を拾った。"
+    page = docx.Document()
+    page.add_paragraph("港に朝日が昇る。")
+    book = openpyxl.Workbook()
+    book.active.append(["key", "ja", "en"])
+    book.active.append(["a", "船が出る。", ""])
+    files = {
+        "script.csv": (
+            "key,speaker,ja,en\nch1.001,ミナ,おはよう、ゴロウ。,\nch1.002,ゴロウ,炎の剣を拾った。,\n"
+            "ch1.003,ミナ,港に朝日が昇る。,\n"
+        ).encode("utf-8")
+    }
+    for name, made in (("deck.pptx", deck), ("page.docx", page), ("sheet.xlsx", book)):
+        data = io.BytesIO()
+        made.save(data)
+        files[name] = data.getvalue()
+    documents = {}
+    for name, data in files.items():
+        documents[name] = wb.import_bytes(project, data, name)["document"]["id"]
+        if not wb.rows(project, document_id=documents[name]):
+            raise RuntimeError("Translate read no lines from " + name)
+    wb.run_fill(project)
+    first = wb.rows(project, document_id=documents["script.csv"])[0]
+    wb.approve(first["id"], base_revision=first["revision"], target="Morning, Goro.")
+    for name, document in documents.items():
+        out, _filename = wb.export_bytes(document)
+        if not out or (name[-4:] in ("pptx", "docx", "xlsx") and not out.startswith(b"PK")):
+            raise RuntimeError("Translate could not write " + name)
+
+    # An error on the page would open a message box and stall the check: fail it instead.
+    errors = []
+    modules = (
+        translate,
+        translate_drafts,
+        translate_editor,
+        translate_library,
+        translate_modes,
+        translate_review,
+    )
+    saved = [module.error for module in modules]
+    for module in modules:
+        module.error = lambda parent, exc: errors.append(str(exc))
+    try:
+
+        def show_line(name, index):
+            window.draft_reader = None
+            window.open_document(documents[name])
+            window.select_segment(wb.rows(project, document_id=documents[name])[index]["id"])
+
+        window.set_translate_tab("Jobs")
+        grab("native-translate-jobs")
+        show_line("script.csv", 1)
+        grab("native-translate-editor")
+        for mode in ("chips", "align", "box"):
+            window.set_translate_mode(mode)
+            grab("native-translate-" + mode)
+        window.set_translate_mode("text")
+        window.set_translate_view("scene")
+        grab("native-translate-scene")
+        window.set_translate_view("lines")
+        show_line("deck.pptx", 1)
+        grab("native-translate-slide")
+        for tab in ("Proposals", "Termbase", "Learn"):
+            window.draft_reader = None
+            window.set_translate_tab(tab)
+            grab("native-translate-" + tab.lower())
+    finally:
+        for module, function in zip(modules, saved):
+            module.error = function
+    if errors:
+        raise RuntimeError("Translate: " + "; ".join(errors))
+    window.draft_reader = None
+
+
 def main():
     parser = argparse.ArgumentParser(description="DayFrame native desktop")
     parser.add_argument("--data-dir", type=Path, default=data_directory())
@@ -269,6 +378,11 @@ def main():
                 skills = {s["name"] for s in SK.find(window.skill_folders())}
                 if not {"knowledge-notes", "presentations"} <= skills:
                     raise RuntimeError("The built-in skills are missing; found: " + ", ".join(sorted(skills)))
+                if window.translate_supported():
+                    window.store.settings({"theme": "graphite"})
+                    apply_theme(window.store.settings())
+                    window.build_shell()
+                    smoke_translate(window, grab)
                 for theme in ("graphite", "terminal"):
                     window.store.settings({"theme": theme})
                     apply_theme(window.store.settings())
