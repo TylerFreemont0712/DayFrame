@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.12.0 — 2026-12-14
+
 - The Translate editor has four modes for a line, F3 to F6: Text; Chips, to drag the translation's words into a new order and swap a term for the glossary's form or one you used before; Align, to link source and target words (saved links build a phrase table the editor and the local AI draw on); and Box, to see the line in its game text box and drag its line breaks, with kinsoku and overflow marked. A Scene view reads the current scene as a script, and character profiles (how someone talks, their pronouns, sample lines) show with their lines and guide the local AI's drafts.
 - Translate's Learn tab shows how the work is going: the share of lines approved as they were week by week, which sources of translations you correct and how much, what the learning loop found waiting in Proposals, and what it has learned so far. The loop also runs by itself when a job is marked delivered.
 - Translate has LocForge's workbench built in: Jobs, Editor, Proposals, Termbase, Memory, Rules, Learn and Stats tabs, with Ctrl+K to jump to any tab, job, document or command. Importing a job fills what it can from memory, terms and rules; the Editor approves a line with Ctrl+Enter and moves to the next one that needs work, with memory matches, terms, live checks, history and questions beside it. Everything others suggest waits in Proposals for you. Each account keeps its translation work in a database of its own on this computer, backed up with DayFrame's own. If you used LocForge, Translate offers to move its work in once and links your jobs to their documents again; LocForge itself is left as it was. Windows only for now.
