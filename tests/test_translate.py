@@ -681,6 +681,12 @@ class WindowTests(unittest.TestCase):
         self.w.refresh_progress(force=True)
         self.wait(lambda: self.w.find_ticket(job["id"])["details"]["approved"] == 3)
         self.w.mark_delivered(job["id"])
+        # Delivering runs the learning loop quietly in the background.
+        self.assertIn("learn", self.w.translate_running)
+        self.wait(lambda: not self.w.translate_running)
+        with wb.db.read() as db:
+            runs = db.execute("SELECT count(*) FROM events WHERE kind='learn.run'").fetchone()[0]
+        self.assertEqual(runs, 1)
         job = self.w.find_ticket(job["id"])
         self.assertEqual(job["status"], "done")
         self.assertEqual(job["details"]["delivered"], D.day_key(self.w.data["settings"]["timezone"]))
@@ -846,6 +852,48 @@ class WindowTests(unittest.TestCase):
             self.assertIn(
                 "To check against the page", self.w.toast.text().replace("line(s) to check", "To check")
             )
+
+    def test_the_learn_tab_shows_what_the_loop_found_and_learned(self):
+        from PySide6.QtWidgets import QLabel, QPushButton, QTreeWidget
+
+        (job,), _, _ = self.intake()
+        wb = self.w.workbench()
+        project = job["details"]["locforge_project_id"]
+        ai = wb.acting_as("ai:stub")
+        for line in wb.rows(project):
+            proposal = ai.submit_translation(
+                line["id"], "At the hotel " + line["key"], base_revision=line["revision"]
+            )
+            wb.accept(proposal["id"], edited="At the inn " + line["key"])
+        self.w.set_translate_tab("Learn")
+        self.settle()
+        learn = next(b for b in self.w.findChildren(QPushButton) if b.text() == "Run the learning loop")
+        learn.click()
+        self.wait(lambda: not self.w.translate_running)
+        self.assertIn("1 corrections", self.w.toast.text())
+        self.w.refresh_page()
+        self.settle()
+        tables = {t.accessibleName(): t for t in self.w.findChildren(QTreeWidget)}
+        trend = tables["Weekly trend"]
+        last = trend.topLevelItem(trend.topLevelItemCount() - 1)
+        self.assertEqual([last.text(i) for i in (1, 2, 3)], ["3", "3", "0%"])
+        sources = tables["Corrections by source"]
+        self.assertEqual(
+            [sources.topLevelItem(0).text(i) for i in (0, 1, 2)], ["Local AI (stub)", "3", "100%"]
+        )
+        # The starter glossary already has "inn", so the loop proposes marking "hotel" as not to use.
+        waiting = next(b for b in self.w.findChildren(QPushButton) if b.text() == "Term change: 1")
+        waiting.click()
+        self.settle()
+        self.assertEqual((self.w.translate_tab, self.w.translate_proposal_kind), ("Proposals", "term_change"))
+        pending = wb.list_proposals(project, kind="term_change")
+        self.assertIn("You made this change in 3 lines.", [w.text() for w in self.w.findChildren(QLabel)])
+        wb.accept(pending[0]["id"])
+        self.w.set_translate_tab("Learn")
+        self.settle()
+        learned = {t.accessibleName(): t for t in self.w.findChildren(QTreeWidget)}["Learned so far"]
+        self.assertEqual(learned.topLevelItem(0).text(1), "Mark “hotel” as not to use")
+        self.assertEqual(self.errors, [])
 
     def test_saving_the_form_keeps_progress_read_meanwhile(self):
         (job,), _, _ = self.intake()

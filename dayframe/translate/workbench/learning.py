@@ -326,6 +326,65 @@ class LearningMixin:
         return result
 
     # ------------------------------------------------------------------ metrics
+    def trend(self, project, *, weeks=8):
+        """Week by week, newest last: lines approved, how many of them the owner had to correct
+        first, and the share approved as they were (filled, drafted or proposed). The learning
+        loop is working when that share goes up."""
+        import datetime as dt
+
+        with self.db.read() as db:
+            pid = resolve_project(db, project)["id"]
+            seg_ids = (
+                "SELECT s.id FROM segments s JOIN documents d ON d.id=s.document_id WHERE d.project_id=?"
+            )
+            approvals = db.execute(
+                "SELECT r.created_at, r.translation_id FROM translation_revisions r JOIN translations t"
+                " ON t.id=r.translation_id WHERE r.status='approved' AND t.segment_id IN (%s)" % seg_ids,
+                (pid,),
+            ).fetchall()
+            edits = db.execute(
+                "SELECT at, translation_id FROM edit_events WHERE segment_id IN (%s)" % seg_ids, (pid,)
+            ).fetchall()
+        today = dt.date.today()
+        start = today - dt.timedelta(days=today.weekday() + 7 * (weeks - 1))
+
+        def week(stamp):
+            day = dt.date.fromisoformat(str(stamp)[:10])
+            return None if day < start else (day - start).days // 7
+
+        corrected = defaultdict(set)
+        for at, tid in edits:
+            index = week(at)
+            if index is not None:
+                corrected[index].add(tid)
+        rows = [
+            {"week": (start + dt.timedelta(days=7 * i)).isoformat(), "approved": 0, "corrected": 0}
+            for i in range(weeks)
+        ]
+        for at, tid in approvals:
+            index = week(at)
+            if index is None:
+                continue
+            rows[index]["approved"] += 1
+            if tid in corrected[index]:
+                rows[index]["corrected"] += 1
+        for r in rows:
+            r["as_they_were"] = (
+                round((r["approved"] - r["corrected"]) / r["approved"], 4) if r["approved"] else None
+            )
+        return rows
+
+    def learned(self, project, *, limit=50):
+        """What the learning loop proposed and the owner accepted, newest first."""
+        with self.db.read() as db:
+            pid = resolve_project(db, project)["id"]
+            return db.all(
+                "proposals",
+                "SELECT * FROM proposals WHERE project_id=? AND author=? AND status='accepted'"
+                " ORDER BY reviewed_at DESC, id DESC LIMIT ?",
+                (pid, LEARNER, int(limit)),
+            )
+
     def progress(self, project):
         """ "Getting better" metrics and the trust report per author."""
         from rapidfuzz.distance import Levenshtein
@@ -372,7 +431,8 @@ class LearningMixin:
         edit_stats = {}
         for origin in sorted(by_origin):
             values = by_origin[origin]
-            made = int(produced.get(origin, 0)) or len(values)
+            # A draft accepted after an edit leaves no revision of its own, only the edit.
+            made = int(produced.get(origin, 0)) + accepted_edited.get(origin, 0) or len(values)
             edit_stats[origin] = {
                 "edits": len(values),
                 "edit_rate": round(len(values) / max(made, 1), 4),

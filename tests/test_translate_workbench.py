@@ -250,6 +250,17 @@ class LearningTests(WorkbenchCase):
         overview = self.wb.document_rows(self.pid)
         self.assertEqual((overview[0]["status"], overview[0]["percent_approved"]), ("complete", 100))
         self.assertEqual(self.wb.project_rows()[0]["proposals"], 1)
+        # This week's approvals were all corrected first; what the owner accepts is listed as learned.
+        week = self.wb.trend(self.pid, weeks=4)
+        self.assertEqual(len(week), 4)
+        self.assertEqual((week[-1]["approved"], week[-1]["corrected"], week[-1]["as_they_were"]), (3, 3, 0.0))
+        self.assertIsNone(week[0]["as_they_were"])
+        self.assertEqual(self.wb.learned(self.pid), [])
+        self.wb.accept(mined["proposals"][0]["proposal_id"])
+        self.assertEqual([p["kind"] for p in self.wb.learned(self.pid)], ["substitution"])
+        line = self.row("l0")
+        self.wb.approve(line["id"], base_revision=line["revision"], target="Stayed at inn number 0.")
+        self.assertEqual(self.wb.trend(self.pid, weeks=1)[0]["approved"], 4)
 
 
 class DeletionTests(WorkbenchCase):

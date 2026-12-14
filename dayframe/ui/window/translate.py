@@ -838,6 +838,10 @@ class TranslatePage:
         if self.execute("ticket.save", patch):
             self.undo_action = lambda: self.execute("ticket.save", {"id": job_id, **before})
             self.toast.setText("Marked delivered · Ctrl+Z to undo")
+            target = self.job_target(job)
+            if target and self.translate_supported() and self.workbench_ready():
+                # A delivered job's approvals are final: let the loop look for what they teach.
+                self.run_learning(target[0], quiet=True)
 
     def reopen_job(self, job_id):
         job = self.find_ticket(job_id)

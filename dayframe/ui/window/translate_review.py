@@ -10,9 +10,18 @@ kept.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QHeaderView, QPlainTextEdit, QSplitter, QTreeWidget, QTreeWidgetItem
+from PySide6.QtWidgets import (
+    QHeaderView,
+    QPlainTextEdit,
+    QSplitter,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ...translate.errors import TranslateError
+from ...translate.workbench.learning import LEARNER
 from ..code_dialogs import confirm
 from ..widgets import ask_text, button, combo, error, fit_combo_width, label, panel, row, scroll
 
@@ -54,6 +63,55 @@ def proposal_text(p):
     if kind == "context":
         return ", ".join("%s: %s" % (k, v) for k, v in sorted(payload.items()) if v not in (None, ""))
     return str(payload)
+
+
+ORIGIN_NAMES = {
+    "passthrough": "Kept as it was (numbers, names)",
+    "tm_exact": "Memory, the same line",
+    "tm_exact_ctx": "Memory, the same line in the same place",
+    "tm_repaired": "Memory, repaired",
+    "tm_fuzzy": "Memory, a close match",
+    "glossary_full": "Glossary",
+    "pattern": "Rules",
+}
+
+
+def origin_name(origin):
+    """Where a translation came from, for the learning views."""
+    if origin in ORIGIN_NAMES:
+        return ORIGIN_NAMES[origin]
+    if ":" in (origin or ""):
+        return author_name(origin)
+    return (origin or "").replace("_", " ").capitalize()
+
+
+def evidence_text(p):
+    """Why the learning loop proposes something, in a sentence or two."""
+    evidence = (p["payload"] or {}).get("evidence")
+    payload = p["payload"] or {}
+    if p["kind"] in ("substitution", "term_change") and isinstance(evidence, dict):
+        count = len(evidence.get("segments") or []) or evidence.get("count") or 0
+        return "You made this change in %d lines." % count if count else ""
+    if p["kind"] == "pattern_rule":
+        examples = payload.get("examples") or []
+        if examples:
+            return "Your approved lines follow it, for example: " + " / ".join(map(str, examples[:3]))
+    if isinstance(evidence, (list, dict)):
+        return ""
+    return str(evidence or "")
+
+
+def fit_rows(view, rows):
+    """Size a table to show ``rows`` rows without scrolling."""
+    height = view.header().sizeHint().height() + 2 * view.frameWidth() + 4
+    height += max(1, rows) * max(view.sizeHintForRow(0), 20)
+    view.setFixedHeight(height)
+
+
+def week_label(day):
+    import datetime as dt
+
+    return dt.date.fromisoformat(day).strftime("%d %b").lstrip("0")
 
 
 def table(columns, stretch=1):
@@ -212,13 +270,9 @@ class TranslateReview:
             text.setWordWrap(True)
             text.setTextInteractionFlags(Qt.TextSelectableByMouse)
             bl.addWidget(text)
-            evidence = (p["payload"] or {}).get("evidence")
-            if evidence:
-                hint = label(
-                    "Why: "
-                    + (", ".join(map(str, evidence)) if isinstance(evidence, list) else str(evidence))[:400],
-                    "muted",
-                )
+            why = evidence_text(p)
+            if why:
+                hint = label(why[:400], "muted")
                 hint.setWordWrap(True)
                 bl.addWidget(hint)
         original = (p["payload"] or {}).get("target", "")
@@ -311,6 +365,9 @@ class TranslateReview:
     # Learn ---------------------------------------------------------------------------------------
 
     def show_translate_learn(self):
+        """The learning loop (D-132): what it found waiting for the owner, the terms that recur,
+        whether the work is getting better week by week, which sources of translations get
+        corrected, and what has been learned so far."""
         wb = self.workbench()
         project = self.workbench_project()
         if project is None:
@@ -326,19 +383,41 @@ class TranslateReview:
         )
         self.work_layout.addWidget(row(label("Project", "muted"), self.project_picker(), None, learn))
         if running:
-            self.work_layout.addWidget(label(self.translate_running["learn"], "muted"))
+            busy = label(self.translate_running["learn"], "muted")
+            busy.setObjectName("translateBusy")
+            busy.setProperty("busyKey", "learn")
+            self.work_layout.addWidget(busy)
         about = label(
-            "Corrections and patterns the loop finds go to Proposals. Terms that recur in the sources are "
-            "listed here: give one a translation to add it to the project's glossary.",
+            "The loop also runs by itself when a job is marked delivered. Approving a line teaches the "
+            "memory at once; corrections, recurring terms and patterns become proposals for you.",
             "muted",
         )
         about.setWordWrap(True)
         self.work_layout.addWidget(about)
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        split.addWidget(self.learn_candidates(wb, project))
+        side = QWidget()
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(0, 0, 0, 0)
+        for part in (self.learn_waiting, self.learn_trend, self.learn_corrections, self.learned_so_far):
+            sl.addWidget(part(wb, project))
+        sl.addStretch()
+        split.addWidget(scroll(side))
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 1)
+        split.setSizes([540, 540])
+        self.work_layout.addWidget(split, 1)
+
+    def learn_candidates(self, wb, project):
+        box, bl = panel("Terms that recur")
         candidates = wb.term_candidates(project["id"], limit=300)
         if not candidates:
-            self.work_layout.addWidget(label("No term candidates waiting.", "muted"))
-            self.work_layout.addStretch()
-            return
+            hint = label("No term candidates waiting. Run the loop to look for some.", "muted")
+            hint.setWordWrap(True)
+            bl.addWidget(hint)
+            bl.addStretch()
+            return box
         listing = table(("Term", "Seen", "Score", "Suggested translation"), 3)
         listing.setAccessibleName("Term candidates")
         for c in candidates:
@@ -358,31 +437,130 @@ class TranslateReview:
             item = listing.currentItem()
             return next((c for c in candidates if item and c["id"] == item.data(0, Qt.UserRole)), None)
 
-        self.work_layout.addWidget(listing, 1)
-        self.work_layout.addWidget(
+        bl.addWidget(listing, 1)
+        bl.addWidget(
             row(
                 button("Add to the glossary…", lambda: self.accept_candidate(chosen()), "plus", True),
                 button("Not a term", lambda: self.reject_candidate(chosen()), "times"),
                 None,
             )
         )
+        return box
 
-    def run_learning(self):
-        project = self.workbench_project()
-        if project is None or "learn" in self.translate_running:
+    def learn_waiting(self, wb, project):
+        box, bl = panel("Waiting for you")
+        pending = [p for p in wb.list_proposals(project["id"], limit=1000) if p["author"] == LEARNER]
+        counts = {}
+        for p in pending:
+            counts[p["kind"]] = counts.get(p["kind"], 0) + 1
+        if not counts:
+            bl.addWidget(label("Nothing the loop found is waiting.", "muted"))
+            return box
+        for kind, count in sorted(counts.items()):
+            open_kind = button(
+                "%s: %d" % (KIND_NAMES.get(kind, kind), count),
+                lambda _=False, k=kind: self.review_learned(k),
+                "inbox",
+            )
+            open_kind.setToolTip("Review them in Proposals")
+            bl.addWidget(row(open_kind, None))
+        return box
+
+    def review_learned(self, kind):
+        self.translate_proposal_kind = kind
+        self.__dict__.pop("translate_proposal", None)
+        self.set_translate_tab("Proposals")
+
+    def learn_trend(self, wb, project):
+        box, bl = panel("Getting better")
+        weeks = wb.trend(project["id"], weeks=8)
+        done = [w for w in weeks if w["approved"]]
+        if not done:
+            bl.addWidget(label("No lines approved in the last eight weeks.", "muted"))
+            return box
+        first, last = done[0], done[-1]
+        summary = "%d%% of the lines approved in the week of %s were right as they were" % (
+            round(100 * last["as_they_were"]), week_label(last["week"]),
+        )  # fmt: skip
+        if len(done) > 1:
+            change = round(100 * (last["as_they_were"] - first["as_they_were"]))
+            summary += ", %s %d points from the week of %s." % (
+                "up" if change >= 0 else "down", abs(change), week_label(first["week"]),
+            )  # fmt: skip
+        else:
+            summary += "."
+        text = label(summary)
+        text.setWordWrap(True)
+        bl.addWidget(text)
+        listing = table(("Week of", "Approved", "Corrected first", "Right as they were"), 0)
+        listing.setAccessibleName("Weekly trend")
+        for w in weeks:
+            share = "" if w["as_they_were"] is None else "%d%%" % round(100 * w["as_they_were"])
+            listing.addTopLevelItem(
+                QTreeWidgetItem([week_label(w["week"]), str(w["approved"]), str(w["corrected"]), share])
+            )
+        fit_rows(listing, len(weeks))
+        bl.addWidget(listing)
+        return box
+
+    def learn_corrections(self, wb, project):
+        box, bl = panel("Corrections by source")
+        edits = wb.progress(project["id"])["edits_by_origin"]
+        if not edits:
+            bl.addWidget(label("You have not corrected any lines yet.", "muted"))
+            return box
+        listing = table(("Where the text came from", "Corrected", "Of its lines", "Average change"), 0)
+        listing.setAccessibleName("Corrections by source")
+        for origin, e in sorted(edits.items(), key=lambda kv: -kv[1]["edits"]):
+            listing.addTopLevelItem(
+                QTreeWidgetItem(
+                    [
+                        origin_name(origin), str(e["edits"]), "%d%%" % round(100 * e["edit_rate"]),
+                        "%d%%" % round(100 * e["avg_edit_distance"]),
+                    ]
+                )
+            )  # fmt: skip
+        fit_rows(listing, len(edits))
+        bl.addWidget(listing)
+        return box
+
+    def learned_so_far(self, wb, project):
+        box, bl = panel("Learned so far")
+        learned = wb.learned(project["id"], limit=50)
+        if not learned:
+            bl.addWidget(label("Nothing yet: what you accept from the loop is listed here.", "muted"))
+            return box
+        listing = table(("Kind", "What", "Accepted"), 1)
+        listing.setAccessibleName("Learned so far")
+        for p in learned:
+            when = str(p["reviewed_at"] or p["created_at"])[:10]
+            listing.addTopLevelItem(
+                QTreeWidgetItem([KIND_NAMES.get(p["kind"], p["kind"]), proposal_text(p), when])
+            )
+        fit_rows(listing, min(len(learned), 12))
+        bl.addWidget(listing)
+        return box
+
+    def run_learning(self, project_id=None, quiet=False):
+        """Run every miner on a project in a worker. Quiet (after a delivery) says nothing unless
+        the loop found something."""
+        project_id = project_id or (self.workbench_project() or {}).get("id")
+        if not project_id or "learn" in self.translate_running:
             return
 
         def done(result):
             found = result["candidates"]["new"]
             edits = len(result["edits"]["proposals"])
             patterns = len(result["patterns"]["proposals"])
+            if quiet and not (found or edits or patterns):
+                return
             self.toast.setText(
-                "Learning loop: %d new term candidates, %d corrections and %d patterns to review."
-                % (found, edits, patterns)
+                "Learning loop: %d new term candidates, %d corrections and %d patterns to review%s."
+                % (found, edits, patterns, " (Translate › Learn)" if quiet else "")
             )
 
         self.workbench_task(
-            "learn", "Learning from the project's lines…", lambda: (lambda wb: wb.learn(project["id"]), done)
+            "learn", "Learning from the project's lines…", lambda: (lambda wb: wb.learn(project_id), done)
         )
 
     def accept_candidate(self, candidate):
