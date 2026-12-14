@@ -38,19 +38,19 @@ An explicitly requested validation build stays in dist/build output and does not
 
 | Item | Value |
 |---|---|
-| Version | 0.11.2 |
-| Packaged date | 2026-12-11 |
-| Source commit | e4858e4c2a3f18fdafe463cbdeecce60830ac830 (the version commit; project notes under their project and write_note's project are 1ccab7d) |
-| Windows artifacts | release/native-0.11.2/DayFrame/ (portable, 934 files) with SHA256SUMS.txt and verification.json, on the development machine |
-| Verification | 154-screen packaged smoke check with a fresh isolated profile. The owner asked to skip the full source suite; tests.test_knowledge_page, tests.test_assistant and tests.test_knowledge passed (97 tests) and ruff is clean. The read view (0.11.1) has been checked offscreen only; pictures in it and the assistant filing a real note under a project have not been tried by hand |
+| Version | 0.12.0 |
+| Packaged date | 2026-12-14 |
+| Source commit | e8d08321b17da4c47dafcd1e9743f1ac5e7de975 (the smoke check's Translate leg; the version commit is 17fe8fc and the last feature commit 7457f37) |
+| Windows artifacts | release/native-0.12.0/DayFrame/ (portable, 1333 files) with SHA256SUMS.txt and verification.json, on the development machine |
+| Verification | Full source suite on 7457f37: 645 tests passed; ruff is clean. 163-screen packaged smoke check with a fresh isolated profile, now including Translate: a workbench with made-up lines, Sudachi cutting Japanese, the starter library, CSV, PowerPoint, Word and Excel files read and written, the Chips, Align and Box modes, the Scene view, a slide preview and the Proposals, Termbase and Learn tabs. The move from LocForge has not been run on the owner's real profile, the local AI's drafts have not been tried with the real model in the package, and next-ocr is not in E:\LLM\ocr yet |
 | Build tools | Python 3.14.10, PyInstaller 6.22.3 |
-| DayFrame.exe SHA-256 | 43db81063f9e1314d2657a90523ef45bf244f1a6aa56354a9560d42a7fc7220d |
-| Windows installer | Not built for 0.11.2: NSIS is not installed on this machine. The 0.5.2 installer remains the last one built |
+| DayFrame.exe SHA-256 | cf64341c3d71e208f7841450b8823f9ab47743fb2a275d29c3b3fd99aca4272c |
+| Windows installer | Not built for 0.12.0: NSIS is not installed on this machine. The 0.5.2 installer remains the last one built |
 | Source review and CI | Kept local on branch foundations: nothing was pushed and no CI ran |
-| Hub | No change from 0.10.0 (schema 19); a hub updated for 0.10.0 serves 0.11.2 |
-| Linux Mint | Not built or verified for 0.11.2 |
+| Hub | No change from 0.10.0 (schema 19); the translation database is device-only and never reaches the hub |
+| Linux Mint | Not built or verified for 0.12.0; Translate shows a Windows-only notice there |
 | GitHub publication | None: no GitHub Release or release tag |
 
 The build commit identifies the packaged source. Binaries and test profiles are excluded from Git. verification.json and SHA256SUMS.txt (one hash per bundle file) accompany the local release. Current packaged UI references are in [docs/screenshots/current/](../screenshots/current/).
 
-This package was built with Python 3.14, which the project supports (3.12–3.14). The 0.11.1, 0.11.0 and 0.10.0 packages stay in release/ until the owner has used 0.11.2; all use schema 19, so going back needs no backup. Packages before 0.10.0 cannot open a profile 0.10.0 or later has opened. The desktop shortcut on the development machine and Start DayFrame.cmd open release/native-0.11.2/DayFrame/DayFrame.exe; Start DayFrame.cmd falls back to dist/ and then to the source checkout when the package is missing.
+This package was built with Python 3.14, which the project supports (3.12–3.14). The 0.11.2, 0.11.1, 0.11.0 and 0.10.0 packages stay in release/ until the owner has used 0.12.0; all use schema 19, so going back needs no backup. 0.12.0 keeps translation work in its own database beside timemanager.db; an older package ignores it and its Translate page calls LocForge, which the move leaves unchanged. Packages before 0.10.0 cannot open a profile 0.10.0 or later has opened. The desktop shortcut on the development machine and Start DayFrame.cmd open release/native-0.12.0/DayFrame/DayFrame.exe; Start DayFrame.cmd falls back to dist/ and then to the source checkout when the package is missing.
