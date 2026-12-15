@@ -276,6 +276,7 @@ class TranslatePage:
                 ("Fill the open document again", "magic", lambda: self.fill_document()),
                 ("Run QA on the open document", "spell-check", lambda: self.qa_document()),
                 ("Fit the open document to its layout", "expand", lambda: self.fit_open_document()),
+                ("Run the pipeline on the selected job…", "forward", lambda: self.pipeline_selected_job()),
                 ("Import a review sheet…", "file-import", lambda: self.import_review_file()),
                 ("Run the learning loop", "graduation-cap", lambda: self.run_learning()),
             ]
@@ -701,6 +702,9 @@ class TranslatePage:
         draft = self.draft_button(job) if hasattr(self, "draft_button") else None
         if draft is not None:
             widgets.insert(1, draft)
+        pipeline = self.pipeline_button(job) if hasattr(self, "pipeline_button") else None
+        if pipeline is not None:
+            widgets.insert(1, pipeline)
         for widget in (again, check, export):
             widget.setEnabled(ready)
         return row(*widgets, None)

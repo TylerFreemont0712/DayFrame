@@ -92,7 +92,7 @@ class TranslateDrafts:
             return stop
         draft = button("Draft with local AI", start, "robot")
         draft.setToolTip("The local AI drafts the lines still to translate; drafts wait in Proposals")
-        draft.setEnabled(self.draft_run is None)
+        draft.setEnabled(self.draft_run is None and getattr(self, "fit_job", None) is None)
         return draft
 
     def draft_job(self, job_id):
@@ -116,7 +116,11 @@ class TranslateDrafts:
         self.start_draft(doc["project_id"], doc["id"], choices, kit, shown=shown, line=current)
 
     def start_draft(self, project_id, document_id, choices, kit, shown=(), line=None):
-        if self.draft_run is not None or not self.leave_editor():
+        if (
+            self.draft_run is not None
+            or getattr(self, "fit_job", None) is not None
+            or not self.leave_editor()
+        ):
             return
         if self.scans_running:
             error(self, "next-ocr is reading a scan with the graphics card; draft when it is done.")

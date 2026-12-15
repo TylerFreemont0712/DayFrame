@@ -29,6 +29,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...core import translation as TR
+from ...integrations import drafts as DR
 from ...integrations import fitting as FT
 from ...integrations import llm, officefit
 from ...integrations import workbench as W
@@ -47,10 +49,19 @@ SHORT_NAMES = {"spacing": "Spacing", "box": "Box", "font": "Font", "wording": "W
 class FitDialog(FormDialog):
     """Whether the local AI shortens wording, and which model."""
 
-    def __init__(self, window, status, default_model, limits):
+    def __init__(self, window, status, default_model, limits, drafts=0):
         super().__init__(window, "Fit to layout")
-        self.resize(540, 280)
+        self.resize(540, 300)
         form = QFormLayout()
+        self.drafts = QCheckBox(
+            "Measure the %d draft%s waiting in Proposals" % (drafts, "" if drafts == 1 else "s")
+        )
+        self.drafts.setChecked(bool(drafts))
+        self.drafts.setToolTip(
+            "Fit the drafts you have not reviewed yet; a shorter wording of a draft replaces it in Proposals"
+        )
+        if drafts:
+            form.addRow("Drafts", self.drafts)
         self.wording = QCheckBox("Shorten lines that still do not fit with the local AI")
         self.wording.setChecked("wording" in limits.kinds)
         self.wording.setEnabled("wording" in limits.kinds)
@@ -89,7 +100,38 @@ class FitDialog(FormDialog):
         self.buttons.button(QDialogButtonBox.Save).setText("Fit")
 
     def values(self):
-        return self.wording.isChecked(), self.model.currentData()
+        return self.wording.isChecked(), self.model.currentData(), self.drafts.isChecked()
+
+
+class PipelineDialog(FitDialog):
+    """Which steps of the pipeline run on a job's document, and with which model."""
+
+    def __init__(self, window, status, default_model, limits, fits):
+        super().__init__(window, status, default_model, limits)
+        self.setWindowTitle("Run the pipeline")
+        self.fill = QCheckBox("Fill from memory, terms and rules")
+        self.fill.setChecked(True)
+        self.draft = QCheckBox("Draft the remaining lines with the local AI, a scene at a time")
+        self.draft.setChecked(bool(status.get("running")))
+        self.fit = QCheckBox("Fit to layout in Office, measuring the drafts")
+        self.fit.setChecked(fits)
+        self.fit.setEnabled(fits)
+        if not fits:
+            self.fit.setToolTip("Only PowerPoint, Word and Excel documents are fitted, with Office installed")
+        steps = QFormLayout()
+        steps.addRow("Steps", self.fill)
+        steps.addRow("", self.draft)
+        steps.addRow("", self.fit)
+        self.layout.insertLayout(0, steps)
+        self.model.setEnabled(True)
+        self.wording.toggled.disconnect()
+        self.buttons.button(QDialogButtonBox.Save).setText("Run")
+
+    def steps(self):
+        return {
+            "fill": self.fill.isChecked(), "draft": self.draft.isChecked(), "fit": self.fit.isChecked(),
+            "wording": self.wording.isChecked() and self.wording.isEnabled(), "model": self.model.currentData(),
+        }  # fmt: skip
 
 
 class LimitsDialog(FormDialog):
@@ -187,6 +229,36 @@ def change_text(row):
         after = (change.get("values") or {}).get("target") or ""
         return "%s\n→ %s" % (before, after)
     return change.get("note") or KIND_NAMES.get(row["kind"], row["kind"])
+
+
+def fit_with_pictures(wb, document_id, client, job, folder, drafts):
+    """A fit run for the worker, dropping the pictures of the run it supersedes."""
+
+    def say(text):
+        job["text"] = text
+
+    earlier = wb.fit_run(document_id)
+    if earlier is not None:
+        shutil.rmtree(folder / str(earlier["id"]), ignore_errors=True)
+    return FT.fit_document(
+        wb, document_id, client=client, cancelled=job["stop"].is_set, progress=say, pictures_dir=folder,
+        use_drafts=drafts,
+    )  # fmt: skip
+
+
+def pipeline_report(out, stopped):
+    parts = []
+    if out.get("filled"):
+        parts.append(
+            "Filled %d line%s from memory, terms and rules."
+            % (out["filled"], "" if out["filled"] == 1 else "s")
+        )
+    if out.get("drafts") is not None:
+        parts.append(DR.summary(out["drafts"], out.get("waiting", 0)))
+    if out.get("fit") is not None:
+        parts.append("Fit: " + FT.report(out["fit"]))
+    text = " ".join(parts) or "Nothing to do."
+    return ("Stopped. " + text) if stopped else text
 
 
 class TranslateFit:
@@ -514,58 +586,56 @@ class TranslateFit:
 
     # The run -------------------------------------------------------------------------------------
 
-    def start_fit(self, doc):
-        if self.fit_job is not None or self.draft_run is not None or not self.leave_editor():
-            return
-        if self.scans_running:
-            error(self, "next-ocr is reading a scan with the graphics card; fit when it is done.")
-            return
-        wb = self.workbench()
-        limits = wb.fit_limits(doc["project_id"])
+    def ai_status(self, needed=True):
         settings = self.data["settings"]
         status = self.assistant_status or {}
-        if "wording" in limits.kinds and not status.get("models"):
+        if needed and not status.get("models"):
             try:
                 status = llm.Client(settings["aiUrl"], settings["aiModel"]).status()
             except (ValueError, llm.LocalModelError) as exc:
                 status = {"running": False, "error": str(exc)}
-        dialog = FitDialog(self, status, settings["aiModel"], limits)
+        return status
+
+    def ai_client(self, model):
+        try:
+            return llm.Client(self.data["settings"]["aiUrl"], model or self.data["settings"]["aiModel"])
+        except ValueError as exc:
+            error(self, exc)
+            return None
+
+    def fit_busy(self):
+        if self.fit_job is not None or self.draft_run is not None or not self.leave_editor():
+            return True
+        if self.scans_running:
+            error(self, "next-ocr is reading a scan with the graphics card; wait until it is done.")
+            return True
+        return False
+
+    def start_fit(self, doc):
+        if self.fit_busy():
+            return
+        wb = self.workbench()
+        limits = wb.fit_limits(doc["project_id"])
+        status = self.ai_status("wording" in limits.kinds)
+        dialog = FitDialog(
+            self, status, self.data["settings"]["aiModel"], limits, len(wb.fit_drafts(doc["id"]))
+        )
         if dialog.exec() != QDialog.Accepted:
             return
-        use_ai, model = dialog.values()
-        client = None
-        if use_ai:
-            try:
-                client = llm.Client(settings["aiUrl"], model or settings["aiModel"])
-            except ValueError as exc:
-                error(self, exc)
-                return
-        chosen = model or status.get("model") or settings["aiModel"]
-        key = self.fit_key(doc["id"])
-        job = {"document": doc["id"], "key": key, "stop": threading.Event(), "client": client}
-        job["text"] = "Starting…"
-        job["loading"] = bool(use_ai and model and status.get("states", {}).get(model) not in ("", "loaded"))
-        self.fit_job = job
+        use_ai, model, drafts = dialog.values()
+        client = self.ai_client(model) if use_ai else None
+        if use_ai and client is None:
+            return
+        job = self.new_fit_job(doc["id"], self.fit_key(doc["id"]), client, model, status)
         root, account = self.store.root, dict(self.store.account)
-        actor = W.ai_actor(chosen) if use_ai else "system:fit"
+        actor = W.ai_actor(job["model"]) if use_ai else "system:fit"
         folder = W.fit_pictures(root, account["id"])
 
-        def progress(text):
-            job["text"] = text
-
         def work():
-            if job["loading"]:
-                job["text"] = "Loading the model…"
-                client.load_model(model)
+            self.load_fit_model(job)
             wb = W.open_workbench(root, account, actor)
             try:
-                earlier = wb.fit_run(doc["id"])
-                if earlier is not None:  # its pictures are of changes this run supersedes
-                    shutil.rmtree(folder / str(earlier["id"]), ignore_errors=True)
-                return FT.fit_document(
-                    wb, doc["id"], client=client, cancelled=job["stop"].is_set, progress=progress,
-                    pictures_dir=folder,
-                )  # fmt: skip
+                return fit_with_pictures(wb, doc["id"], client, job, folder, drafts)
             finally:
                 wb.close()
 
@@ -574,20 +644,139 @@ class TranslateFit:
             self.toast.setText(FT.report(summary))
             self.refresh_page()
 
+        self.launch_fit_job(job, work, finished)
+
+    def new_fit_job(self, document_id, key, client, model, status):
+        job = {"document": document_id, "key": key, "stop": threading.Event(), "client": client}
+        job["text"] = "Starting…"
+        job["model"] = model or status.get("model") or self.data["settings"]["aiModel"]
+        job["load"] = (
+            model if client and model and status.get("states", {}).get(model) not in ("", "loaded") else ""
+        )
+        self.fit_job = job
+        return job
+
+    @staticmethod
+    def load_fit_model(job):
+        if job["load"]:
+            job["text"] = "Loading the model…"
+            job["client"].load_model(job["load"])
+
+    def launch_fit_job(self, job, work, finished):
         def failed(message):
             self.end_fit(job)
             self.refresh_page()
             error(self, message)
 
-        self.translate_running[key] = job["text"]
+        self.translate_running[job["key"]] = job["text"]
         timer = QTimer(self)
         timer.setInterval(TICK_MS)
         timer.timeout.connect(lambda: self.fit_tick(job))
         timer.start()
         job["timer"] = timer
-        self.__dict__["translate_fit_doc"] = doc["id"]
+        self.__dict__["translate_fit_doc"] = job["document"]
         self.refresh_page()
         self.run_task(work, finished, failed)
+
+    # The pipeline --------------------------------------------------------------------------------
+
+    def pipeline_button(self, job):
+        target = self.job_target(job)
+        if not target:
+            return None
+        run = self.fit_job
+        if run and run["key"] == "pipeline:%s" % job["id"]:
+            stop = button("Stop", self.stop_fit, "stop")
+            stop.setEnabled(not run["stop"].is_set())
+            return stop
+        go = button("Run the pipeline…", lambda: self.run_pipeline(job["id"]), "forward")
+        go.setToolTip(
+            "Fill from memory, draft the rest with the local AI a scene at a time and fit the layout; "
+            "everything waits for your review"
+        )
+        go.setEnabled(self.fit_job is None and self.draft_run is None)
+        return go
+
+    def pipeline_selected_job(self):
+        job_id = self.translate_job
+        if not job_id or not self.job_target(self.find_ticket(job_id) or {}):
+            self.toast.setText("Select a job with an imported document on the Jobs tab first.")
+            return
+        self.run_pipeline(job_id)
+
+    def run_pipeline(self, job_id):
+        """Fill, scene drafts by the local AI and the fit for a job's document, in one worker; it
+        stops where the owner's review begins (Proposals and the Fit tab)."""
+        job_ticket = self.find_ticket(job_id)
+        target = self.job_target(job_ticket)
+        if not target or self.fit_busy():
+            return
+        project_id, document_id = target
+        wb = self.workbench()
+        fmt = wb.fit_format(document_id)
+        limits = wb.fit_limits(project_id)
+        status = self.ai_status()
+        fits = bool(fmt) and officefit.available(fmt)
+        dialog = PipelineDialog(self, status, self.data["settings"]["aiModel"], limits, fits)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        steps = dialog.steps()
+        needs_ai = steps["draft"] or (steps["fit"] and steps["wording"])
+        client = self.ai_client(steps["model"]) if needs_ai else None
+        if needs_ai and client is None:
+            return
+        job = self.new_fit_job(document_id, "pipeline:%s" % job_id, client, steps["model"], status)
+        job["ticket"] = job_id
+        kit = TR.kit((job_ticket.get("details") or {}).get("document_type"))
+        root, account, owner = self.store.root, dict(self.store.account), self.workbench_actor()
+        actor = W.ai_actor(job["model"]) if needs_ai else "system:fit"
+        folder = W.fit_pictures(root, account["id"])
+
+        def say(text):
+            job["text"] = text
+
+        def work():
+            out = {"filled": 0, "drafts": None, "fit": None}
+            if steps["fill"]:
+                say("Filling from memory, terms and rules…")
+                wb = W.open_workbench(root, account, owner)
+                try:
+                    run = wb.run_fill(project_id, document_id=document_id)
+                    out["filled"] = int((run.get("summary") or {}).get("applied", 0))
+                finally:
+                    wb.close()
+            self.load_fit_model(job)
+            wb = W.open_workbench(root, account, actor)
+            try:
+                if steps["draft"] and not job["stop"].is_set():
+                    lines, waiting = DR.todo(wb, project_id, document_id=document_id)
+                    say("Drafting with the local AI: 0 of %d lines" % len(lines))
+                    out["drafts"] = DR.draft(
+                        wb, client, project_id, lines, kit=kit, cancelled=job["stop"].is_set,
+                        progress=lambda done, total: say("Drafting with the local AI: %d of %d lines" % (done, total)),
+                    )  # fmt: skip
+                    out["waiting"] = waiting
+                if steps["fit"] and not job["stop"].is_set():
+                    wording = client if steps["wording"] else None
+                    out["fit"] = fit_with_pictures(wb, document_id, wording, job, folder, True)
+                out["progress"] = W.progress(wb, document_id)
+            finally:
+                wb.close()
+            return out
+
+        def finished(out):
+            self.end_fit(job)
+            if out.get("progress"):
+                self.save_progress(job_id, out["progress"])
+            self.toast.setText(pipeline_report(out, job["stop"].is_set()))
+            if out["fit"] and out["fit"].get("changes"):
+                self.open_fit(document_id)
+            elif out["drafts"] and out["drafts"].get("proposed"):
+                self.open_translate("Proposals")
+            else:
+                self.refresh_page()
+
+        self.launch_fit_job(job, work, finished)
 
     def fit_tick(self, job):
         if job is not self.fit_job:

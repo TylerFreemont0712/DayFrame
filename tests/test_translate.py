@@ -525,6 +525,7 @@ class WindowTests(unittest.TestCase):
             "translate_review",
             "translate_library",
             "translate_drafts",
+            "translate_fit",
         ):
             patcher = mock.patch(
                 "dayframe.ui.window.%s.error" % where, lambda parent, exc: self.errors.append(str(exc))
@@ -829,6 +830,31 @@ class WindowTests(unittest.TestCase):
             self.wait(lambda: self.w.draft_run is None)
         self.assertTrue(self.w.toast.text().startswith("Stopped."))
         self.assertEqual(self.errors, [])
+
+    def test_the_pipeline_fills_drafts_and_stops_for_review(self):
+        from PySide6.QtWidgets import QDialog
+
+        from dayframe.ui.window import translate_fit
+
+        (job,), _, _ = self.intake()
+        model = StubModel()
+        with (
+            mock.patch.object(translate_fit.llm, "Client", lambda *_a, **_k: model),
+            mock.patch.object(translate_fit.PipelineDialog, "exec", lambda _d: QDialog.Accepted),
+        ):
+            self.w.translate_job = job["id"]
+            self.w.pipeline_selected_job()
+            self.assertIsNotNone(self.w.fit_job)
+            # A draft cannot start while the pipeline runs.
+            self.assertFalse(self.w.draft_control(1, lambda: None).isEnabled())
+            self.wait(lambda: self.w.fit_job is None)
+        self.assertEqual(self.errors, [])
+        self.assertIn("The local AI drafted 3 lines", self.w.toast.text())
+        # A script is not fitted; the drafts wait in Proposals, which the page opens.
+        self.assertEqual(self.w.translate_tab, "Proposals")
+        wb = self.w.workbench()
+        self.assertEqual({p["author"] for p in wb.list_proposals()}, {"ai:stub"})
+        self.assertIsNone(wb.fit_run(self.w.job_target(self.w.find_ticket(job["id"]))[1]))
 
     def test_a_scan_is_read_by_next_ocr_with_the_local_ai_set_aside(self):
         from dayframe.translate.formats import ocr_engine, ocrfmt

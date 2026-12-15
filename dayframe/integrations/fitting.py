@@ -136,7 +136,7 @@ def excerpt(c, texts, by_id, size=70):
     """The start of a container's text as it was before the run, so the review can say which
     shape, box or cell a change is for."""
     words = " ".join(
-        " ".join(str((by_id.get(s) or {}).get("target") or texts.get(s) or "").split()) for s in c.segments
+        " ".join(str(texts.get(s) or (by_id.get(s) or {}).get("target") or "").split()) for s in c.segments
     ).strip()
     return words if len(words) <= size else words[: size - 1].rstrip() + "…"
 
@@ -221,10 +221,12 @@ def shorten(wb, client, requests, texts, by_id, cancelled=lambda: False):
 
 
 def fit_document(wb, document_id, *, client=None, office=officefit, cancelled=lambda: False, progress=None,
-                 pictures_dir=None):  # fmt: skip
+                 pictures_dir=None, use_drafts=False):  # fmt: skip
     """Run the fit for one document as wb's actor and store its changes for review. Returns the
     run's summary. ``client`` is the local AI (None: layout steps only); ``progress(text)`` is
-    called from the worker between steps; ``pictures_dir`` receives the review's pictures."""
+    called from the worker between steps; ``pictures_dir`` receives the review's pictures. With
+    ``use_drafts`` the drafts waiting in Proposals are measured in place of the lines' current
+    translations (as after Draft with local AI); a shorter wording of a draft replaces it."""
     fmt = wb.fit_format(document_id)
     if fmt is None:
         raise ValueError("Only PowerPoint, Word and Excel documents can be fitted.")
@@ -233,12 +235,14 @@ def fit_document(wb, document_id, *, client=None, office=officefit, cancelled=la
     run = wb.start_fit_run(document_id, limits)
     say = progress or (lambda text: None)
     summary = {"format": fmt, "rounds": 0, "changes": 0, "wording": 0, "refused": [], "no_ai": 0, "left": []}
-    status = "done"
+    status, base = "done", {}
     try:
         m = Measurer(wb, document_id, limits, office)
         by_id = {s["id"]: s for s in m.segments}
         prior = LD.prior_of(wb.fit_layout(document_id))
-        texts, changes, wording, tried = {}, [], [], {}
+        base = wb.fit_drafts(document_id) if use_drafts else {}
+        summary["drafts"] = len(base)
+        texts, changes, wording, tried = dict(base), [], [], {}
         say("Measuring in %s…" % officefit.FORMATS[fmt])
         found, _drawn = m.measure(texts, changes)
         current = {c.key: c for c in found}
@@ -292,7 +296,7 @@ def fit_document(wb, document_id, *, client=None, office=officefit, cancelled=la
         places[c.key] = {
             "group": sort,
             "label": label,
-            "text": excerpt(c, texts, by_id),
+            "text": excerpt(c, base, by_id),
             **({"slide": c.where["slide"]} if fmt == "pptx" else {}),
         }
     result = wb.add_fit_changes(run["id"], layout + wording, places)
@@ -309,7 +313,7 @@ def fit_document(wb, document_id, *, client=None, office=officefit, cancelled=la
                 "Drawing the %s before and after…" % {"pptx": "slides", "docx": "pages", "xlsx": "cells"}[fmt]
             )
             summary["pictures"] = draw(
-                m, run["id"], result["added"], seen, texts, changes, Path(pictures_dir)
+                m, run["id"], result["added"], seen, texts, changes, Path(pictures_dir), base
             )
         except Exception as exc:  # the review still works from the list of changes
             summary["pictures_error"] = str(exc)
@@ -357,7 +361,7 @@ def choose(m, requests, options, texts, changes, current, by_id, cancelled, say)
     return out
 
 
-def draw(m, run_id, added, current, texts, changes, folder):
+def draw(m, run_id, added, current, texts, changes, folder, base=None):
     """Pictures of each changed slide, page or cell before and after: {group: {label, before,
     after}} with file names in ``folder``/run id."""
     groups = {}
@@ -376,7 +380,7 @@ def draw(m, run_id, added, current, texts, changes, folder):
             groups[sort] = (label, where)
     order = sorted(groups)[:MAX_PICTURES]
     wheres = [groups[k][1] for k in order]
-    before = m.data({}, [])
+    before = m.data(base or {}, [])
     _found, drawn = m.measure(texts, changes, slides=[w for w in wheres] if m.fmt == "pptx" else None,
                               pictures=wheres, before=before, before_pictures=wheres)  # fmt: skip
     target = folder / str(run_id)

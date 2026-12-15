@@ -18,7 +18,6 @@ from ...integrations import exact as EX
 from ...integrations import workbench as W
 from ...translate import preview as PV
 from ...translate.errors import TranslateError
-from ...translate.formats.registry import render_document
 from ..views.sketch import SketchView
 from ..widgets import button, label, row
 
@@ -175,10 +174,10 @@ class TranslatePreview:
             wb = W.open_workbench(root, signed_in, actor)
             try:
                 overrides = {seg["id"]: text} if text.strip() else {}
-                content, profile, _doc, targets = wb.export_targets(seg["document_id"], overrides=overrides)
+                # The layout changes accepted on the Fit tab are part of the page, as in an export.
+                data, _fmt, _profile = wb.fit_bytes(seg["document_id"], texts=overrides)
             finally:
                 wb.close()
-            data = render_document(content, profile, targets)
             return EX.picture(data, fmt, seg.get("locator") or {}, text or seg["source"])
 
         def done(png):

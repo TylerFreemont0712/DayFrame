@@ -23,6 +23,17 @@ FIT_FORMATS = ("pptx", "docx", "xlsx")
 STATUSES = ("pending", "accepted", "undone", "superseded")
 
 
+def _restore_drafts(db, proposal_id):
+    """A shortened wording replaced the AI's waiting draft of the line (a newer proposal from
+    the same author supersedes the older one); when the shortened one is dropped, the draft
+    waits again."""
+    db.execute(
+        "UPDATE proposals SET status='pending', reason=NULL, reviewer=NULL, reviewed_at=NULL"
+        " WHERE status='superseded' AND reason=?",
+        ("superseded by proposal %d" % proposal_id,),
+    )
+
+
 def _limits_key(project_id):
     return "fit.limits.%d" % int(project_id)
 
@@ -71,6 +82,25 @@ class FitMixin:
                 sql += " AND project_id=?"
                 params.append(resolve_project(db, project)["id"])
             return db.execute(sql, params).fetchone()[0]
+
+    def fit_drafts(self, document_id):
+        """{line id: target} of the newest translation proposal waiting on each of the
+        document's lines, so a fit can measure drafts the owner has not reviewed yet."""
+        with self.db.read() as db:
+            rows = db.execute(
+                "SELECT p.entity_id, p.payload FROM proposals p JOIN segments s ON s.id=p.entity_id"
+                " WHERE p.kind='translation' AND p.entity='segment' AND p.status='pending' AND s.document_id=?"
+                " ORDER BY p.id",
+                (document_id,),
+            ).fetchall()
+        from .db import loads
+
+        found = {}
+        for segment_id, payload in rows:
+            target = (loads(payload) or {}).get("target")
+            if target:
+                found[segment_id] = target
+        return found
 
     def fit_segments(self, document_id):
         """The document's lines with where they sit in the file and their translation."""
@@ -139,6 +169,7 @@ class FitMixin:
                         "UPDATE proposals SET status='superseded' WHERE id=? AND status='pending'",
                         (row["proposal_id"],),
                     )
+                    _restore_drafts(db, row["proposal_id"])
             run_id = db.insert(
                 "fit_runs",
                 {
@@ -244,6 +275,8 @@ class FitMixin:
                     proposal = db.get("proposals", row["proposal_id"], "proposal")
                 if proposal["status"] == "pending":
                     self.reject(row["proposal_id"], reason="Undone in the fit review")
+                    with self.db.write() as db:
+                        _restore_drafts(db, row["proposal_id"])
             self._review_fit(row, "undone")
             done.append(change_id)
         return done

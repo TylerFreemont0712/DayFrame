@@ -855,6 +855,28 @@ class FitRunTests(FitWorkbenchCase):
         self.assertEqual(model.asked[0][0]["id"], self.line["id"])
         self.assertNotIn("before", model.asked[0][0])
 
+    def test_a_waiting_draft_is_measured_and_comes_back_when_undone(self):
+        self.wb.set_fit_limits(self.pid, {"kinds": ["wording"]})
+        line = self.line["id"]
+        revision = self.wb.rows(self.pid, document_id=self.doc)[0]["revision"]
+        short = "Mina took the sword."
+        draft = self.ai.submit_translation(
+            line, "Mina picked up the legendary Flame Sword from the ground, laughing with joy for a long while.",
+            base_revision=revision,
+        )  # fmt: skip
+        self.assertEqual(self.wb.fit_drafts(self.doc), {line: draft["payload"]["target"]})
+        model = StubModel([short])
+        summary = self.fit(client=model, use_drafts=True)
+        self.assertEqual(summary["drafts"], 1)
+        self.assertEqual(model.asked[0][0]["translation"], draft["payload"]["target"])
+        (row,) = self.wb.fit_changes(self.doc)
+        self.assertEqual(row["change"]["before"]["target"], draft["payload"]["target"])
+        # The shorter wording replaced the draft in Proposals; undoing it brings the draft back.
+        self.assertEqual(self.wb.get_proposal(draft["id"])["status"], "superseded")
+        self.wb.undo_fit([row["id"]])
+        self.assertEqual(self.wb.get_proposal(draft["id"])["status"], "pending")
+        self.assertEqual(self.wb.get_proposal(row["proposal_id"])["status"], "rejected")
+
     def test_reply_options(self):
         from dayframe.integrations import fitting
 
