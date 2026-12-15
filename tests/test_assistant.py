@@ -2800,8 +2800,12 @@ class WindowTests(unittest.TestCase):
         sent = self.fake.requests[-1]
         names = [t["function"]["name"] for t in sent["tools"]]
         # Knowledge is open to the local AI by default, so its tools stay; a model that does
-        # not read images gets no view_image.
-        self.assertEqual(names, [n for n in A.mode_tools("translation") if n != "view_image"])
+        # not read images gets no view_image, and with no translation database yet the
+        # workbench's tools are left out.
+        self.assertEqual(
+            names,
+            [n for n in A.mode_tools("translation") if n != "view_image" and n not in A.TRANSLATION_TOOLS],
+        )
         self.assertIn("Mode: translation", sent["messages"][0]["content"])
         # A new chat starts in the same mode.
         self.w.new_assistant_chat()

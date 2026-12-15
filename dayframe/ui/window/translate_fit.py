@@ -586,7 +586,7 @@ class TranslateFit:
 
     # The run -------------------------------------------------------------------------------------
 
-    def ai_status(self, needed=True):
+    def fit_ai_status(self, needed=True):
         settings = self.data["settings"]
         status = self.assistant_status or {}
         if needed and not status.get("models"):
@@ -596,7 +596,7 @@ class TranslateFit:
                 status = {"running": False, "error": str(exc)}
         return status
 
-    def ai_client(self, model):
+    def fit_client(self, model):
         try:
             return llm.Client(self.data["settings"]["aiUrl"], model or self.data["settings"]["aiModel"])
         except ValueError as exc:
@@ -616,14 +616,14 @@ class TranslateFit:
             return
         wb = self.workbench()
         limits = wb.fit_limits(doc["project_id"])
-        status = self.ai_status("wording" in limits.kinds)
+        status = self.fit_ai_status("wording" in limits.kinds)
         dialog = FitDialog(
             self, status, self.data["settings"]["aiModel"], limits, len(wb.fit_drafts(doc["id"]))
         )
         if dialog.exec() != QDialog.Accepted:
             return
         use_ai, model, drafts = dialog.values()
-        client = self.ai_client(model) if use_ai else None
+        client = self.fit_client(model) if use_ai else None
         if use_ai and client is None:
             return
         job = self.new_fit_job(doc["id"], self.fit_key(doc["id"]), client, model, status)
@@ -715,14 +715,14 @@ class TranslateFit:
         wb = self.workbench()
         fmt = wb.fit_format(document_id)
         limits = wb.fit_limits(project_id)
-        status = self.ai_status()
+        status = self.fit_ai_status()
         fits = bool(fmt) and officefit.available(fmt)
         dialog = PipelineDialog(self, status, self.data["settings"]["aiModel"], limits, fits)
         if dialog.exec() != QDialog.Accepted:
             return
         steps = dialog.steps()
         needs_ai = steps["draft"] or (steps["fit"] and steps["wording"])
-        client = self.ai_client(steps["model"]) if needs_ai else None
+        client = self.fit_client(steps["model"]) if needs_ai else None
         if needs_ai and client is None:
             return
         job = self.new_fit_job(document_id, "pipeline:%s" % job_id, client, steps["model"], status)
