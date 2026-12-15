@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0 — 2026-12-15
+
 - Translate fits a translated PowerPoint, Word or Excel document to its layout. Fit to layout (Document menu, the Fit tab or Ctrl+K) has Office measure every slide shape, text box, table row and cell, then tries line spacing and margins, bigger or moved boxes, a smaller font and, with the local AI, shorter wording, and measures again. Each change waits on the new Fit tab with pictures of the slide or page before and after; accept or undo a whole slide, page or cell, or one change at a time. Limits per project say which kinds of change are allowed and how far (font down to 85%, margins to half, line spacing to 90% by default). Only accepted changes reach the export, and Exact preview draws the page with them.
 - Run the pipeline on a job fills its document from memory, terms and rules, has the local AI draft the rest a scene at a time and fits the layout, then stops for your review in Proposals and the Fit tab. The fit can measure drafts that are still waiting; a shorter wording of a draft replaces it in Proposals, and undoing the wording brings the draft back.
 - The local AI drafts a scene at a time, with the scene's lines, its speakers' character profiles and how much room each line has on the slide, in the text box or in the cell.

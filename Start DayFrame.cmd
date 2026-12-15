@@ -1,7 +1,7 @@
 @echo off
 cd /d "%~dp0"
-if exist "release\native-0.12.0\DayFrame\DayFrame.exe" (
-    start "" "release\native-0.12.0\DayFrame\DayFrame.exe" %*
+if exist "release\native-0.13.0\DayFrame\DayFrame.exe" (
+    start "" "release\native-0.13.0\DayFrame\DayFrame.exe" %*
     exit /b
 )
 if exist "dist\DayFrame\DayFrame.exe" (
