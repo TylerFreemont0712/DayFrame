@@ -56,4 +56,4 @@ Follow the rules in [docs/README.md](docs/README.md). In short: put new future i
 
 ## Releases
 
-Source work only. Do not bump versions, build packages, tag or publish unless the owner asks; see docs/operations/RELEASES.md and the release cadence section of AGENTS.md.
+Source work only, committed locally: never push or open pull requests (the owner uploads to GitHub personally). Do not bump versions, build packages, tag or publish unless the owner asks; see docs/operations/RELEASES.md and the release cadence section of AGENTS.md.

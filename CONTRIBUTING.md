@@ -4,7 +4,7 @@ Read AGENTS.md, SPEC.md, docs/product/DECISIONS.md, docs/engineering/ARCHITECTUR
 
 ## Local development
 
-Clone https://github.com/TylerFreemont0712/DayFrame.git. Use Python 3.14 and a separate virtual environment on each OS. Run scripts/setup-windows.ps1 or sh scripts/setup-linux.sh, then install requirements-dev.txt using that environment.
+DayFrame is developed in-house: the source lives in the local checkout on the owner's computer, and work is committed there, not pushed (D-100). Use Python 3.14 and a separate virtual environment on each OS. Run scripts/setup-windows.ps1 or sh scripts/setup-linux.sh, then install requirements-dev.txt using that environment.
 
 Windows:
 
@@ -46,14 +46,14 @@ Commit small, complete changes regularly during development. Keep each commit fo
 
 Use short, concrete commit titles and natural language in code comments, PRs and discussions. Explain what changed and why. Avoid canned narration, unnecessary tool/assistant attribution and automatic generation footers or co-author trailers. Keep required third-party attribution. Comments should explain intent or constraints rather than obvious code.
 
-1. Pull main and create a descriptive branch, such as feature/calendar-reminders.
+1. Work on the local branch, or create a descriptive local branch such as feature/calendar-reminders.
 2. Keep changes focused. Use the shared store/domain layer so every view sees the same tickets.
 3. Run relevant source checks. Functional changes require the full unit suite. Packaged checks wait for an explicitly requested build; record them as pending when needed.
 4. Update affected specification/status docs and the Unreleased section of CHANGELOG.md. Update docs/engineering/CODE_MAP.md when modules are added, moved or renamed, and collect new ideas in docs/status/IDEAS.md (see [docs/README.md](docs/README.md)). Bump versions only for an explicitly requested release.
-5. Open a PR with validation and screenshots for visible changes. Check affected themes and window sizes.
-6. Review the diff and Windows/Linux CI results before merging.
+5. Check affected themes and window sizes for visible changes, and review the diff.
+6. Commit locally with the validation in mind. Do not push, open pull requests or dispatch CI; the owner uploads to GitHub personally when needed.
 
-Pushes and PRs run Windows and Ubuntu source tests. Manual runs also default to tests only. After an explicit request for a release or validation build, the Native desktop checks workflow can be dispatched with Build and verify portable packages enabled; it adds portable bundles, packaged smoke checks and temporary Actions artifacts. It does not build the NSIS installer, publish a release or replace the local package. Ubuntu CI does not establish compatibility with the owner's specific Mint installation. No branch protection rule is automatically enforced; the owner controls repository policy.
+The GitHub workflow only runs if the owner pushes; everyday validation is the local test suite. On GitHub, pushes run Windows and Ubuntu source tests and manual runs default to tests only. After an explicit request for a release or validation build, the Native desktop checks workflow can be dispatched with Build and verify portable packages enabled; it adds portable bundles, packaged smoke checks and temporary Actions artifacts. It does not build the NSIS installer, publish a release or replace the local package. Ubuntu CI does not establish compatibility with the owner's specific Mint installation. No branch protection rule is automatically enforced; the owner controls repository policy.
 
 ## Version and release
 

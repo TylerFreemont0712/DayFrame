@@ -1,13 +1,16 @@
 """Projects page: project tree, Map/Kanban/Details views, sections and filters."""
 
 from __future__ import annotations
-from PySide6.QtCore import Qt
+import time
+
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
     QHeaderView,
+    QListWidget,
     QListWidgetItem,
     QMenu,
     QProgressBar,
@@ -19,9 +22,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from ...core import domain as D
-from ..views.kanban import card_size, project_color, TicketList
+from ...core import map_layout as ML
+from ..views.kanban import project_color, TicketList
 from ..views.project_map import ProjectMap, UnsortedList
 from ..dialogs import SectionDialog
+from ..link_dialogs import TicketPickerDialog
+from ..project_filter import ProjectFilterButton
 from ..status import add_status_icons, status_icon, status_label
 from ..theme import CURRENT as C, icon
 from ..widgets import ask_text, button, column, combo, FormDialog, label, panel, row, scroll
@@ -60,7 +66,52 @@ class ProjectsPage:
                 item.addChild(child)
             item.setExpanded(p["id"] == self.project_id)
         tree.itemClicked.connect(self.context_clicked)
+        tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        tree.customContextMenuRequested.connect(lambda pos: self.project_menu(tree, pos))
         l.addWidget(tree, 1)
+
+    def project_menu(self, tree, pos):
+        """Right-click on a project: open, rename, archive or delete it."""
+        item = tree.itemAt(pos)
+        if item is None:
+            return
+        _kind, project_id = item.data(0, Qt.UserRole)
+        project = next((p for p in self.data["project"] if p["id"] == project_id), None)
+        if not project:
+            return
+        menu = QMenu(tree)
+        menu.addAction(icon("th-large"), "Open", lambda: self.choose_project(project_id))
+        menu.addAction(
+            icon("pen"), "Rename…", lambda: QTimer.singleShot(0, lambda: self.rename_project(project))
+        )
+        menu.addSeparator()
+        menu.addAction(
+            icon("archive"),
+            "Archive project",
+            lambda: QTimer.singleShot(0, lambda: self.archive_project(project)),
+        )
+        menu.addAction(
+            icon("trash-alt"),
+            "Delete project…",
+            lambda: QTimer.singleShot(0, lambda: self.delete_project(project_id)),
+        )
+        menu.exec(tree.viewport().mapToGlobal(pos))
+
+    def rename_project(self, project):
+        name = ask_text(self, "Rename project", "Project name", project["name"])
+        if name and name.strip() != project["name"]:
+            old = project["name"]
+            if self.execute("project.save", {"id": project["id"], "name": name.strip()}):
+                self.undo_action = lambda: self.execute("project.save", {"id": project["id"], "name": old})
+
+    def archive_project(self, project):
+        if self.execute("project.save", {"id": project["id"], "archived": 1}, refresh=False):
+            if self.project_id == project["id"]:
+                self.project_id = None
+                self.project_view = "Kanban"
+            self.undo_action = lambda: self.execute("project.save", {"id": project["id"], "archived": 0})
+            self.toast.setText("Archived “" + project["name"] + "” · Ctrl+Z to undo")
+            self.refresh_page()
 
     def choose_project(self, project_id):
         if not self.leave_editor():
@@ -79,11 +130,13 @@ class ProjectsPage:
             self.refresh()
 
     def filtered_tickets(self):
+        # All tickets leave out the projects unticked under Projects shown.
+        hidden = self.hidden_projects()
         result = []
         for t in self.data["ticket"]:
             if t["archived"] or (self.project_id and t["project_id"] != self.project_id):
                 continue
-            if not self.project_id and self.filter_project and t["project_id"] != self.filter_project:
+            if not self.project_id and t["project_id"] in hidden:
                 continue
             if self.filter_status == "open" and t["status"] == "done":
                 continue
@@ -137,7 +190,12 @@ class ProjectsPage:
             if hasattr(self.map, "scaleChanged"):
                 self.map.scaleChanged.connect(lambda n: zoom.setText(str(n) + "%"))
             count = len(self.map.unsorted)
-            tray_button = button("Unsorted (" + str(count) + ")", None, "inbox")
+            hidden = self.map.hidden_sections()
+            tray_button = button(
+                "Unsorted (" + str(count) + ")" + (" · " + str(len(hidden)) + " hidden" if hidden else ""),
+                None,
+                "inbox",
+            )
             tray_button.setCheckable(True)
             tray_button.setChecked(getattr(self, "map_unsorted_open", False))
             tray_button.setAccessibleName("Unsorted tickets")
@@ -146,9 +204,10 @@ class ProjectsPage:
             )
             self.work_layout.addWidget(
                 row(
-                    button("Section", self.new_section, "plus"),
+                    button("Section", lambda: self.map.add_section_in_view(), "plus"),
                     button("Rules", self.map_rules, "sliders-h"),
                     button("Ticket", lambda: self.quick_add("ticket"), "plus"),
+                    button("Layout", self.map_layout_menu, "th-large"),
                     tray_button,
                     None,
                     button("−", lambda: self.map.zoom_by(1 / 1.15)),
@@ -183,6 +242,20 @@ class ProjectsPage:
             dl.addWidget(items, 1)
             if not count:
                 dl.addWidget(label("Everything is organized.", "muted"))
+            if hidden:
+                dl.addWidget(label("HIDDEN SECTIONS", "section"))
+                shelf = QListWidget()
+                shelf.setObjectName("hiddenSections")
+                shelf.setAccessibleName("Hidden sections")
+                shelf.setWordWrap(True)
+                for section, tickets in hidden:
+                    item = QListWidgetItem(section["name"] + " · " + str(tickets))
+                    item.setData(Qt.UserRole, section["id"])
+                    item.setToolTip("Click to show " + section["name"] + " on the map again")
+                    shelf.addItem(item)
+                shelf.setMaximumHeight(min(160, 26 * len(hidden) + 8))
+                shelf.itemClicked.connect(lambda item: self.map.show_section(item.data(Qt.UserRole)))
+                dl.addWidget(shelf)
             body_layout.addWidget(drawer)
             drawer.setVisible(getattr(self, "map_unsorted_open", False))
 
@@ -193,18 +266,15 @@ class ProjectsPage:
             tray_button.toggled.connect(toggle_tray)
             self.work_layout.addWidget(body, 1)
             legend = label(
-                "Drag section header or ticket · hold 1.5s for ghost preview · release to confirm · solid = parent/child · dashed = dependency · dotted = sequence",
+                "Drag a header to move a section · drag a card's round handle onto another card and hold 1.5 s "
+                "to link · double-click canvas: new section · solid parent/child · dashed dependency · purple "
+                "dots sequence · grey dots related",
                 "muted",
             )
             legend.setWordWrap(True)
             self.work_layout.addWidget(legend)
             return
-        project_filter = combo(
-            [(None, "All projects")]
-            + [(p["id"], p["name"]) for p in self.data["project"] if not p["archived"]],
-            self.filter_project,
-        )
-        project_filter.setMaximumWidth(170)
+        project_filter = ProjectFilterButton(self)
         project_filter.setVisible(not self.project_id)
         status_filter = add_status_icons(
             combo(
@@ -217,9 +287,6 @@ class ProjectsPage:
         labels = sorted({v for t in self.data["ticket"] for v in t["labels"]})
         label_filter = combo([("", "Label: All")] + [(v, v) for v in labels], self.filter_label)
         label_filter.setMaximumWidth(140)
-        project_filter.currentIndexChanged.connect(
-            lambda: self.change_filter("filter_project", project_filter.currentData())
-        )
         status_filter.currentIndexChanged.connect(
             lambda: self.change_filter("filter_status", status_filter.currentData())
         )
@@ -232,6 +299,7 @@ class ProjectsPage:
                 status_filter,
                 label_filter,
                 None,
+                button("From template…", lambda: self.new_from_template(self.project_id), "clone"),
                 button("Ticket", lambda: self.quick_add("ticket"), "plus", True),
             )
         )
@@ -243,13 +311,23 @@ class ProjectsPage:
             lanes = QHBoxLayout(board)
             lanes.setContentsMargins(0, 0, 0, 0)
             lanes.setSpacing(5)
+            now = int(time.time() * 1000)
             for status in D.STATUSES:
                 col, cl = column(spacing=3)
                 group = [t for t in tickets if t["status"] == status]
+                older = []
+                if status == "done":
+                    # A day of finished tickets stays; older ones fold into a badge below.
+                    older = [t for t in group if not D.recently_done(t, now)]
+                    if not getattr(self, "kanban_older_open", False):
+                        group = [t for t in group if D.recently_done(t, now)]
                 header = row(
                     status_label(status),
                     label(D.STATUS_NAMES[status], "section"),
-                    label(str(len(group)), "count"),
+                    label(
+                        str(len(group) + (0 if getattr(self, "kanban_older_open", False) else len(older))),
+                        "count",
+                    ),
                     None,
                 )
                 cl.addWidget(header)
@@ -257,15 +335,17 @@ class ProjectsPage:
                 # Narrow enough that all five lanes fit beside the inspector; wide enough for the
                 # longest visible project key, the Code badge and the priority dot.
                 key_width = max([lst.fontMetrics().horizontalAdvance(k + " · FFFFFF") for k in keys] or [60])
-                lst.setMinimumWidth(max(150, header.sizeHint().width(), key_width + 70))
+                lst.setMinimumWidth(max(128, min(header.sizeHint().width(), 170), min(key_width + 40, 170)))
                 for t in group:
                     item = QListWidgetItem(t["title"])
                     item.setData(Qt.UserRole, t["id"])
                     item.setData(Qt.UserRole + 1, t)
-                    item.setToolTip(t["title"])
-                    item.setSizeHint(card_size(t))
+                    blockers = D.blockers_text(self.blockers_of(t), self.ticket_key)
+                    item.setToolTip(t["title"] + ("\n\n" + blockers if blockers else ""))
                     lst.addItem(item)
                 cl.addWidget(lst, 1)
+                if older:
+                    cl.addWidget(self.older_done_badge(len(older)))
                 lanes.addWidget(col, 1)
             self.work_layout.addWidget(scroll(board), 1)
         else:
@@ -310,6 +390,26 @@ class ProjectsPage:
             table.cellClicked.connect(lambda r, c: self.select_ticket(table.item(r, 0).data(Qt.UserRole)))
             self.work_layout.addWidget(table, 1)
 
+    def older_done_badge(self, count):
+        """The badge under the Complete lane that opens (or folds again) tickets finished more
+        than a day ago."""
+        shown = getattr(self, "kanban_older_open", False)
+        text = "Hide older tickets" if shown else "%d older ticket%s" % (count, "" if count == 1 else "s")
+        badge = button(
+            text, lambda: QTimer.singleShot(0, self.toggle_older_done), "angle-up" if shown else "history"
+        )
+        badge.setObjectName("olderTickets")
+        badge.setToolTip(
+            "Fold away tickets finished more than a day ago"
+            if shown
+            else "Open the %d ticket%s finished more than a day ago" % (count, "" if count == 1 else "s")
+        )
+        return badge
+
+    def toggle_older_done(self):
+        self.kanban_older_open = not getattr(self, "kanban_older_open", False)
+        self.refresh_page()
+
     def change_project_view(self, view):
         if self.leave_editor():
             self.project_view = view
@@ -320,7 +420,7 @@ class ProjectsPage:
             return
         if isinstance(parent_id, bool):
             parent_id = ""
-        sections = [s for s in self.data["section"] if s["project_id"] == self.project_id]
+        sections = ML.live_sections(self.data["section"], self.project_id)
         d = SectionDialog(self, sections=sections, parent_id=parent_id)
         if d.exec() == QDialog.Accepted:
             self.execute(
@@ -330,6 +430,53 @@ class ProjectsPage:
     def new_child_ticket(self, parent):
         if self.leave_editor():
             self.quick_add("ticket", project_id=parent["project_id"], parent_id=parent["id"], more=True)
+
+    def edit_links(self, ticket, kind):
+        """Tick a ticket's blockers (blocked_by), the tickets it blocks, or its related tickets.
+        Related tickets may be in any project (D-107), listed after this project's own."""
+        if not self.leave_editor():
+            return
+        tickets = [
+            t
+            for t in self.data["ticket"]
+            if (kind == "related" or t["project_id"] == ticket["project_id"]) and not t["archived"]
+        ]
+        tickets.sort(key=lambda t: t["project_id"] != ticket["project_id"])
+        ids = {t["id"] for t in tickets}
+        relations = self.data.get("relation", [])
+        current = [i for i in D.ticket_links(tickets, relations, ticket["id"], kind) if i in ids]
+        choices = [
+            (
+                t["id"],
+                self.ticket_key(t)
+                + "  "
+                + t["title"]
+                + ("  ✓" if t["status"] == "done" else "")
+                + (
+                    "  · " + self.project_name(t["project_id"])
+                    if t["project_id"] != ticket["project_id"]
+                    else ""
+                ),
+            )
+            for t in tickets
+            if t["id"] != ticket["id"]
+        ]
+        dialog = TicketPickerDialog(
+            self,
+            self.ticket_key(ticket),
+            kind,
+            choices,
+            current,
+            D.link_conflicts(tickets, ticket["id"], kind),
+        )
+        if dialog.exec() != QDialog.Accepted:
+            return
+        chosen = dialog.chosen_ids()
+        if set(chosen) == set(current):
+            return
+        payload = {"ticket_id": ticket["id"], "kind": kind}
+        if self.execute("ticket.set_links", {**payload, "other_ids": chosen}):
+            self.undo_action = lambda: self.execute("ticket.set_links", {**payload, "other_ids": current})
 
     def toggle_context(self):
         self.context_collapsed = not self.context_collapsed
@@ -381,16 +528,31 @@ class ProjectsPage:
     def edit_section(self, section):
         if not self.leave_editor():
             return
-        d = SectionDialog(
-            self, section, [s for s in self.data["section"] if s["project_id"] == section["project_id"]]
-        )
+        d = SectionDialog(self, section, ML.live_sections(self.data["section"], section["project_id"]))
         if d.exec() == QDialog.Accepted:
             self.execute(
                 "section.save", {"id": section["id"], "project_id": section["project_id"], **d.payload()}
             )
 
+    def map_layout_menu(self):
+        menu = QMenu(self)
+        view = self.map
+        menu.addAction("Collapse all", view.collapse_all)
+        menu.addAction("Expand all", view.expand_all)
+        menu.addAction("Collapse finished sections", view.collapse_finished)
+        if view.hidden:
+            menu.addAction("Show hidden sections (" + str(len(view.hidden)) + ")", view.show_all_sections)
+        menu.addSeparator()
+        menu.addAction("Tidy layout", lambda: view.tidy())
+        sender = self.sender()
+        menu.exec(
+            sender.mapToGlobal(sender.rect().bottomLeft())
+            if isinstance(sender, QWidget)
+            else self.mapToGlobal(self.rect().center())
+        )
+
     def map_rules(self):
-        sections = [s for s in self.data["section"] if s["project_id"] == self.project_id]
+        sections = ML.live_sections(self.data["section"], self.project_id)
         if not sections:
             self.new_section()
             return

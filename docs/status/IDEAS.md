@@ -35,6 +35,51 @@ Save a ticket's checklist, labels, estimate, component and description as a name
 
 Why: recurring kinds of work (release checklists, bug triage, weekly chores) currently need retyping. Templates would be ordinary synced records owned by the account, created through the same transactional command/outbox path as tickets, and Quick Add would prefill fields rather than bypass validation.
 
+## Owner requests, 2026-12-03
+
+**Proposed.** The phased design, the open owner decisions and the feasibility findings are in [FEATURE_PLAN.md](FEATURE_PLAN.md).
+
+- **proposed** Type-specific event fields and summaries: birth year and age for birthdays, anniversaries, trip legs and lodging, meeting links and agendas.
+- **proposed** Free-moving, resizable, collapsible and hideable Map sections; easier section creation; multi-select; blocker and related links from the Map.
+- **proposed** Attachments of any file type stored in the database and synced in chunks.
+- **proposed** Ticket templates (idea 3 above) with a Translation ticket kind.
+- **proposed** A Translate page below Code that drives LocForge through its JSON CLI.
+- **proposed** Microsoft Teams calendar layer, ping notifications and local-AI summaries, subject to the company allowing a Graph app. Meetings themselves already come in from classic Outlook (D-119); Graph would add attendees, join links and pings.
+- **proposed** A device-only Receipts section: store receipt files and details, copy fields and drag files into the 楽楽精算 web page by hand. DayFrame never talks to 楽楽精算.
+- **proposed** Desktop notifications and the planned reminders (D-028) as one mechanism.
+
+## Owner requests, 2026-12-07
+
+**Accepted** (D-092 to D-097); the design is in [FEATURE_PLAN.md](FEATURE_PLAN.md) phases 7 and 8 and the updated phases 3 and 4.
+
+- Work hours with clock in/out, an end-of-day warning, Working late and a hard stop for the timer.
+- General work timer and a To describe list for time that still needs a ticket or a note.
+- Weekly "What I did" sheet on the Time page and as an Excel file, in English or Japanese.
+- Assistant page for the local model from LLMLauncher, with proposals applied by the owner.
+- Translation tickets and a Translate page driving LocForge, with intake that works out direction, kit, project and estimate.
+- **proposed** Pause the timer automatically during scheduled breaks.
+- **proposed** A watched inbox folder that turns new files into Translation jobs.
+- Work-code library, a Timesheet laid out like the company sheet and work hours on the week calendar (D-098, D-099, accepted and delivered unreleased).
+- **proposed** Choose the PJCD and 業務CD for the running timer from the bottom bar, instead of setting them after it stops.
+- **proposed** Read the code list from the company's Excel timesheet, so new PJCDs arrive without typing.
+
+## Owner requests, 2026-12-08
+
+**Accepted (D-101) and delivered unreleased.** The phased design is in [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md); checked against LLMLauncher's real server on 2026-12-08 (see CURRENT_STATUS.md).
+
+- A truthful live status for the Assistant: model loading, reading the conversation, thinking with token counts, budget and speed, tools, writing.
+- A thinking timeline: titled thoughts in full, tool calls with their arguments and results, rounds, and time and token figures per answer.
+- Thinking levels, Answer now, Think harder, Ask again, and edit and resend.
+- Copy, export, find, a better conversation list, links in answers, slow-answer notices and an opt-in request Inspector for the Assistant.
+
+## Owner requests, 2026-12-09
+
+**Accepted (D-113 to D-116) and delivered unreleased:** one Add dialog for tickets and events, booking meetings from the calendar with guessed codes, label codes, hidden projects, Map double-click, scanned PDFs, web access and the Assistant's Coding space.
+
+- **proposed** Run coding-mode commands without network access or in a copy of the folder, so a wrong command cannot reach outside the project. Today they run in the folder itself, without secret environment variables, one at a time, with Stop (D-118).
+- **proposed** Let the coding space open a git branch per conversation and commit applied edits there, so a session's changes can be reviewed together on the Code page.
+- **proposed** Keep a short list of trusted sites the assistant may read without a search, such as the owner's own documentation.
+
 ## Planned and previously requested work
 
 Collected from [SPEC.md](../../SPEC.md), [DECISIONS.md](../product/DECISIONS.md), [CURRENT_STATUS.md](CURRENT_STATUS.md) and the area documents.
@@ -52,7 +97,8 @@ Collected from [SPEC.md](../../SPEC.md), [DECISIONS.md](../product/DECISIONS.md)
 - **planned** Per-project workflow customization (TKT-02).
 - **planned** Goal and reference objects; linked map references (D-018, D-022).
 - **planned** Inspector Activity and Files/attachments tabs (TKT-04, D-026).
-- **parked** Notes UI and note capture; saved notes stay intact (SPEC §10).
+- **parked** UI for the older in-database notes; saved notes stay intact (SPEC §10). The Obsidian-based Notes page (D-104) is delivered instead.
+- **idea** Notes: semantic search with a local embedding model next to the trigram index, and suggesting related notes on the ticket page.
 
 ### Time tracking
 - **planned** Stronger cross-device timer leasing instead of the advisory shared record (TIME-01).

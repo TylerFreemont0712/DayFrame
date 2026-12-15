@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 0.7.0" src="https://img.shields.io/badge/version-0.7.0-2bb3c0">
+  <img alt="Version 0.9.0" src="https://img.shields.io/badge/version-0.9.0-2bb3c0">
   <img alt="Python 3.12 to 3.14" src="https://img.shields.io/badge/python-3.12%E2%80%933.14-3776ab">
   <img alt="PySide6 Qt Widgets" src="https://img.shields.io/badge/UI-PySide6%20%2F%20Qt%20Widgets-41cd52">
   <img alt="License Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue">
@@ -21,7 +21,7 @@ DayFrame keeps one set of records behind every view. A ticket you capture with Q
 
 It is written in Python with PySide6 (Qt Widgets) and runs on Windows and Linux.
 
-> **Status:** version 0.7.0, an open-source project in active development. There is no public installer or GitHub Release yet; you run DayFrame from source, or build a portable bundle yourself. See [Download and install](#download-and-install).
+> **Status:** version 0.9.0, an open-source project in active development. There is no public installer or GitHub Release yet; you run DayFrame from source, or build a portable bundle yourself. See [Download and install](#download-and-install).
 
 ## Contents
 
@@ -229,7 +229,7 @@ Setup, certificates, pairing steps and a systemd service template are in [docs/o
 
 Use `.venv/bin/python` on Linux and set `QT_QPA_PLATFORM=offscreen` when running UI tests without a display. The full suite takes several minutes. Tests build their own profiles under `build/test-data/`.
 
-Run the app from source in a separate profile with `.venv\Scripts\python.exe app.py --data-dir build/dev-profile`, or use **Preview DayFrame.cmd**. [CONTRIBUTING.md](CONTRIBUTING.md) covers branches, checks and pull requests. GitHub Actions runs Windows and Ubuntu source tests; packaging is opt-in.
+Run the app from source in a separate profile with `.venv\Scripts\python.exe app.py --data-dir build/dev-profile`, or use **Preview DayFrame.cmd**. [CONTRIBUTING.md](CONTRIBUTING.md) covers branches, checks and local commits. Development happens in-house on the owner's computer.
 
 ## Project layout
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 import calendar
 from datetime import date, datetime, timedelta
 from PySide6.QtCore import Qt, QRectF, QPointF, QSize, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -13,12 +13,15 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate,
     QScrollArea,
     QFrame,
+    QMenu,
     QSizePolicy,
     QStyle,
 )
+from ..scenery import ground, veil
 from ..theme import CURRENT as C
 from ..widgets import label, button, row, combo
 from ...core import planning as P, domain as D
+from ...core import workhours as WH
 
 
 def readable(item):
@@ -27,23 +30,67 @@ def readable(item):
     return span + " · " + times
 
 
+# Booked work events (D-112) take a check badge; those that ended without time on the
+# timesheet take an amber one, so they stand out until they are booked.
+BOOKED_TEXT = "Complete · on the timesheet"
+ENDED_TEXT = "Ended · not on the timesheet yet (right-click › Complete event)"
+ENDED_COLOR = "#dfae65"
+
+
+def state_text(item):
+    return {"booked": BOOKED_TEXT, "ended": ENDED_TEXT}.get(item.get("state", ""), "")
+
+
+def paint_badge(p, rect, state):
+    """A small round badge in the card's top-right corner: a check for booked, ! for ended.
+    Returns the width it takes."""
+    size = min(13.0, rect.height() - 4, rect.width() / 3)
+    if size < 7:
+        return 0
+    badge = QRectF(rect.right() - size - 3, rect.top() + 2, size, size)
+    color = QColor(C["accent"]) if state == "booked" else QColor(ENDED_COLOR)
+    p.save()
+    p.setPen(QPen(color, 1.2))
+    p.setBrush(color if state == "booked" else Qt.NoBrush)
+    p.drawEllipse(badge)
+    p.setPen(QPen(QColor(C["bg"]) if state == "booked" else color, 1.6))
+    x, y = badge.left(), badge.top()
+    if state == "booked":
+        a = QPointF(x + size * 0.27, y + size * 0.52)
+        b = QPointF(x + size * 0.44, y + size * 0.7)
+        c = QPointF(x + size * 0.75, y + size * 0.32)
+        p.drawLine(a, b)
+        p.drawLine(b, c)
+    else:
+        middle = badge.center().x()
+        p.drawLine(QPointF(middle, y + size * 0.25), QPointF(middle, y + size * 0.58))
+        p.drawPoint(QPointF(middle, y + size * 0.76))
+    p.restore()
+    return size + 4
+
+
 def paint_item(p, rect, item, compact=False):
+    state = item.get("state", "")
     color = QColor(P.event_color(item))
     fill = QColor(color)
-    fill.setAlpha(53 if C.get("dark", True) else 43)
-    p.setPen(QPen(color, 0.9))
+    fill.setAlpha((53 if C.get("dark", True) else 43) // (2 if state == "booked" else 1))
+    p.setPen(QPen(color, 0.9, Qt.DashLine if state == "ended" else Qt.SolidLine))
     p.setBrush(fill)
     radius = min(7, C.get("radius", 4))
     p.drawRoundedRect(rect, radius, radius)
-    p.fillRect(QRectF(rect.left() + 1, rect.top() + 3, 3, max(1, rect.height() - 6)), color)
+    p.fillRect(
+        QRectF(rect.left() + 1, rect.top() + 3, 3, max(1, rect.height() - 6)),
+        QColor(C["accent"]) if state == "booked" else color,
+    )
+    badge = paint_badge(p, rect, state) if state else 0
     p.save()
-    p.setClipRect(rect.adjusted(5, 2, -3, -2))
-    p.setPen(QColor(C["text"]))
+    p.setClipRect(rect.adjusted(5, 2, -3 - badge, -2))
+    p.setPen(QColor(C["muted"] if state == "booked" else C["text"]))
     font = QFont(p.font())
     font.setBold(True)
     p.setFont(font)
     line = p.fontMetrics().height()
-    title = p.fontMetrics().elidedText(item["title"], Qt.ElideRight, max(1, int(rect.width() - 13)))
+    title = p.fontMetrics().elidedText(item["title"], Qt.ElideRight, max(1, int(rect.width() - 13 - badge)))
     if compact:
         # One-line chips (all-day row, short events) center their title vertically.
         p.drawText(rect.adjusted(8, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft, title)
@@ -97,9 +144,10 @@ class MonthGrid(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        veil(p, self.rect())
         self.regions = []
         weeks = self.weeks()
-        items = P.items_between(self.window.data, weeks[0][0], weeks[-1][-1])
+        items = P.items_between(self.window.shown_data(), weeks[0][0], weeks[-1][-1])
         width = self.width() / 7
         font = QFont(self.font())
         font.setPointSizeF(max(7, font.pointSizeF() - 0.5))
@@ -119,7 +167,7 @@ class MonthGrid(QWidget):
                     tint.setAlpha(13)
                     p.fillRect(rect, tint)
                 p.setBrush(Qt.NoBrush)
-                p.setPen(QPen(QColor(C["line"]), 0.5))
+                p.setPen(QPen(QColor(C["ink_line"]), 0.5))
                 p.drawRect(rect)
                 marks = P.segments_for_day(items, key)
                 all_day = [x for x in marks if x["all_day"] and x["kind"] == "event"]
@@ -186,7 +234,7 @@ class MonthGrid(QWidget):
     def mouseMoveEvent(self, event):
         for rect, day in self.regions:
             if rect.contains(event.position()):
-                items = P.day_items(self.window.data, day)
+                items = P.day_items(self.window.shown_data(), day)
                 self.setToolTip(
                     (
                         day
@@ -284,7 +332,7 @@ class UpcomingPanel(QWidget):
         self.list.setItemDelegate(UpcomingDelegate(self.list))
         self.list.setMinimumHeight(60)
         self.list.setMouseTracking(True)
-        items = P.upcoming(window.data, day, 20, False)
+        items = P.upcoming(window.shown_data(), day, 20, False)
         for entry in items:
             item = QListWidgetItem(entry["title"])
             item.setData(Qt.UserRole, entry)
@@ -382,7 +430,7 @@ class WeekHeader(QWidget):
         left = self.week.gutter
         width = (self.width() - left) / 7
         today = D.day_key(self.week.window.data["settings"]["timezone"])
-        p.fillRect(self.rect(), QColor(C["panel"]))
+        p.fillRect(self.rect(), ground("panel"))
         for n in range(7):
             day = self.week.start + timedelta(days=n)
             x = left + n * width
@@ -398,7 +446,7 @@ class WeekHeader(QWidget):
                 QRectF(x, 3 + self.name_height, width, self.number_height), Qt.AlignCenter, str(day.day)
             )
             p.setFont(self.font())
-            p.setPen(QPen(QColor(C["line"]), 0.6))
+            p.setPen(QPen(QColor(C["ink_line"]), 0.6))
             p.drawLine(int(x), 0, int(x), self.height())
         p.setPen(QColor(C["muted"]))
         p.drawText(
@@ -436,7 +484,9 @@ class WeekHeader(QWidget):
         if hidden:
             self.setToolTip("\n".join(x["title"] + " · " + readable(x) for x in hidden))
         elif item:
-            self.setToolTip(item["title"] + "\n" + readable(item))
+            self.setToolTip(
+                item["title"] + "\n" + readable(item) + ("\n" + state_text(item) if state_text(item) else "")
+            )
         else:
             self.setToolTip("")
 
@@ -489,14 +539,39 @@ class WeekCanvas(QWidget):
             max(16, (item["end_min"] - item["start_min"]) / 60 * self.hour_height - 3),
         )
 
+    def paint_work_hours(self, p, x, width, plan):
+        """Shade the day's scheduled hours, with a stripe on the left; breaks stay clear and
+        lightly hatched, so blocks and events still read on top."""
+        fill, stripe = QColor(C["accent"]), QColor(C["accent"])
+        fill.setAlpha(22)
+        stripe.setAlpha(95)
+        scale = self.hour_height / 60
+        for start, end in WH.work_spans(plan):
+            p.fillRect(QRectF(x + 1, start * scale, width - 1, (end - start) * scale), fill)
+            p.fillRect(QRectF(x + 1, start * scale, 2, (end - start) * scale), stripe)
+        hatch = QColor(C["muted"])
+        hatch.setAlpha(45)
+        for a, b in plan.get("breaks", []):
+            top, bottom = WH.minutes(a) * scale, WH.minutes(b) * scale
+            p.fillRect(QRectF(x + 1, top, width - 1, bottom - top), QBrush(hatch, Qt.BDiagPattern))
+        p.setPen(QColor(C["accent"]))
+        p.drawText(
+            QRectF(x + 7, WH.minutes(plan["start"]) * scale + 1, width - 10, p.fontMetrics().height()),
+            Qt.AlignLeft | Qt.AlignTop,
+            "Work " + plan["start"] + "–" + plan["end"],
+        )
+
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         self.regions = []
-        p.fillRect(self.rect(), QColor(C["bg"]))
+        p.fillRect(self.rect(), ground("bg"))
         gutter = self.week.gutter
         width = (self.width() - gutter) / 7
         today = D.day_key(self.week.window.data["settings"]["timezone"])
+        schedule = WH.schedule_of(self.week.window.data)
+        small = QFont(self.font())
+        small.setPointSizeF(max(6.5, small.pointSizeF() - 1.5))
         for n in range(7):
             day = (self.week.start + timedelta(days=n)).isoformat()
             x = gutter + n * width
@@ -504,7 +579,11 @@ class WeekCanvas(QWidget):
                 fill = QColor(C["accent"])
                 fill.setAlpha(7)
                 p.fillRect(QRectF(x, 0, width, self.height()), fill)
-            p.setPen(QPen(QColor(C["line"]), 0.6))
+            plan = WH.day_plan(schedule, self.week.start + timedelta(days=n))
+            if plan:
+                p.setFont(small)
+                self.paint_work_hours(p, x, width, plan)
+            p.setPen(QPen(QColor(C["ink_line"]), 0.6))
             p.drawLine(int(x), 0, int(x), self.height())
         font = QFont(self.font())
         font.setPointSizeF(max(7, font.pointSizeF() - 0.5))
@@ -597,9 +676,10 @@ class WeekCanvas(QWidget):
                     item["title"]
                     + "\n"
                     + readable(item)
+                    + ("\n" + state_text(item) if state_text(item) else "")
                     + "\n"
                     + item.get("location", "")
-                    + "\nDrag to move; drag the bottom edge to resize."
+                    + "\nDrag to move; drag the bottom edge to resize. Right-click to complete."
                 )
                 .replace("<", "‹")
                 .replace(">", "›")
@@ -625,6 +705,32 @@ class WeekCanvas(QWidget):
             )
         else:
             QTimer.singleShot(0, lambda: self.week.window.open_calendar_item(item))
+
+    def contextMenuEvent(self, event):
+        found = self.hit(QPointF(event.pos()))
+        if not found or found[1]["kind"] not in ("event", "block"):
+            return
+        item = found[1]
+        window = self.week.window
+        menu = QMenu(self)
+        menu.addAction("Open", lambda: QTimer.singleShot(0, lambda: window.open_calendar_item(item)))
+        work = item["kind"] == "block" or item.get("event_type") in D.TICKET_EVENT_TYPES
+        if work and hasattr(window, "complete_items"):
+            timed = not item["all_day"] and not item["record"].get("recurrence")
+            if item.get("state") == "booked":
+                menu.addAction(BOOKED_TEXT).setEnabled(False)
+            else:
+                complete = menu.addAction(
+                    "Complete event" if item["kind"] == "event" else "Complete work",
+                    lambda: QTimer.singleShot(0, lambda: window.complete_items([(item["kind"], item["id"])])),
+                )
+                complete.setEnabled(timed)
+        ticket = item["record"].get("ticket_id") if item["kind"] == "event" else item.get("ticket_id")
+        if ticket and hasattr(window, "open_ticket_details"):
+            menu.addAction(
+                "Open ticket page", lambda: QTimer.singleShot(0, lambda: window.open_ticket_details(ticket))
+            )
+        menu.exec(event.globalPos())
 
     def mouseDoubleClickEvent(self, event):
         if self.hit(event.position()):
@@ -652,7 +758,7 @@ class WeekCalendar(QWidget):
         self.gutter = max(
             43, metrics.horizontalAdvance("all day") + 12, metrics.horizontalAdvance("00:00") + 16
         )
-        self.items = P.items_between(window.data, self.start, self.start + timedelta(days=6))
+        self.items = P.items_between(window.shown_data(), self.start, self.start + timedelta(days=6))
         l = QVBoxLayout(self)
         l.setContentsMargins(0, 0, 0, 0)
         l.setSpacing(0)
@@ -666,7 +772,7 @@ class WeekCalendar(QWidget):
         self.scroll.setWidget(self.canvas)
         l.addWidget(self.scroll, 1)
         self.scroll.verticalScrollBar().rangeChanged.connect(lambda: self.sync_header())
-        QTimer.singleShot(0, self.initial_scroll)
+        QTimer.singleShot(0, self, self.initial_scroll)
 
     def sync_header(self):
         self.header.setFixedWidth(self.scroll.viewport().width())
@@ -677,4 +783,4 @@ class WeekCalendar(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        QTimer.singleShot(0, self.sync_header)
+        QTimer.singleShot(0, self, self.sync_header)

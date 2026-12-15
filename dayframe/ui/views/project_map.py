@@ -1,7 +1,7 @@
 """Compact native project canvas. Ticket cards share the board's persistent records."""
 
 import math
-from PySide6.QtCore import Qt, QRectF, QPointF, QTimer, Signal, QElapsedTimer, QMimeData
+from PySide6.QtCore import Qt, QEvent, QRectF, QPointF, QTimer, Signal, QElapsedTimer, QMimeData
 from PySide6.QtGui import (
     QColor,
     QPen,
@@ -13,6 +13,8 @@ from PySide6.QtGui import (
     QPolygonF,
     QTransform,
     QDrag,
+    QIcon,
+    QPixmap,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -20,24 +22,24 @@ from PySide6.QtWidgets import (
     QGraphicsScene,
     QGraphicsObject,
     QGraphicsItem,
+    QDialog,
     QMessageBox,
     QMenu,
     QListWidget,
+    QLineEdit,
 )
+from .. import scenery
 from ..theme import CURRENT as C
 from ...core import domain as D
+from ...core import map_layout as ML
+from ...core.map_layout import CARD_WIDTH, CARD_HEIGHT, CONTENT_X, CONTENT_Y, GROUP_WIDTH
 from ..labels import paint_label_pills
+from ..link_dialogs import LinkChoiceDialog
 from ..status import paint_status
 from ..dragdrop import TICKET_MIME
 from .kanban import BADGE_HEIGHT, PressAnimation, code_badge_rect, paint_code_badge
 
-CARD_WIDTH = 180
-CARD_HEIGHT = 74
-GROUP_WIDTH = 205
-GROUP_GAP = 15
-CONTENT_X = 12
-CONTENT_Y = 54
-CARD_GAP = 10
+__all__ = ["CARD_WIDTH", "CARD_HEIGHT", "CONTENT_X", "CONTENT_Y", "GROUP_WIDTH", "ProjectMap", "UnsortedList"]
 # Link geometry. A link ends LINE_INSET short of the card, hidden inside its arrowhead.
 ARROW_LENGTH = 9.0
 ARROW_HALF = 4.0
@@ -59,8 +61,38 @@ def text_font(scale=1.0, bold=False):
     return font
 
 
+# Shades for the section color names in core.domain.SECTION_COLORS.
+SECTION_SHADES = {
+    "red": "#e76d79",
+    "orange": "#e8945f",
+    "yellow": "#dfc06a",
+    "green": "#86c99a",
+    "teal": "#60cdb1",
+    "blue": "#80ace8",
+    "purple": "#b596e4",
+    "pink": "#e58fc0",
+    "grey": "#9badc3",
+}
+
+
+def mix(base, other, amount):
+    """base moved toward other by amount (0 to 1)."""
+    a, b = QColor(base), QColor(other)
+    return QColor(
+        round(a.red() + (b.red() - a.red()) * amount),
+        round(a.green() + (b.green() - a.green()) * amount),
+        round(a.blue() + (b.blue() - a.blue()) * amount),
+    )
+
+
+def swatch(color):
+    pixmap = QPixmap(12, 12)
+    pixmap.fill(QColor(color) if color else Qt.transparent)
+    return QIcon(pixmap)
+
+
 class SectionHeader(QGraphicsObject):
-    """Compact section title/rule with a real editing action on double-click."""
+    """Section title and rule. Drag to move, double-click or F2 to rename, menu for the rest."""
 
     def __init__(self, view, section, width, count):
         super().__init__()
@@ -71,25 +103,46 @@ class SectionHeader(QGraphicsObject):
         if section["id"]:
             self.setCursor(Qt.PointingHandCursor)
             self.setToolTip(
-                "Drag header: center nests; left/right creates before/after links. Hold 1.5 seconds, release to confirm. Double-click to edit."
+                "Drag the header to move the section. Over another section, its center nests and its "
+                "left or right edge makes a before/after link: hold 1.5 seconds, then release to "
+                "confirm. Double-click or F2 to rename; right-click for more."
             )
         self.setZValue(8)
         self.setFlag(QGraphicsItem.ItemIsMovable, bool(section["id"]))
         self.setFlag(QGraphicsItem.ItemSendsGeometryChanges, True)
         self.origin = QPointF()
+        self.collapsed = view.boxes.get(section["id"], {}).get("collapsed", False)
+        self.toggling = False
 
     def boundingRect(self):
-        return QRectF(0, 0, self.width, 48)
+        return QRectF(0, 0, self.width, ML.STRIP_HEIGHT if self.collapsed else ML.HEADER_HEIGHT)
+
+    def chevron(self):
+        return QRectF(self.width - 24, 6, 18, 18)
 
     def paint(self, p, option, widget=None):
         p.setClipRect(self.boundingRect())
+        shade = SECTION_SHADES.get(self.section.get("color", ""))
+        if shade:
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(shade))
+            p.drawRoundedRect(QRectF(4, 9, 3, 30), 1.5, 1.5)
+        if self.view.current_section == self.section["id"] and self.section["id"]:
+            pen = QPen(QColor(C["accent"]), 1)
+            pen.setCosmetic(True)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(self.boundingRect().adjusted(1.5, 1.5, -1.5, -1.5))
+        if self.section["id"]:
+            self.paint_chevron(p)
         p.setPen(QColor(C["text"]))
         p.setFont(text_font(1.0, True))
         title = self.section["name"] + "  ·  " + str(self.count)
         p.drawText(
-            QRectF(12, 7, self.width - 24, 19),
+            QRectF(12, 7, self.width - 42, 19),
             Qt.AlignVCenter,
-            QFontMetricsF(p.font()).elidedText(title, Qt.ElideRight, self.width - 24),
+            QFontMetricsF(p.font()).elidedText(title, Qt.ElideRight, self.width - 42),
         )
         rule = (
             (self.section["rule_field"] + ": " + self.section["rule_value"])
@@ -103,54 +156,233 @@ class SectionHeader(QGraphicsObject):
             Qt.AlignVCenter,
             QFontMetricsF(p.font()).elidedText(rule, Qt.ElideRight, self.width - 24),
         )
+        if self.collapsed:
+            self.paint_summary(p)
+
+    def paint_chevron(self, p):
+        box = self.chevron()
+        c = box.center()
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(C["muted"]))
+        if self.collapsed:
+            points = [c + QPointF(-2.5, -4.5), c + QPointF(3.5, 0), c + QPointF(-2.5, 4.5)]
+        else:
+            points = [c + QPointF(-4.5, -2.5), c + QPointF(4.5, -2.5), c + QPointF(0, 3.5)]
+        p.drawPolygon(QPolygonF(points))
+        p.restore()
+
+    def paint_summary(self, p):
+        """Collapsed strip: how many cards are at each stage, and how many are blocked."""
+        summary = self.view.summaries.get(self.section["id"], {})
+        p.setFont(text_font(0.88))
+        metrics = QFontMetricsF(p.font())
+        x = 12.0
+        for status in D.STATUSES:
+            count = summary.get("stages", {}).get(status, 0)
+            if not count:
+                continue
+            paint_status(p, QRectF(x, 49, 13, 13), status)
+            p.setPen(QColor(C["muted"]))
+            p.drawText(QRectF(x + 16, 47, 30, 17), Qt.AlignVCenter, str(count))
+            x += 16 + metrics.horizontalAdvance(str(count)) + 9
+        if summary.get("blocked"):
+            p.setPen(QColor(C["danger"]))
+            p.drawText(
+                QRectF(x, 47, self.width - x - 8, 17), Qt.AlignVCenter, str(summary["blocked"]) + " blocked"
+            )
+        elif not summary.get("count"):
+            p.setPen(QColor(C["muted"]))
+            p.drawText(QRectF(x, 47, self.width - x - 8, 17), Qt.AlignVCenter, "No tickets")
 
     def mousePressEvent(self, event):
+        self.toggling = False
+        if self.section["id"] and event.button() == Qt.LeftButton and self.chevron().contains(event.pos()):
+            self.toggling = True
+            event.accept()
+            return
         self.origin = QPointF(self.pos())
+        self.view.set_current_section(self.section["id"])
         self.view.begin_hover("section", self.section["id"])
         if self.section["id"]:
             self.view.begin_carry(self)
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self.toggling:
+            return
         super().mouseMoveEvent(event)
         self.view.carry_to(self.pos() - self.origin)
         self.view.consider_hover("section", self.section["id"], event.scenePos())
 
     def mouseReleaseEvent(self, event):
+        if self.toggling:
+            self.toggling = False
+            if self.chevron().contains(event.pos()):
+                sid = self.section["id"]
+                QTimer.singleShot(0, lambda: self.view.toggle_collapse(sid))
+            return
         super().mouseReleaseEvent(event)
+        delta = self.pos() - self.origin
         self.setPos(self.origin)
         self.view.end_carry()
-        if self.view.hover_source:
-            self.view.finish_hover("section", self.section["id"], event.scenePos())
+        self.view.drop_section(self.section, event.scenePos(), delta, event.modifiers())
 
     def contextMenuEvent(self, event):
+        if not self.section["id"]:
+            return
         menu = QMenu()
-        menu.addAction("Edit section", lambda: self.view.window.edit_section(self.section))
-        menu.addAction("Add subsection", lambda: self.view.window.new_section(self.section["id"]))
-        if self.section.get("parent_id"):
+        view = self.view
+        section = self.section
+        box = view.boxes.get(section["id"], {})
+        menu.addAction("Rename", lambda: view.rename_section(section))
+        menu.addAction("Rules…", lambda: view.window.edit_section(section))
+        menu.addAction("Add subsection", lambda: view.window.new_section(section["id"]))
+        colors = menu.addMenu("Color")
+        for name in D.SECTION_COLORS:
+            action = colors.addAction(
+                swatch(SECTION_SHADES.get(name)),
+                name.title() if name else "No color",
+                lambda name=name: view.save_section(section, {"color": name}),
+            )
+            action.setCheckable(True)
+            action.setChecked(section.get("color", "") == name)
+        menu.addSeparator()
+        menu.addAction(
+            "Expand" if box.get("collapsed") else "Collapse", lambda: view.toggle_collapse(section["id"])
+        )
+        menu.addAction("Focus on this section", lambda: view.focus_section(section["id"]))
+        menu.addAction("Hide section", lambda: view.hide_section(section["id"]))
+        menu.addSeparator()
+        if box and not box["collapsed"]:
+            menu.addAction("Tidy section", lambda: view.tidy(section["id"]))
+            if section.get("width") or section.get("height"):
+                menu.addAction("Fit to contents", lambda: view.fit_section(section))
+        if section.get("parent_id"):
             menu.addAction(
                 "Move to root",
-                lambda: self.view.commit_section(
-                    self.section, {"parent_id": ""}, "Move section to project root?"
-                ),
+                lambda: view.commit_section(section, {"parent_id": ""}, "Move section to project root?"),
             )
-        if self.section.get("predecessor_ids"):
+        if section.get("predecessor_ids"):
             menu.addAction(
                 "Clear before/after links",
-                lambda: self.view.commit_section(
-                    self.section, {"predecessor_ids": []}, "Remove sequence links?"
-                ),
+                lambda: view.commit_section(section, {"predecessor_ids": []}, "Remove sequence links?"),
             )
+        menu.addSeparator()
+        menu.addAction("Remove section…", lambda: view.remove_section(section))
         menu.exec(event.screenPos())
 
     def mouseDoubleClickEvent(self, event):
-        action = getattr(self.view.window, "edit_section", None)
-        if self.section["id"] and callable(action):
+        if self.section["id"] and self.chevron().contains(event.pos()):
+            event.accept()
+            return
+        if self.section["id"]:
             section = dict(self.section)
-            QTimer.singleShot(0, lambda: action(section))
+            QTimer.singleShot(0, lambda: self.view.rename_section(section))
             event.accept()
         else:
             super().mouseDoubleClickEvent(event)
+
+
+GRIP_SIZE = 14
+
+
+class SectionGrip(QGraphicsObject):
+    """Corner handle that resizes a section. A section never gets smaller than its contents."""
+
+    def __init__(self, view, section):
+        super().__init__()
+        self.view = view
+        self.section = section
+        self.start = None
+        self.setCursor(Qt.SizeFDiagCursor)
+        self.setToolTip("Drag to resize · Alt turns off grid snapping")
+        self.setZValue(9)
+
+    def boundingRect(self):
+        return QRectF(0, 0, GRIP_SIZE, GRIP_SIZE)
+
+    def paint(self, p, option, widget=None):
+        pen = QPen(QColor(C["muted"]), 1.2)
+        pen.setCosmetic(True)
+        p.setPen(pen)
+        for offset in (5, 9):
+            p.drawLine(QPointF(GRIP_SIZE - 3, offset), QPointF(offset, GRIP_SIZE - 3))
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.LeftButton:
+            super().mousePressEvent(event)
+            return
+        self.start = event.scenePos()
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self.start is not None:
+            self.view.preview_size(self.section["id"], event.scenePos() - self.start)
+
+    def mouseReleaseEvent(self, event):
+        if self.start is None:
+            return
+        delta = event.scenePos() - self.start
+        self.start = None
+        self.view.resize_section(self.section, delta, not event.modifiers() & Qt.AltModifier)
+
+
+class LinkHandle(QGraphicsObject):
+    """The round handle on a card's right edge: drag it onto another card and hold to link."""
+
+    RADIUS = 7.0
+
+    def __init__(self, node):
+        super().__init__(node)
+        self.node = node
+        self.hot = False
+        self.setPos(CARD_WIDTH, CARD_HEIGHT / 2)
+        self.setCursor(Qt.CrossCursor)
+        self.setAcceptHoverEvents(True)
+        self.setToolTip("Drag onto another card and hold to link: blocks, related, child or parent")
+        self.setVisible(False)
+
+    def boundingRect(self):
+        r = self.RADIUS + 2
+        return QRectF(-r, -r, 2 * r, 2 * r)
+
+    def paint(self, p, option, widget=None):
+        p.setRenderHint(QPainter.Antialiasing)
+        ring = QPen(QColor(C["accent"]), 1.5)
+        ring.setCosmetic(True)
+        p.setPen(ring)
+        p.setBrush(QColor(C["accent"] if self.hot else C["bg"]))
+        p.drawEllipse(QPointF(0, 0), self.RADIUS, self.RADIUS)
+        arrow = QPen(QColor(C["bg"] if self.hot else C["accent"]), 1.4)
+        arrow.setCosmetic(True)
+        arrow.setCapStyle(Qt.RoundCap)
+        p.setPen(arrow)
+        p.drawLine(QPointF(-3, 0), QPointF(3, 0))
+        p.drawLine(QPointF(0.5, -2.5), QPointF(3, 0))
+        p.drawLine(QPointF(0.5, 2.5), QPointF(3, 0))
+
+    def hoverEnterEvent(self, event):
+        self.hot = True
+        self.update()
+
+    def hoverLeaveEvent(self, event):
+        self.hot = False
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.LeftButton:
+            event.ignore()
+            return
+        self.node.view.begin_link(self.node)
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        self.node.view.drag_link(event.scenePos())
+
+    def mouseReleaseEvent(self, event):
+        self.node.view.finish_link(event.scenePos())
 
 
 class TicketNode(QGraphicsObject):
@@ -175,7 +407,13 @@ class TicketNode(QGraphicsObject):
             + ("\n" + ticket["description"] if ticket["description"] else "")
             + ("\nLabels: " + ", ".join(ticket["labels"]) if ticket["labels"] else "")
             + ("\nManual placement" if placement and placement["manual"] else "")
+            + (
+                "\n\n" + D.blockers_text(view.blockers(ticket), view.window.ticket_key)
+                if ticket["dependencies"]
+                else ""
+            )
         )
+        self.blocking = D.blocking_summary(view.blockers(ticket))
         self.setZValue(10)
         self.origin = QPointF()
         self.code = bool(view.window.code_repo(ticket["project_id"]))
@@ -185,6 +423,8 @@ class TicketNode(QGraphicsObject):
         self.badge_pressed = False
         self.badge_press = PressAnimation(self.update)
         self.setAcceptHoverEvents(True)
+        self.hovered = False
+        self.handle = LinkHandle(self)
 
     def boundingRect(self):
         return QRectF(0, 0, CARD_WIDTH, CARD_HEIGHT)
@@ -236,10 +476,20 @@ class TicketNode(QGraphicsObject):
         p.setPen(QColor(C["text"]))
         p.drawText(QRectF(10, 22, CARD_WIDTH - 20, 30), Qt.AlignLeft | Qt.TextWordWrap, self.ticket["title"])
         p.setFont(text_font(0.88))
-        p.setPen(QColor(C["accent"] if selected else C["muted"]))
-        status = "Blocked" if self.view.window.blocked(self.ticket) else D.STATUS_NAMES[self.ticket["status"]]
-        footer = status + " · " + str(int(self.ticket["estimate_min"])) + "m"
-        footer_width = min(92, QFontMetricsF(p.font()).horizontalAdvance(footer))
+        p.setPen(QColor("#e1b65d" if self.blocking else C["accent"] if selected else C["muted"]))
+        several = self.blocking not in ("", "Blocked")
+        # Several blockers need the room of the estimate: "Blocked · 2 of 5 open".
+        footer = (
+            self.blocking
+            if several
+            else (self.blocking or D.STATUS_NAMES[self.ticket["status"]])
+            + " · "
+            + str(int(self.ticket["estimate_min"]))
+            + "m"
+        )
+        footer_width = min(
+            CARD_WIDTH - 40 if several else 92, QFontMetricsF(p.font()).horizontalAdvance(footer)
+        )
         p.drawText(
             QRectF(27, 55, footer_width, 15),
             Qt.AlignVCenter,
@@ -254,8 +504,17 @@ class TicketNode(QGraphicsObject):
     def on_badge(self, pos):
         return self.code and self.code_rect.adjusted(-2, -2, 2, 2).contains(pos)
 
+    def sync_handle(self):
+        """The link handle shows on hovered and selected cards, and while it is being dragged."""
+        if hasattr(self, "handle"):
+            self.handle.setVisible(
+                self.hovered or self.isSelected() or self.view.link_from == self.ticket["id"]
+            )
+
     def hoverEnterEvent(self, event):
         self.view.focus_links(self.ticket["id"])
+        self.hovered = True
+        self.sync_handle()
         super().hoverEnterEvent(event)
 
     def hoverMoveEvent(self, event):
@@ -268,6 +527,8 @@ class TicketNode(QGraphicsObject):
 
     def hoverLeaveEvent(self, event):
         self.view.focus_links(None)
+        self.hovered = False
+        self.sync_handle()
         if self.badge_hover:
             self.badge_hover = False
             self.setCursor(Qt.OpenHandCursor)
@@ -284,6 +545,8 @@ class TicketNode(QGraphicsObject):
         self.origin = QPointF(self.pos())
         self.view.begin_hover("ticket", self.ticket["id"])
         super().mousePressEvent(event)
+        self.view.begin_drag(self)
+        self.view.set_current_section(None)
         self.view.window.select_ticket(self.ticket["id"], rebuild=False)
         self.update()
 
@@ -296,12 +559,14 @@ class TicketNode(QGraphicsObject):
         self.view.consider_hover("ticket", self.ticket["id"], event.scenePos())
 
     def itemChange(self, change, value):
+        if change == QGraphicsItem.ItemSelectedHasChanged:
+            self.sync_handle()
         if (
             change == QGraphicsItem.ItemPositionHasChanged
             and not self.view.building
             and not self.view.carrying
         ):
-            self.view.redraw_edges()
+            self.view.redraw_soon()
         return super().itemChange(change, value)
 
     def mouseReleaseEvent(self, event):
@@ -317,14 +582,31 @@ class TicketNode(QGraphicsObject):
         super().mouseReleaseEvent(event)
         if (self.pos() - self.origin).manhattanLength() < 4:
             self.view.clear_hover()
+            self.view.reset_drag()
             return
         self.view.finish_hover("ticket", self.ticket["id"], event.scenePos(), self)
+
+    def mouseDoubleClickEvent(self, event):
+        """Double-click opens the ticket's page; the press it began is not a drag or a hold."""
+        if event.button() != Qt.LeftButton or self.on_badge(event.pos()):
+            super().mouseDoubleClickEvent(event)
+            return
+        event.accept()
+        self.view.clear_hover()
+        self.view.reset_drag()
+        window, ticket_id = self.view.window, self.ticket["id"]
+        if hasattr(window, "open_ticket_details"):
+            # Deferred: opening the page rebuilds the window, which deletes this card.
+            QTimer.singleShot(0, lambda: window.open_ticket_details(ticket_id))
 
     def contextMenuEvent(self, event):
         menu = QMenu()
         w = self.view.window
         t = self.ticket
-        menu.addAction("Open ticket", lambda: w.select_ticket(t["id"]))
+        menu.addAction(
+            "Open ticket page", lambda: QTimer.singleShot(0, lambda: w.open_ticket_details(t["id"]))
+        )
+        menu.addAction("Show in inspector", lambda: w.select_ticket(t["id"]))
         if self.code:
             menu.addAction("Open in Code", lambda: QTimer.singleShot(0, lambda: w.open_code(t["id"])))
         menu.addAction(
@@ -332,7 +614,22 @@ class TicketNode(QGraphicsObject):
         )
         menu.addAction("Schedule work", lambda: w.schedule_ticket(t))
         menu.addAction("Create child ticket", lambda: w.new_child_ticket(t))
+        chosen = self.view.selected_ids() if self.isSelected() else [t["id"]]
+        menu.addAction(
+            "Group into new section" + (" (" + str(len(chosen)) + " tickets)" if len(chosen) > 1 else ""),
+            lambda: self.view.group_tickets(chosen),
+        )
         menu.addAction("Complete ticket", lambda: w.complete_ticket(t))
+        menu.addSeparator()
+        for text, kind in (
+            ("Add blockers…", "blocked_by"),
+            ("Blocks…", "blocks"),
+            ("Add related…", "related"),
+        ):
+            # Deferred: the picker saves and redraws the map, which deletes this card.
+            menu.addAction(
+                text, lambda checked=False, k=kind: QTimer.singleShot(0, lambda: w.edit_links(t, k))
+            )
         if t.get("parent_id"):
             menu.addAction(
                 "Remove parent link",
@@ -384,120 +681,80 @@ class ProjectMap(QGraphicsView):
         self.hover_timer = QTimer(self)
         self.hover_timer.setInterval(50)
         self.hover_timer.timeout.connect(self.advance_hover)
+        # While something is dragged, links are redrawn at most once a frame, not on every move.
+        self.redraw_timer = QTimer(self)
+        self.redraw_timer.setSingleShot(True)
+        self.redraw_timer.setInterval(16)
+        self.redraw_timer.timeout.connect(self.redraw_edges)
+        self.current_section = None
+        self.name_editor = None
+        # Cards dragged together (the selection when a selected card is dragged).
+        self.drag_set = []
+        self.drag_origins = {}
+        # A link drag from a card's handle: the card it started on, the cards it links, its line.
+        self.link_from = None
+        self.link_set = []
+        self.link_line = None
+        self.scene().selectionChanged.connect(self.selection_hint)
         self.tickets = [
             t for t in window.data["ticket"] if t["project_id"] == project_id and not t["archived"]
         ]
-        self.sections = sorted(
-            [s for s in window.data["section"] if s["project_id"] == project_id],
-            key=lambda s: (s["sort_order"], s["name"], s["id"]),
-        )
+        self.sections = ML.live_sections(window.data["section"], project_id)
+        ids = {t["id"] for t in self.tickets}
+        self.ticket_index = {t["id"]: t for t in window.data["ticket"]}
+        self.relations = [
+            r
+            for r in window.data.get("relation", [])
+            if not r["archived"] and r["ticket_id"] in ids and r["other_id"] in ids
+        ]
         self.placements = {p["ticket_id"]: p for p in window.data["placement"]}
         self.section_ids = {s["id"] for s in self.sections}
-
-        def section_for(t):
-            value = self.placements.get(t["id"], {}).get("section_id", "")
-            return value if value in self.section_ids else ""
-
-        self.unsorted = [t for t in self.tickets if not section_for(t)]
-        groups = {
-            sec["id"]: [t for t in self.tickets if section_for(t) == sec["id"]] for sec in self.sections
-        }
-        children = {
-            sec["id"]: [c for c in self.sections if c.get("parent_id") == sec["id"]] for sec in self.sections
-        }
-        sizes = {}
-        coords = {}
-
-        def measure(section, seen):
-            sid = section["id"]
-            if sid in seen:
-                return GROUP_WIDTH, 154
-            occupied = []
-            coordinates = {}
-            for t in groups[sid]:
-                placement = self.placements.get(t["id"])
-                if placement and placement["manual"]:
-                    coordinates[t["id"]] = (placement["x"], placement["y"])
-                    occupied.append(
-                        QRectF(placement["x"], placement["y"], CARD_WIDTH, CARD_HEIGHT).adjusted(-4, -4, 4, 4)
-                    )
-            auto_y = 0
-            by_id = {t["id"]: t for t in groups[sid]}
-
-            def depth(t, seen=None):
-                seen = seen or set()
-                parent = by_id.get(t.get("parent_id"))
-                return 0 if not parent or parent["id"] in seen else 1 + depth(parent, seen | {t["id"]})
-
-            for t in sorted(groups[sid], key=depth):
-                if t["id"] in coordinates:
-                    continue
-                anchor = coordinates.get(t.get("parent_id"))
-                auto_x = anchor[0] + CARD_WIDTH + 30 if anchor else 0
-                if anchor:
-                    auto_y = anchor[1]
-                candidate = QRectF(auto_x, auto_y, CARD_WIDTH, CARD_HEIGHT)
-                while any(candidate.intersects(rect) for rect in occupied):
-                    auto_y += CARD_HEIGHT + CARD_GAP
-                    candidate.moveTop(auto_y)
-                coordinates[t["id"]] = (auto_x, auto_y)
-                occupied.append(candidate)
-                auto_y += CARD_HEIGHT + CARD_GAP
-            own_width = max(
-                [GROUP_WIDTH] + [CONTENT_X + x + CARD_WIDTH + 12 for x, y in coordinates.values()]
-            )
-            own_height = max(
-                [CONTENT_Y + 12] + [CONTENT_Y + y + CARD_HEIGHT + 12 for x, y in coordinates.values()]
-            )
-            child_sizes = [measure(c, seen | {sid}) for c in children[sid]]
-            width = max(
-                own_width,
-                sum(w for w, h in child_sizes) + max(0, len(child_sizes) - 1) * GROUP_GAP + 24
-                if child_sizes
-                else 0,
-            )
-            height = max(154, own_height + (max(h for w, h in child_sizes) + 12 if child_sizes else 0))
-            coords[sid] = coordinates
-            sizes[sid] = (width, height, own_height)
-            return width, height
-
-        roots = [s for s in self.sections if not s.get("parent_id") or s["parent_id"] not in self.section_ids]
-        for section in roots:
-            measure(section, set())
-
-        def place(section, x, y, depth=0):
-            sid = section["id"]
-            if sid not in sizes:
-                return
-            width, height, own_height = sizes[sid]
-            rect = QRectF(x, y, width, height)
+        self.grips = {}
+        collapsed, hidden = self.view_state()
+        self.collapsed = set(collapsed.get(project_id, [])) & self.section_ids
+        self.hidden = set(hidden.get(project_id, [])) & self.section_ids
+        self.plan = ML.layout(self.sections, self.tickets, self.placements, self.collapsed, self.hidden)
+        self.boxes = self.plan["boxes"]
+        self.unsorted = self.plan["unsorted"]
+        by_id = {s["id"]: s for s in self.sections}
+        self.summaries = {s["id"]: self.summary(s["id"]) for s in self.sections}
+        counts = {}
+        for sid in self.plan["section_of"].values():
+            counts[sid] = counts.get(sid, 0) + 1
+        for sid, box in self.boxes.items():
+            if box["collapsed"]:
+                counts[sid] = self.summaries[sid]["count"]
+        for sid, box in self.boxes.items():
+            section = by_id[sid]
+            rect = QRectF(box["x"], box["y"], box["width"], box["height"])
             self.regions.append((section, rect))
-            fill = QColor(C["panel"] if depth % 2 == 0 else C["bg"])
-            region = self.scene().addRect(rect, QPen(QColor(C["line"])), QBrush(fill))
-            region.setZValue(-8 + depth * 0.1)
+            fill = QColor(C["panel"] if box["depth"] % 2 == 0 else C["bg"])
+            border = QColor(C["line"])
+            shade = SECTION_SHADES.get(section.get("color", ""))
+            if shade:
+                fill, border = mix(fill, shade, 0.1), mix(border, shade, 0.55)
+            region = self.scene().addRect(rect, QPen(border), QBrush(fill))
+            region.setZValue(-8 + box["depth"] * 0.1)
             self.region_items[sid] = region
-            header = SectionHeader(self, section, width, len(groups[sid]))
+            header = SectionHeader(self, section, box["width"], counts.get(sid, 0))
             self.scene().addItem(header)
-            header.setPos(x, y)
+            header.setPos(box["x"], box["y"])
             self.headers[sid] = header
-            for t in groups[sid]:
-                node = TicketNode(self, t, self.placements.get(t["id"]))
-                self.scene().addItem(node)
-                nx, ny = coords[sid][t["id"]]
-                node.setPos(x + CONTENT_X + nx, y + CONTENT_Y + ny)
-                self.nodes[t["id"]] = node
-                self.node_sections[t["id"]] = sid
-                if getattr(window, "selected", None) == t["id"]:
-                    node.setSelected(True)
-            child_x = x + 12
-            for child in children[sid]:
-                place(child, child_x, y + own_height, depth + 1)
-                child_x += sizes[child["id"]][0] + GROUP_GAP
-
-        next_x = 0
-        for section in roots:
-            place(section, next_x, 0)
-            next_x += sizes[section["id"]][0] + GROUP_GAP
+            if not box["collapsed"]:
+                grip = SectionGrip(self, section)
+                self.scene().addItem(grip)
+                grip.setPos(rect.right() - GRIP_SIZE, rect.bottom() - GRIP_SIZE)
+                self.grips[sid] = grip
+        for t in self.tickets:
+            if t["id"] not in self.plan["cards"]:
+                continue
+            node = TicketNode(self, t, self.placements.get(t["id"]))
+            self.scene().addItem(node)
+            node.setPos(*self.plan["cards"][t["id"]])
+            self.nodes[t["id"]] = node
+            self.node_sections[t["id"]] = self.plan["section_of"][t["id"]]
+            if getattr(window, "selected", None) == t["id"]:
+                node.setSelected(True)
         if not self.sections:
             hint = self.scene().addText(
                 "Add a section to organize this project.\nUnsorted tickets are in the side tray."
@@ -513,7 +770,8 @@ class ProjectMap(QGraphicsView):
         self.scene().setSceneRect(self.scene().itemsBoundingRect().adjusted(-12, -12, 12, 12))
 
     def drawBackground(self, p, rect):
-        p.fillRect(rect, QColor(C["bg"]))
+        # Under Ukiyo-e the map is laid out on washi paper.
+        p.fillRect(rect, scenery.paper_brush("bg") if scenery.active() else QColor(C["bg"]))
         spacing = 20 if self.transform().m11() >= 0.6 else 40
         pen = QPen(QColor(C["line"]))
         pen.setCosmetic(True)
@@ -595,12 +853,32 @@ class ProjectMap(QGraphicsView):
         return path
 
     @staticmethod
+    def near(path, rects):
+        """The rects that touch the box around a path's control points; the path stays inside
+        that box. Edges count, since a straight route's box has no width or height."""
+        box = path.controlPointRect()
+        left, top, right, bottom = box.left(), box.top(), box.right(), box.bottom()
+        return [
+            r
+            for r in rects
+            if r.left() <= right and r.right() >= left and r.top() <= bottom and r.bottom() >= top
+        ]
+
+    @staticmethod
     def crossings(path, rects, steps=60):
         """How many path samples land inside an obstacle (fewer is better)."""
+        # Plain numbers instead of QRectF.contains: this runs for every candidate route.
+        boxes = [(r.left(), r.top(), r.right(), r.bottom()) for r in ProjectMap.near(path, rects)]
+        if not boxes:
+            return 0
         hits = 0
         for i in range(1, steps):
             point = path.pointAtPercent(i / steps)
-            hits += any(rect.contains(point) for rect in rects)
+            x, y = point.x(), point.y()
+            for left, top, right, bottom in boxes:
+                if left <= x <= right and top <= y <= bottom:
+                    hits += 1
+                    break
         return hits
 
     def port(self, rect, side):
@@ -624,7 +902,30 @@ class ProjectMap(QGraphicsView):
             return base - away * 7
         return base + away * 7 * used
 
-    def best_route(self, source, target, rects):
+    def join_side(self, target, towards):
+        """The side of target where several links meet: one with room for the arrowhead and
+        junction outside it (a card stacked right above leaves none), facing towards if it can."""
+        depth = ARROW_LENGTH + 20
+        strips = {
+            "left": QRectF(target.left() - depth, target.top(), depth, target.height()),
+            "right": QRectF(target.right(), target.top(), depth, target.height()),
+            "top": QRectF(target.left(), target.top() - depth, target.width(), depth),
+            "bottom": QRectF(target.left(), target.bottom(), target.width(), depth),
+        }
+        others = [
+            node.sceneBoundingRect() for node in self.nodes.values() if node.sceneBoundingRect() != target
+        ]
+        d = towards - target.center()
+        length = max(1.0, math.hypot(d.x(), d.y()))
+
+        def score(side):
+            clear = not any(rect.intersects(strips[side]) for rect in others)
+            normal = NORMALS[side]
+            return (clear, (normal.x() * d.x() + normal.y() * d.y()) / length)
+
+        return max(strips, key=score)
+
+    def best_route(self, source, target, rects, join=None):
         """The clearest route from one card (or header) to another.
 
         Candidates: side-to-side and top-to-bottom curves with their middle bowed either way,
@@ -632,13 +933,20 @@ class ProjectMap(QGraphicsView):
         along the channels between columns and rows or down a gutter beside the column.
         Fewest cards crossed wins, then the shortest. Returns the line (ending inside the
         arrowhead), the arrow tip, both outward normals and how many samples still pass
-        under other cards.
+        under other cards. join fixes the target side and tip that several links share.
         """
         candidates = []
 
+        def tip_on(target_side):
+            if join:
+                return join["tip"] if target_side == join["side"] else None
+            return self.port(target, target_side)
+
         def curve(source_side, target_side, bows=(0,)):
             start = self.port(source, source_side)
-            tip = self.port(target, target_side)
+            tip = tip_on(target_side)
+            if tip is None:
+                return
             into = NORMALS[target_side]
             end = tip + into * LINE_INSET
             for bow in bows:
@@ -648,7 +956,9 @@ class ProjectMap(QGraphicsView):
         def step(source_side, target_side, bases):
             """Out of one side, along a channel at each base coordinate, and into the target."""
             start = self.port(source, source_side)
-            tip = self.port(target, target_side)
+            tip = tip_on(target_side)
+            if tip is None:
+                return
             end = tip + NORMALS[target_side] * LINE_INSET
             sideways = source_side in ("left", "right")
             away = 1 if source_side in ("right", "bottom") else -1
@@ -708,6 +1018,10 @@ class ProjectMap(QGraphicsView):
         step("right", "right", (max([source.right(), target.right()] + [r.right() for r in band]) + 16,))
         curve("left", "left")
         step("left", "left", (min([source.left(), target.left()] + [r.left() for r in band]) - 16,))
+        if join:
+            # Whatever the cards' places, some route reaches the shared side.
+            for side in ("right", "left", "bottom", "top"):
+                curve(side, join["side"], (0, -60, 60))
         # A route may not cut back through the two cards it joins either.
         own = [rect.adjusted(6, 6, -6, -6) for rect in (source, target)]
         index = min(
@@ -715,7 +1029,8 @@ class ProjectMap(QGraphicsView):
             key=lambda i: (self.crossings(candidates[i][0], rects + own), candidates[i][0].length(), i),
         )
         path, source_side, target_side, tip, lane_key = candidates[index]
-        for rect, side in ((source, source_side), (target, target_side)):
+        # A shared tip already holds its place on the target side.
+        for rect, side in ((source, source_side),) + (() if join else ((target, target_side),)):
             key = (round(rect.x()), round(rect.y()), side)
             self.port_use[key] = self.port_use.get(key, 0) + 1
         if lane_key:
@@ -724,6 +1039,7 @@ class ProjectMap(QGraphicsView):
 
     def portals(self, path, rects, color):
         """Rings where a connection dives under a card and where it comes back out."""
+        rects = self.near(path, rects)
         items = []
         steps = 160
         previous = [False] * len(rects)
@@ -749,10 +1065,19 @@ class ProjectMap(QGraphicsView):
                 previous[index] = inside
         return items
 
-    def add_edge(self, source, target, color, style, tooltip, ends=()):
+    def link_end(self, ticket_id):
+        """Where a link to this ticket is drawn: its card, the collapsed strip it is in, or nowhere."""
+        if ticket_id in self.nodes:
+            return self.nodes[ticket_id].sceneBoundingRect(), ticket_id
+        strip = self.plan["proxy"].get(ticket_id)
+        if strip in self.headers:
+            return self.headers[strip].sceneBoundingRect(), "section:" + strip
+        return None, None
+
+    def add_edge(self, source, target, color, style, tooltip, ends=(), count=1, arrow=True, join=None):
         rects = self.obstacles(ends)
-        route, tip, out, into, crossing = self.best_route(source, target, rects)
-        pen = QPen(QColor(color), 1.3)
+        route, tip, out, into, crossing = self.best_route(source, target, rects, join)
+        pen = QPen(QColor(color), 1.3 if arrow else 1.0)
         pen.setCosmetic(True)
         pen.setCapStyle(Qt.RoundCap)
         pen.setJoinStyle(Qt.RoundJoin)
@@ -763,15 +1088,18 @@ class ProjectMap(QGraphicsView):
         edge = self.scene().addPath(route.toReversed(), pen)
         edge.setZValue(3)
         edge.setToolTip(tooltip)
+        if not arrow:
+            # A related link has no direction; the line simply runs into both cards.
+            extra = self.portals(route, rects, color) if crossing else []
+            self.edges.extend([edge, *extra])
+            self.edge_records.append(
+                {"ends": set(ends), "path": edge, "items": [edge, *extra], "pen": QPen(pen)}
+            )
+            return
         # Arrowhead and source dot share one item. The head points straight into the card
         # side it touches; the line ends inside it, so nothing pokes past the tip.
-        side = QPointF(-into.y(), into.x())
-        back = tip + into * ARROW_LENGTH
-        marks = QPainterPath(tip)
-        marks.lineTo(back + side * ARROW_HALF)
-        marks.lineTo(tip + into * (ARROW_LENGTH * 0.72))
-        marks.lineTo(back - side * ARROW_HALF)
-        marks.closeSubpath()
+        # Joined links share one arrowhead, drawn by add_join.
+        marks = QPainterPath() if join else self.arrowhead(tip, into)
         if route.length() > 3 * ARROW_LENGTH:
             # Short hops between neighbouring cards are all arrowhead; a dot would crowd it.
             marks.addEllipse(route.pointAtPercent(0) + out * 2.6, 2.3, 2.3)
@@ -779,9 +1107,57 @@ class ProjectMap(QGraphicsView):
         arrow.setZValue(3)
         arrow.setToolTip(tooltip)
         extra = self.portals(route, rects, color) if crossing else []
+        if count > 1:
+            badge = self.scene().addSimpleText(str(count) + " links", text_font(0.8, True))
+            badge.setBrush(QColor(color))
+            middle = route.pointAtPercent(0.5)
+            box = badge.boundingRect()
+            badge.setPos(middle - QPointF(box.width() / 2, box.height() / 2))
+            back = self.scene().addRect(
+                badge.sceneBoundingRect().adjusted(-4, -1, 4, 1), QPen(QColor(color)), QBrush(QColor(C["bg"]))
+            )
+            for item in (back, badge):
+                item.setZValue(4 + (item is badge))
+                item.setToolTip(tooltip)
+            extra += [back, badge]
         self.edges.extend([edge, arrow, *extra])
         self.edge_records.append(
             {"ends": set(ends), "path": edge, "items": [edge, arrow, *extra], "pen": QPen(pen)}
+        )
+
+    @staticmethod
+    def arrowhead(tip, into):
+        side = QPointF(-into.y(), into.x())
+        back = tip + into * ARROW_LENGTH
+        marks = QPainterPath(tip)
+        marks.lineTo(back + side * ARROW_HALF)
+        marks.lineTo(tip + into * (ARROW_LENGTH * 0.72))
+        marks.lineTo(back - side * ARROW_HALF)
+        marks.closeSubpath()
+        return marks
+
+    def add_join(self, end_key, join, color):
+        """The arrowhead and junction dot where several blockers' links meet one card."""
+        into = NORMALS[join["side"]]
+        ends = set().union(*(entry["ends"] for entry in join["entries"]))
+        ticket = self.ticket_index.get(end_key)
+        tooltip = (
+            D.blockers_text(self.blockers(ticket), self.window.ticket_key)
+            if ticket
+            else str(len(join["entries"])) + " dependency links"
+        )
+        arrow = self.scene().addPath(self.arrowhead(join["tip"], into), QPen(Qt.NoPen), QBrush(QColor(color)))
+        centre = join["tip"] + into * (ARROW_LENGTH + 9)
+        dot = self.scene().addEllipse(
+            QRectF(centre.x() - 4, centre.y() - 4, 8, 8), QPen(QColor(color), 1.4), QBrush(QColor(C["bg"]))
+        )
+        for item in (arrow, dot):
+            item.setZValue(4)
+            item.setToolTip(tooltip)
+        self.edges += [arrow, dot]
+        # Static: highlighting fades or shows it but never restyles its outline.
+        self.edge_records.append(
+            {"ends": ends, "path": dot, "items": [arrow, dot], "pen": dot.pen(), "static": True}
         )
 
     def focus_links(self, ticket_id):
@@ -795,6 +1171,8 @@ class ProjectMap(QGraphicsView):
             for item in record["items"]:
                 item.setOpacity(1.0 if ticket_id is None or related else 0.18)
                 item.setZValue(12 if related else 3 if item is record["path"] else item.zValue())
+            if record.get("static"):
+                continue
             pen = QPen(record["pen"])
             if related:
                 pen.setWidthF(2.2)
@@ -812,7 +1190,7 @@ class ProjectMap(QGraphicsView):
         # Paths run from the arrow back to the source, so a growing offset walks toward the arrow.
         self.ant_offset = (self.ant_offset + 1) % 8
         for record in self.edge_records:
-            if self.focus_id in record["ends"]:
+            if self.focus_id in record["ends"] and not record.get("static"):
                 pen = record["path"].pen()
                 pen.setDashOffset(self.ant_offset)
                 record["path"].setPen(pen)
@@ -825,6 +1203,7 @@ class ProjectMap(QGraphicsView):
         }
         items = [self.region_items[s] for s in inside if s in self.region_items]
         items += [self.headers[s] for s in inside if s in self.headers and s != sid]
+        items += [self.grips[s] for s in inside if s in self.grips]
         items += [node for tid, node in self.nodes.items() if self.node_sections.get(tid) in inside]
         self.carried = [(item, QPointF(item.pos()), item.zValue(), item.opacity()) for item in items]
         for item, _, z, _ in self.carried:
@@ -839,7 +1218,7 @@ class ProjectMap(QGraphicsView):
         for item, origin, _, _ in self.carried:
             item.setPos(origin + delta)
         self.carrying = False
-        self.redraw_edges()
+        self.redraw_soon()
 
     def end_carry(self):
         self.carrying = True
@@ -853,30 +1232,72 @@ class ProjectMap(QGraphicsView):
         self.carrying = False
         self.redraw_edges()
 
+    def redraw_soon(self):
+        if not self.redraw_timer.isActive():
+            self.redraw_timer.start()
+
     def redraw_edges(self):
         if self.building:
             return
+        self.redraw_timer.stop()
         for item in self.edges:
             self.scene().removeItem(item)
         self.edges = []
         self.edge_records = []
         self.lanes = {}
         self.port_use = {}
-        for node in self.nodes.values():
-            links = [(x, Qt.DashLine, "#dfae65", "Dependency") for x in node.ticket["dependencies"]]
-            if node.ticket.get("parent_id"):
-                links.append((node.ticket["parent_id"], Qt.SolidLine, C["accent"], "Parent → child"))
+        # A link to a card inside a collapsed section ends on its strip; links that share
+        # both ends and a kind are drawn once with a count.
+        grouped = {}
+        for ticket in self.tickets:
+            links = [(x, Qt.DashLine, "#dfae65", "Dependency") for x in ticket["dependencies"]]
+            if ticket.get("parent_id"):
+                links.append((ticket["parent_id"], Qt.SolidLine, C["accent"], "Parent → child"))
+            links += [
+                (r["other_id"], Qt.DotLine, C["muted"], "Related")
+                for r in self.relations
+                if r["ticket_id"] == ticket["id"]
+            ]
             for target, style, color, name in links:
-                other = self.nodes.get(target)
-                if other:
-                    self.add_edge(
-                        other.sceneBoundingRect(),
-                        node.sceneBoundingRect(),
-                        color,
-                        style,
-                        name,
-                        (target, node.ticket["id"]),
-                    )
+                start, start_key = self.link_end(target)
+                end, end_key = self.link_end(ticket["id"])
+                if start is None or end is None or start_key == end_key:
+                    continue
+                entry = grouped.setdefault(
+                    (start_key, end_key, name),
+                    {"rects": (start, end), "style": style, "color": color, "ends": set(), "count": 0},
+                )
+                entry["ends"] |= {target, ticket["id"]}
+                entry["count"] += 1
+        # Several blockers of one card share a single arrowhead on one side of it (join_side).
+        fans = {}
+        for (_, end_key, name), entry in grouped.items():
+            if name == "Dependency":
+                fans.setdefault(end_key, []).append(entry)
+        joins = {}
+        for end_key, entries in fans.items():
+            if len(entries) < 2:
+                continue
+            target = entries[0]["rects"][1]
+            centre = sum((e["rects"][0].center() for e in entries), QPointF()) / len(entries)
+            side = self.join_side(target, centre)
+            joins[end_key] = {"side": side, "tip": self.port(target, side), "entries": entries}
+            key = (round(target.x()), round(target.y()), side)
+            self.port_use[key] = self.port_use.get(key, 0) + 1
+        for (_, end_key, name), entry in grouped.items():
+            count = entry["count"]
+            self.add_edge(
+                *entry["rects"],
+                entry["color"],
+                entry["style"],
+                name if count == 1 else str(count) + " links · " + name,
+                tuple(entry["ends"]),
+                count,
+                name != "Related",
+                joins.get(end_key) if name == "Dependency" else None,
+            )
+        for end_key, join in joins.items():
+            self.add_join(end_key, join, "#dfae65")
         for section in self.sections:
             node = self.headers.get(section["id"])
             if not node:
@@ -898,9 +1319,14 @@ class ProjectMap(QGraphicsView):
         self.hover_timer.start()
 
     def target_at(self, kind, source, pos):
+        if kind == "link":
+            for tid, node in self.nodes.items():
+                if tid not in self.link_set and node.sceneBoundingRect().contains(pos):
+                    return ("ticket", tid, "center", node.sceneBoundingRect())
+            return None
         if kind == "ticket":
             for tid, node in self.nodes.items():
-                if tid == source:
+                if tid == source or tid in self.dragged(source):
                     continue
                 rect = node.sceneBoundingRect().adjusted(-14, 0, 14, 0)
                 if rect.contains(pos):
@@ -919,6 +1345,9 @@ class ProjectMap(QGraphicsView):
         if not candidates:
             return None
         section, rect = min(candidates, key=lambda pair: pair[1].width() * pair[1].height())
+        if kind == "section" and section["id"] == self.boxes.get(source, {}).get("parent"):
+            # Inside its own parent a section header simply moves.
+            return None
         zone = "center"
         if kind == "section":
             if pos.x() < rect.left() + 24:
@@ -945,8 +1374,25 @@ class ProjectMap(QGraphicsView):
     def ghost_text(self):
         kind, source = self.hover_source
         target_kind, target, zone, rect = self.hover_target
+        if kind == "link":
+            key = self.window.ticket_key
+            tickets = {t["id"]: t for t in self.tickets}
+            many = len(self.link_set) > 1
+            subject = (
+                str(len(self.link_set)) + " tickets block " if many else key(tickets[source]) + " blocks "
+            )
+            return subject + key(tickets[target])
+        many = len(self.dragged(source)) if kind == "ticket" else 1
+        if target_kind == "ticket" and many > 1:
+            return (
+                "Make " + str(many) + " dragged tickets CHILDREN"
+                if zone == "right"
+                else "A ticket has one parent: use the right edge"
+            )
         if target_kind == "ticket":
             return "Make dragged ticket a CHILD" if zone == "right" else "Make dragged ticket the PARENT"
+        if kind == "ticket" and many > 1:
+            return "Place " + str(many) + " tickets INSIDE section · apply rules"
         if kind == "ticket":
             return "Place ticket INSIDE section · apply rules"
         return (
@@ -975,9 +1421,8 @@ class ProjectMap(QGraphicsView):
         ghost = self.scene().addRect(rect, QPen(color, 2, Qt.DashLine), QBrush(fill))
         ghost.setZValue(10000)
         percent = min(100, int(self.hover_elapsed.elapsed() / 15)) if self.hover_elapsed.isValid() else 0
-        text = self.ghost_text() + (
-            " · RELEASE TO CONFIRM" if self.hover_armed else " · hold " + str(percent) + "%"
-        )
+        armed = " · RELEASE TO CHOOSE THE LINK" if self.hover_source[0] == "link" else " · RELEASE TO CONFIRM"
+        text = self.ghost_text() + (armed if self.hover_armed else " · hold " + str(percent) + "%")
         caption = self.scene().addSimpleText(text, text_font(0.95, True))
         caption.setBrush(color)
         visible = self.mapToScene(self.viewport().rect()).boundingRect()
@@ -1001,6 +1446,469 @@ class ProjectMap(QGraphicsView):
         self.hover_target = None
         self.hover_armed = False
 
+    def blockers(self, ticket):
+        """The ticket's blockers that still exist, finished or not."""
+        return [self.ticket_index[d] for d in ticket["dependencies"] if d in self.ticket_index]
+
+    def view_state(self):
+        """This device's collapsed and hidden sections, per project (copies)."""
+        settings = getattr(self.window, "data", {}).get("settings", {})
+        return (
+            {k: list(v) for k, v in settings.get("mapCollapsed", {}).items()},
+            {k: list(v) for k, v in settings.get("mapHidden", {}).items()},
+        )
+
+    def summary(self, section_id):
+        """Ticket count, cards per stage and blocked cards in a section and everything inside it."""
+        inside = ML.subtree(self.sections, section_id)
+        tickets = [t for t in self.tickets if self.plan["section_of"].get(t["id"]) in inside]
+        stages = {}
+        for t in tickets:
+            stages[t["status"]] = stages.get(t["status"], 0) + 1
+        blocked = getattr(self.window, "blocked", lambda t: False)
+        return {
+            "count": len(tickets),
+            "stages": stages,
+            "blocked": sum(1 for t in tickets if t["status"] != "done" and blocked(t)),
+            "done": bool(tickets) and all(t["status"] == "done" for t in tickets),
+        }
+
+    def save_view(self, collapsed=None, hidden=None):
+        """Store this project's collapsed or hidden sections on this device and redraw."""
+        all_collapsed, all_hidden = self.view_state()
+        patch = {}
+        for key, values, store in (
+            ("mapCollapsed", collapsed, all_collapsed),
+            ("mapHidden", hidden, all_hidden),
+        ):
+            if values is None:
+                continue
+            values = sorted(set(values) & self.section_ids)
+            if values:
+                store[self.project_id] = values
+            else:
+                store.pop(self.project_id, None)
+            patch[key] = store
+        window = self.window
+        QTimer.singleShot(0, lambda: window.execute("settings.save", patch))
+
+    def toggle_collapse(self, section_id):
+        self.save_view(collapsed=self.collapsed ^ {section_id})
+
+    def collapse_all(self):
+        self.save_view(collapsed=self.section_ids)
+
+    def expand_all(self):
+        self.save_view(collapsed=set())
+
+    def focus_section(self, section_id):
+        """Collapse everything except this section, what it contains and the sections around it."""
+        keep = ML.subtree(self.sections, section_id) | {
+            s["id"] for s in D.section_path(self.sections, section_id)
+        }
+        self.save_view(collapsed=self.section_ids - keep, hidden=self.hidden - keep)
+
+    def collapse_finished(self):
+        finished = {sid for sid, summary in self.summaries.items() if summary["done"]}
+        if not finished:
+            self.say("No section has only completed tickets.")
+            return
+        self.save_view(collapsed=self.collapsed | finished)
+
+    def hide_section(self, section_id):
+        self.say("Hidden sections are listed in the Unsorted tray.")
+        self.save_view(hidden=self.hidden | {section_id})
+
+    def show_section(self, section_id):
+        self.save_view(hidden=self.hidden - {section_id})
+
+    def show_all_sections(self):
+        self.save_view(hidden=set())
+
+    def hidden_sections(self):
+        """Hidden sections for the tray, outermost first, with their ticket counts."""
+        return [(s, self.summaries[s["id"]]["count"]) for s in self.sections if s["id"] in self.hidden]
+
+    def set_current_section(self, section_id):
+        """The section F2 renames: the one whose header was clicked last."""
+        if section_id != self.current_section:
+            self.current_section = section_id
+            for header in self.headers.values():
+                header.update()
+
+    def selected_ids(self):
+        return [tid for tid, node in self.nodes.items() if node.isSelected()]
+
+    def sibling_obstacles(self, parent, exclude=""):
+        """Rectangles, relative to parent, that a section placed in parent must not cover."""
+        others = [
+            (*box["rel"], box["width"], box["height"])
+            for key, box in self.boxes.items()
+            if key != exclude and box["parent"] == parent
+        ]
+        if parent in self.boxes:
+            origin = self.boxes[parent]
+            others += [
+                (
+                    node.pos().x() - origin["x"] - 4,
+                    node.pos().y() - origin["y"] - 4,
+                    CARD_WIDTH + 8,
+                    CARD_HEIGHT + 8,
+                )
+                for tid, node in self.nodes.items()
+                if self.node_sections.get(tid) == parent
+            ]
+        return others
+
+    def spot_for(self, parent, x, y, width=GROUP_WIDTH, height=ML.MIN_HEIGHT, exclude=""):
+        """A snapped free position for a section of this size inside parent ("" for the canvas)."""
+        minimum = (ML.NEST_X, ML.HEADER_HEIGHT) if parent else (0, 0)
+        return ML.free_spot(
+            (ML.snap(x), ML.snap(y), width, height), self.sibling_obstacles(parent, exclude), minimum
+        )
+
+    def ask_name(self, scene_pos, text, save):
+        """A name field over the canvas: Enter saves, Escape or clicking elsewhere cancels."""
+        self.close_name_editor()
+        editor = QLineEdit(text, self.viewport())
+        editor.setObjectName("mapNameEditor")
+        editor.setPlaceholderText("Section name")
+        editor.setAccessibleName("Section name")
+        editor.setMaxLength(200)
+        editor.setFixedWidth(200)
+        at = self.mapFromScene(scene_pos)
+        editor.move(
+            max(0, min(at.x(), self.viewport().width() - 204)),
+            max(0, min(at.y(), self.viewport().height() - 30)),
+        )
+        editor.show()
+        editor.setFocus(Qt.OtherFocusReason)
+        editor.selectAll()
+        editor.installEventFilter(self)
+        self.name_editor = (editor, save)
+        editor.returnPressed.connect(self.accept_name)
+        return editor
+
+    def accept_name(self):
+        if not self.name_editor:
+            return
+        editor, save = self.name_editor
+        name = editor.text().strip()
+        self.close_name_editor()
+        if name:
+            QTimer.singleShot(0, lambda: save(name))
+
+    def close_name_editor(self):
+        if self.name_editor:
+            editor, _ = self.name_editor
+            self.name_editor = None
+            editor.removeEventFilter(self)
+            editor.hide()
+            editor.deleteLater()
+
+    def eventFilter(self, watched, event):
+        if self.name_editor and watched is self.name_editor[0]:
+            if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
+                self.close_name_editor()
+                return True
+            if event.type() == QEvent.FocusOut:
+                editor = watched
+
+                def close_if_same():
+                    if self.name_editor and self.name_editor[0] is editor:
+                        self.close_name_editor()
+
+                QTimer.singleShot(0, close_if_same)
+        return super().eventFilter(watched, event)
+
+    def remember_then(self, method, payload, originals):
+        """Run a command and make Undo put the given records back."""
+        undo = [self.remember(kind, record) for kind, record in originals]
+        window = self.window
+        result = window.execute(method, payload, refresh=False)
+        if result:
+            window.undo_action = lambda: window.execute("map.restore", {"records": undo})
+        window.refresh()
+        return result
+
+    def save_section(self, section, patch):
+        QTimer.singleShot(
+            0,
+            lambda: self.remember_then(
+                "section.save", {"id": section["id"], **patch}, [("section", section)]
+            ),
+        )
+
+    def rename_section(self, section):
+        if section["id"] not in self.headers:
+            return
+        header = self.headers[section["id"]]
+        self.set_current_section(section["id"])
+        self.ask_name(
+            header.scenePos() + QPointF(8, 4),
+            section["name"],
+            lambda name: name != section["name"] and self.save_section(section, {"name": name}),
+        )
+
+    def create_section_at(self, scene_pos, parent=""):
+        """Name a new section in place; it is created where it was asked for, in free space."""
+        origin = self.boxes[parent] if parent in self.boxes else {"x": 0, "y": 0}
+        x, y = self.spot_for(parent, scene_pos.x() - origin["x"], scene_pos.y() - origin["y"])
+        window = self.window
+
+        def save(name):
+            created = window.execute(
+                "section.save",
+                {
+                    "project_id": self.project_id,
+                    "name": name,
+                    "parent_id": parent,
+                    "placed": 1,
+                    "x": x,
+                    "y": y,
+                    "sort_order": len(self.sections),
+                },
+                refresh=False,
+            )
+            if isinstance(created, dict):
+                window.undo_action = lambda: window.execute("section.remove", {"id": created["id"]})
+            window.refresh()
+
+        return self.ask_name(QPointF(origin["x"] + x + 8, origin["y"] + y + 4), "", save)
+
+    def add_section_in_view(self):
+        """+ Section: a new root section near the top left of what is on screen."""
+        corner = self.mapToScene(self.viewport().rect().topLeft()) + QPointF(24, 24)
+        return self.create_section_at(QPointF(max(0, corner.x()), max(0, corner.y())))
+
+    def remove_section(self, section):
+        tickets = [t for t, sid in self.plan["section_of"].items() if sid == section["id"]]
+        nested = [s for s in self.sections if s.get("parent_id") == section["id"]]
+        message = "Remove the section " + section["name"] + "?\n\n"
+        message += (
+            str(len(tickets)) + " ticket(s) go back to automatic placement (Unsorted unless a rule matches)."
+            if tickets
+            else "It holds no tickets."
+        )
+        if nested:
+            message += "\n" + str(len(nested)) + " nested section(s) move up one level."
+        message += "\nTickets keep their labels and fields; nothing is deleted."
+        if (
+            QMessageBox.question(
+                self.window,
+                "Remove section",
+                message + "\n\nCtrl+Z can undo it.",
+                QMessageBox.Yes | QMessageBox.Cancel,
+                QMessageBox.Cancel,
+            )
+            != QMessageBox.Yes
+        ):
+            return
+        originals = [("section", section)]
+        originals += [
+            ("section", s)
+            for s in self.sections
+            if s["id"] != section["id"]
+            and (s.get("parent_id") == section["id"] or section["id"] in s.get("predecessor_ids", []))
+        ]
+        originals += [("placement", self.placements[t]) for t in tickets if t in self.placements]
+        QTimer.singleShot(0, lambda: self.remember_then("section.remove", {"id": section["id"]}, originals))
+
+    def group_tickets(self, ticket_ids):
+        """Make a new section holding these tickets, inside their section when they share one."""
+        ticket_ids = [t for t in ticket_ids if t in self.nodes or t in self.plan["section_of"]]
+        if not ticket_ids:
+            return
+        homes = {self.plan["section_of"].get(t, "") for t in ticket_ids}
+        parent = homes.pop() if len(homes) == 1 else ""
+        parent = parent if parent in self.boxes else ""
+        origin = self.boxes[parent] if parent else {"x": 0, "y": 0}
+        corner = min(
+            (self.nodes[t].pos() for t in ticket_ids if t in self.nodes),
+            key=lambda p: (p.y(), p.x()),
+            default=QPointF(),
+        )
+        height = ML.CONTENT_Y + len(ticket_ids) * (CARD_HEIGHT + ML.CARD_GAP) + 12
+        x, y = self.spot_for(parent, corner.x() - origin["x"], corner.y() - origin["y"], GROUP_WIDTH, height)
+        by_id = {t["id"]: t for t in self.tickets}
+        originals = [("placement", self.placements[t]) for t in ticket_ids if t in self.placements]
+        originals += [("ticket", by_id[t]) for t in ticket_ids if t in by_id]
+        undo = [self.remember(kind, record) for kind, record in originals]
+        window = self.window
+
+        def commit():
+            created = window.execute(
+                "section.group",
+                {
+                    "section": {
+                        "name": "New section",
+                        "parent_id": parent,
+                        "placed": 1,
+                        "x": x,
+                        "y": y,
+                        "sort_order": len(self.sections),
+                    },
+                    "ticket_ids": ticket_ids,
+                },
+                refresh=False,
+            )
+            if isinstance(created, dict):
+
+                def undo_group():
+                    window.execute("map.restore", {"records": undo}, refresh=False)
+                    window.execute("section.remove", {"id": created["id"]})
+
+                window.undo_action = undo_group
+            window.refresh()
+            current = getattr(window, "map", None)
+            if (
+                isinstance(created, dict)
+                and isinstance(current, ProjectMap)
+                and created["id"] in current.headers
+            ):
+                current.rename_section(created)
+
+        QTimer.singleShot(0, commit)
+
+    def mouseDoubleClickEvent(self, event):
+        at = event.position().toPoint()
+        item = self.itemAt(at)
+        if event.button() == Qt.LeftButton and (item is None or item in self.region_items.values()):
+            pos = self.mapToScene(at)
+            inside = [
+                (rect.width() * rect.height(), section["id"])
+                for section, rect in self.regions
+                if rect.contains(pos) and not self.boxes[section["id"]]["collapsed"]
+            ]
+            self.create_section_at(pos, min(inside)[1] if inside else "")
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def say(self, text):
+        if hasattr(self.window, "toast"):
+            self.window.toast.setText(text)
+
+    def region_rect(self, section_id):
+        return next((rect for section, rect in self.regions if section["id"] == section_id), QRectF())
+
+    def save_layout(self, changes, originals):
+        """Save layout-only changes at once (they need no hold) and make them one Undo step."""
+        undo = [self.remember(kind, record) for kind, record in originals]
+        window = self.window
+
+        def commit():
+            if window.execute("map.save", {"records": changes}, refresh=False):
+                window.undo_action = lambda: window.execute("map.restore", {"records": undo})
+            window.refresh()
+
+        QTimer.singleShot(0, commit)
+
+    def drop_section(self, section, pos, delta, modifiers=Qt.NoModifier):
+        """A section header was released: confirm an armed gesture, or move the section."""
+        sid = section["id"]
+        if self.hover_target and self.hover_armed:
+            self.finish_hover("section", sid, pos)
+            return
+        over = self.hover_target
+        self.clear_hover()
+        if not sid or sid not in self.boxes or delta.manhattanLength() < 4:
+            return
+        if over:
+            self.say("Hold over the target for 1.5 seconds, then release to confirm.")
+            return
+        parent = self.boxes[sid]["parent"]
+        if parent and not self.region_rect(parent).contains(pos):
+            self.say("To take a section out of its parent, use Move to root in its menu.")
+            return
+        self.move_section(section, delta, not modifiers & Qt.AltModifier)
+
+    def move_section(self, section, delta, snap=True):
+        sid = section["id"]
+        box = self.boxes[sid]
+        x, y = box["rel"][0] + delta.x(), box["rel"][1] + delta.y()
+        if snap:
+            x, y = ML.snap(x), ML.snap(y)
+        parent = box["parent"]
+        others = self.sibling_obstacles(parent, sid)
+        minimum = (ML.NEST_X, ML.HEADER_HEIGHT) if parent else (0, 0)
+        x, y = ML.free_spot((x, y, box["width"], box["height"]), others, minimum)
+        if section.get("placed") and (x, y) == (section.get("x"), section.get("y")):
+            return
+        self.save_layout(
+            [{"kind": "section", "data": {"id": sid, "placed": 1, "x": x, "y": y}}], [("section", section)]
+        )
+
+    def section_size(self, sid, delta, snap=False):
+        box = self.boxes[sid]
+        size = []
+        for natural, current, change in zip(
+            box["natural"], (box["width"], box["height"]), (delta.x(), delta.y())
+        ):
+            value = max(natural, current + change)
+            if snap and value > natural:
+                value = max(ML.snap(value), natural)
+            size.append(value)
+        return size
+
+    def preview_size(self, sid, delta):
+        width, height = self.section_size(sid, delta)
+        box = self.boxes[sid]
+        self.region_items[sid].setRect(QRectF(box["x"], box["y"], width, height))
+        self.grips[sid].setPos(box["x"] + width - GRIP_SIZE, box["y"] + height - GRIP_SIZE)
+
+    def resize_section(self, section, delta, snap=True):
+        sid = section["id"]
+        width, height = self.section_size(sid, delta, snap)
+        box = self.boxes[sid]
+        if (width, height) == (box["width"], box["height"]):
+            self.preview_size(sid, QPointF())
+            return
+        self.save_layout(
+            [{"kind": "section", "data": {"id": sid, "width": width, "height": height}}],
+            [("section", section)],
+        )
+
+    def fit_section(self, section):
+        self.save_layout(
+            [{"kind": "section", "data": {"id": section["id"], "width": 0, "height": 0}}],
+            [("section", section)],
+        )
+
+    def tidy(self, section_id=None):
+        """Return a section's contents, or the whole map, to the automatic layout.
+
+        Cards keep their sections; manually placed ones get the automatic coordinates.
+        """
+        inside = ML.subtree(self.sections, section_id) if section_id else set(self.section_ids)
+        plan = ML.layout(self.sections, self.tickets, self.placements, tidy=inside)
+        changes, originals = [], []
+        for s in self.sections:
+            if s["id"] not in inside:
+                continue
+            patch = {"width": 0, "height": 0}
+            if s["id"] != section_id:
+                patch.update(placed=0, x=0, y=0)
+            if any(s.get(key, 0) != value for key, value in patch.items()):
+                changes.append({"kind": "section", "data": {"id": s["id"], **patch}})
+                originals.append(("section", s))
+        for t in self.tickets:
+            placement = self.placements.get(t["id"])
+            if (
+                placement
+                and placement["manual"]
+                and placement["section_id"] in inside
+                and t["id"] in plan["relative"]
+            ):
+                x, y = plan["relative"][t["id"]]
+                if (placement["x"], placement["y"]) != (x, y):
+                    changes.append({"kind": "placement", "data": {"id": placement["id"], "x": x, "y": y}})
+                    originals.append(("placement", placement))
+        if not changes:
+            self.say("The layout is already tidy.")
+            return
+        self.save_layout(changes, originals)
+
     def remember(self, kind, record):
         return {
             "kind": kind,
@@ -1019,6 +1927,10 @@ class ProjectMap(QGraphicsView):
             != QMessageBox.Yes
         ):
             return
+        self.apply_records(method, payload, records)
+
+    def apply_records(self, method, payload, records):
+        """Run a confirmed map change after this event; Undo restores the saved records."""
 
         def commit():
             if self.window.execute(method, payload, refresh=False):
@@ -1054,13 +1966,246 @@ class ProjectMap(QGraphicsView):
         records.extend(self.remember("placement", p) for p in self.placements.values())
         self.apply_confirmed("section.save", {"id": section["id"], **patch}, records, message)
 
+    def begin_link(self, node):
+        """Start a link drag from a card's handle; a selected card brings the whole selection."""
+        selected = self.selected_ids()
+        tid = node.ticket["id"]
+        self.link_set = selected if node.isSelected() and len(selected) > 1 else [tid]
+        self.link_from = tid
+        self.begin_hover("link", tid)
+        pen = QPen(QColor(C["accent"]), 1.6, Qt.DashLine)
+        pen.setCosmetic(True)
+        self.link_line = self.scene().addPath(QPainterPath(), pen)
+        self.link_line.setZValue(9999)
+        self.set_current_section(None)
+
+    def drag_link(self, pos):
+        if not self.link_from:
+            return
+        path = QPainterPath(self.nodes[self.link_from].handle.scenePos())
+        path.lineTo(pos)
+        self.link_line.setPath(path)
+        self.consider_hover("link", self.link_from, pos)
+
+    def end_link(self):
+        if self.link_line:
+            self.scene().removeItem(self.link_line)
+            self.link_line = None
+        source = self.nodes.get(self.link_from)
+        self.link_from = None
+        if source:
+            source.sync_handle()
+        self.clear_hover()
+
+    def finish_link(self, pos):
+        if not self.link_from:
+            return
+        ids = list(self.link_set)
+        target, armed = self.hover_target, self.hover_armed
+        self.end_link()
+        if not target:
+            return
+        if not armed:
+            self.say("Hold over the card for 1.5 seconds, then release to choose the link.")
+            return
+        self.link_tickets(ids, target[1])
+
+    def ancestors(self, ticket_id):
+        by_id = {t["id"]: t for t in self.tickets}
+        found = set()
+        parent = by_id.get(ticket_id, {}).get("parent_id")
+        while parent and parent not in found:
+            found.add(parent)
+            parent = by_id.get(parent, {}).get("parent_id")
+        return found
+
+    def ask_link(self, sources, target):
+        """The link chosen between dragged tickets and a target card, or None when cancelled."""
+        key = self.window.ticket_key
+        ids = {t["id"] for t in sources}
+        cycle = "would create a dependency cycle"
+        unavailable = {}
+        if ids & D.dependents(self.tickets, target["id"]):
+            unavailable["blocks"] = cycle
+        if ids & D.prerequisites(self.tickets, target["id"]):
+            unavailable["blocked_by"] = cycle
+        if ids & (self.ancestors(target["id"]) | {target["id"]}):
+            unavailable["child"] = "would make a ticket its own parent"
+        if len(sources) > 1:
+            unavailable["parent"] = "a ticket has one parent"
+        elif target["id"] in self.ancestors(sources[0]["id"]):
+            unavailable["parent"] = "would make a ticket its own parent"
+        details = ""
+        if len(sources) > 1:
+            lines = ["• " + key(t) + "  " + t["title"] for t in sources]
+            details = "\n".join(lines[:10]) + ("\n…" if len(lines) > 10 else "")
+        dialog = LinkChoiceDialog(self.window, [key(t) for t in sources], key(target), unavailable, details)
+        return dialog.choice() if dialog.exec() == QDialog.Accepted else None
+
+    def link_tickets(self, ids, target_id):
+        """Link the dragged tickets to the target as chosen in one step, with one Undo."""
+        tickets = {t["id"]: t for t in self.tickets}
+        sources = [tickets[i] for i in ids if i in tickets and i != target_id]
+        target = tickets.get(target_id)
+        if not sources or not target:
+            return
+        choice = self.ask_link(sources, target)
+        if not choice:
+            return
+        if choice in ("blocks", "blocked_by", "related"):
+            # Saved as the target's whole list of that kind, so Undo saves the old list back.
+            kind = {"blocks": "blocked_by", "blocked_by": "blocks", "related": "related"}[choice]
+            current = [
+                i for i in D.ticket_links(self.tickets, self.relations, target_id, kind) if i in tickets
+            ]
+            chosen = list(dict.fromkeys(current + [t["id"] for t in sources]))
+            payload = {"ticket_id": target_id, "kind": kind}
+            window = self.window
+
+            def commit():
+                if window.execute("ticket.set_links", {**payload, "other_ids": chosen}, refresh=False):
+                    window.undo_action = lambda: window.execute(
+                        "ticket.set_links", {**payload, "other_ids": current}
+                    )
+                    window.refresh()
+
+            QTimer.singleShot(0, commit)
+            return
+        children = sources if choice == "child" else [target]
+        records = [self.remember("ticket", t) for t in children]
+        records += [
+            self.remember("placement", self.placements[t["id"]])
+            for t in children
+            if t["id"] in self.placements
+        ]
+        if choice == "child":
+            payload = {"parent_id": target_id, "child_ids": [t["id"] for t in sources]}
+            self.apply_records("ticket.relate_many", payload, records)
+        else:
+            self.apply_records(
+                "ticket.relate", {"parent_id": sources[0]["id"], "child_id": target_id}, records
+            )
+
+    def dragged(self, source):
+        """The cards moving with source: the selection when source is part of it."""
+        return self.drag_set if source in self.drag_set else [source]
+
+    def begin_drag(self, node):
+        selected = self.selected_ids()
+        tid = node.ticket["id"]
+        self.drag_set = selected if node.isSelected() and len(selected) > 1 else [tid]
+        self.drag_origins = {t: QPointF(self.nodes[t].pos()) for t in self.drag_set if t in self.nodes}
+
+    def reset_drag(self):
+        """Put every dragged card back; a confirmed change redraws the map anyway."""
+        self.carrying = True
+        for tid, origin in self.drag_origins.items():
+            if tid in self.nodes:
+                self.nodes[tid].setPos(origin)
+        self.carrying = False
+        self.redraw_edges()
+
+    def selection_hint(self):
+        count = len(self.selected_ids())
+        if count > 1:
+            self.say(
+                str(count) + " tickets selected · drag one onto a ticket's right edge to make them its "
+                "children, or into a section"
+            )
+
+    def finish_group(self, source, ids, target, armed, pos):
+        """A dragged selection was released over a section or a ticket."""
+        target_kind, target_id, zone, rect = target
+        tickets = {t["id"]: t for t in self.tickets}
+        chosen = [tickets[i] for i in ids if i in tickets]
+        if target_kind == "section":
+            same = all(self.placements.get(t["id"], {}).get("section_id") == target_id for t in chosen)
+            if not same and not armed:
+                self.say("Hold over the target for 1.5 seconds, then release to confirm.")
+                return
+            lead = pos - QPointF(
+                rect.x() + CONTENT_X + CARD_WIDTH / 2, rect.y() + CONTENT_Y + CARD_HEIGHT / 2
+            )
+            start = self.drag_origins.get(source, QPointF())
+            items = []
+            for t in chosen:
+                offset = self.drag_origins.get(t["id"], start) - start
+                items.append(
+                    {
+                        "ticket_id": t["id"],
+                        "x": max(0, lead.x() + offset.x()),
+                        "y": max(0, lead.y() + offset.y()),
+                    }
+                )
+            originals = [
+                ("placement", self.placements[t["id"]]) for t in chosen if t["id"] in self.placements
+            ]
+            payload = {"section_id": target_id, "items": items}
+            if same:
+                QTimer.singleShot(0, lambda: self.remember_then("placement.move_many", payload, originals))
+                return
+            changes = []
+            for t in chosen:
+                patch = D.section_classification(self.sections, target_id, t)
+                if patch:
+                    changes.append(t["title"] + ": " + ", ".join(k + " " + str(v) for k, v in patch.items()))
+            name = next(s["name"] for s in self.sections if s["id"] == target_id)
+            message = "Move " + str(len(chosen)) + " tickets into " + name + "\n"
+            message += (
+                "\n".join(changes[:8]) + ("\n…" if len(changes) > 8 else "")
+                if changes
+                else "No tag or field changes."
+            )
+            records = [self.remember(kind, record) for kind, record in originals]
+            records += [self.remember("ticket", t) for t in chosen]
+            self.apply_confirmed("placement.move_many", payload, records, message)
+            return
+        if not armed:
+            self.say("Hold over the target for 1.5 seconds, then release to confirm.")
+            return
+        if zone != "right":
+            self.say(
+                "A ticket has one parent. Drop on a ticket's right edge to make the selection its children."
+            )
+            return
+        parent = tickets[target_id]
+        lines = [
+            "• "
+            + t["title"]
+            + (" (replaces its current parent)" if t.get("parent_id") not in ("", None, parent["id"]) else "")
+            for t in chosen
+        ]
+        message = (
+            parent["title"]
+            + " becomes the parent of "
+            + str(len(chosen))
+            + " tickets:\n"
+            + "\n".join(lines[:12])
+            + ("\n…" if len(lines) > 12 else "")
+            + "\nEach child inherits the parent's tags and empty component/milestone fields."
+        )
+        records = [self.remember("ticket", t) for t in chosen]
+        records += [
+            self.remember("placement", self.placements[t["id"]]) for t in chosen if t["id"] in self.placements
+        ]
+        self.apply_confirmed(
+            "ticket.relate_many",
+            {"parent_id": parent["id"], "child_ids": [t["id"] for t in chosen]},
+            records,
+            message,
+        )
+
     def finish_hover(self, kind, source, pos, node=None):
         target = self.hover_target
         armed = self.hover_armed
+        group = self.dragged(source) if kind == "ticket" else [source]
         if node:
-            node.setPos(node.origin)
+            self.reset_drag()
         self.clear_hover()
         if not target:
+            return
+        if len(group) > 1:
+            self.finish_group(source, group, target, armed, pos)
             return
         target_kind, target_id, zone, rect = target
         if kind == "ticket":
@@ -1159,6 +2304,8 @@ class ProjectMap(QGraphicsView):
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasFormat(TICKET_MIME):
+            # A card from the Unsorted tray moves on its own.
+            self.drag_set, self.drag_origins = [], {}
             event.acceptProposedAction()
         else:
             super().dragEnterEvent(event)
@@ -1228,7 +2375,40 @@ class ProjectMap(QGraphicsView):
         else:
             super().wheelEvent(event)
 
+    def mousePressEvent(self, event):
+        """Shift- or Ctrl-drag on empty canvas draws a selection band; a plain drag pans."""
+        if event.button() == Qt.LeftButton and event.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier):
+            item = self.itemAt(event.position().toPoint())
+            if item is None or item in self.region_items.values():
+                self.setDragMode(QGraphicsView.RubberBandDrag)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if self.dragMode() == QGraphicsView.RubberBandDrag:
+            self.setDragMode(QGraphicsView.ScrollHandDrag)
+
     def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape and self.link_from:
+            self.end_link()
+            self.say("Link cancelled.")
+            event.accept()
+            return
+        if event.key() == Qt.Key_Escape and self.selected_ids():
+            self.scene().clearSelection()
+            event.accept()
+            return
+        if event.key() == Qt.Key_A and event.modifiers() & Qt.ControlModifier:
+            for node in self.nodes.values():
+                node.setSelected(True)
+            event.accept()
+            return
+        if event.key() == Qt.Key_F2 and self.current_section:
+            section = next((s for s in self.sections if s["id"] == self.current_section), None)
+            if section:
+                self.rename_section(section)
+                event.accept()
+                return
         if event.modifiers() & Qt.ControlModifier and event.key() in (
             Qt.Key_Plus,
             Qt.Key_Equal,

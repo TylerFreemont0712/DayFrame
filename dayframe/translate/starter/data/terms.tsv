@@ -1,0 +1,443 @@
+# LocForge starter library: common game terms (glossary pack).
+# Columns: category <TAB> ja[;allowed ja...] <TAB> en[;allowed en...] [<TAB> notes]
+# The first form on each side is the preferred one; the rest are allowed alternatives,
+# so QA accepts any of them. English forms match by lemma ("potions", "poisoned").
+# Rules for this file: generic vocabulary only, no names from any real game, and no
+# single-kanji terms (they match inside unrelated words, e.g. 毒 inside 気の毒).
+
+# ---- stats and attributes
+system	HP	HP;hit points;health
+system	MP	MP;magic points;mana
+system	SP	SP;skill points
+system	TP	TP;tech points
+system	最大HP	Max HP;maximum HP
+system	最大MP	Max MP;maximum MP
+system	ヒットポイント	Hit Points;HP
+system	マジックポイント	Magic Points;MP
+system	スキルポイント	Skill Points;SP
+system	体力	HP;health;stamina;vitality;strength	Often HP in menus, stamina or health in prose.
+system	攻撃力	Attack;ATK;attack power;offense
+system	防御力	Defense;DEF;defence
+system	魔法攻撃力	Magic Attack;M.ATK;MATK;magic power
+system	魔法防御力	Magic Defense;M.DEF;MDEF;magic defence;resistance
+system	魔力	Magic;MAG;magic power;magical power;mana
+system	素早さ;すばやさ	Speed;SPD;agility
+system	敏捷性	Agility;AGI;speed
+system	器用さ	Dexterity;DEX;skill
+system	腕力	Strength;STR;power
+system	知力	Intelligence;INT;wisdom
+system	精神力	Spirit;SPR;willpower;mind;mental strength
+system	幸運	Luck;LUK;fortune;good luck
+system	命中率	Accuracy;ACC;hit rate
+system	回避率	Evasion;EVA;evasion rate;dodge rate
+system	会心率	Critical Rate;crit rate;critical hit rate;CRIT
+system	クリティカル率	Critical Rate;crit rate;critical hit rate
+system	クリティカル	Critical;crit;critical hit
+system	経験値	EXP;experience;experience points;XP;Exp. Points
+system	レベル	Level;Lv;LV;Lv.
+system	レベルアップ	Level Up;leveled up;level-up;levelled up
+system	最大レベル	Max Level;maximum level;level cap
+system	熟練度	Proficiency;mastery;skill level
+system	ステータス	Status;stats
+system	パラメータ;パラメーター	Parameters;stats;attributes
+system	属性	Element;attribute;affinity;elemental
+system	弱点	Weakness;weak point;weak
+system	耐性	Resistance;resist;resistant
+system	無効化	Nullify;nullified;negate;immune
+system	吸収	Absorb;absorbed;drain
+system	ダメージ	Damage;dmg
+system	ゴールド	Gold;G;coin
+system	所持金	Money;gold;funds;cash
+system	スタミナ	Stamina;energy;AP
+system	ターン制	Turn-Based;turn based
+system	行動順	Turn Order;action order
+
+# ---- status effects and buffs
+status	状態異常	Status Ailment;status effect;ailment;status condition;debuff
+status	毒状態	Poisoned;poison
+status	猛毒	Deadly Poison;toxic;severe poison;toxin
+status	麻痺	Paralysis;paralyzed;paralysed;paralyze
+status	睡眠	Sleep;asleep;sleeping
+status	混乱	Confusion;confused
+status	沈黙	Silence;silenced;mute
+status	暗闇	Blind;blindness;darkness;blinded
+status	石化	Petrification;petrified;stone;petrify
+status	魅了	Charm;charmed
+status	呪い	Curse;cursed
+status	恐怖	Fear;terror;afraid;frightened
+status	気絶	Stun;stunned;faint;fainted;knocked out
+status	戦闘不能	KO;knocked out;incapacitated;K.O.;down
+status	即死	Instant Death;instant KO;death;one-hit KO
+status	凍結	Freeze;frozen
+status	火傷	Burn;burned;burnt;burns
+status	出血	Bleed;bleeding
+status	バーサク	Berserk
+status	狂戦士化	Berserk
+status	スロウ	Slow;slowed
+status	ヘイスト	Haste
+status	リジェネ	Regen;regeneration
+status	バリア	Barrier;shield
+status	攻撃力アップ	Attack Up;ATK Up;attack boost
+status	防御力アップ	Defense Up;DEF Up;defense boost
+status	攻撃力ダウン	Attack Down;ATK Down
+status	防御力ダウン	Defense Down;DEF Down
+status	バフ	Buff;enhancement
+status	デバフ	Debuff;weakening
+status	無敵	Invincible;invincibility;invulnerable
+
+# ---- elements
+skill	火属性	Fire;fire element;fire-elemental
+skill	水属性	Water;water element
+skill	風属性	Wind;wind element;air
+skill	土属性;地属性	Earth;earth element
+skill	雷属性	Lightning;thunder;electric;lightning element
+skill	氷属性	Ice;ice element
+skill	光属性	Light;holy;light element
+skill	闇属性	Dark;darkness;shadow;dark element
+skill	聖属性	Holy;holy element;light
+skill	無属性	Non-Elemental;neutral;no element;non-elemental
+
+# ---- skills and battle actions
+skill	通常攻撃	Normal Attack;basic attack;regular attack
+skill	全体攻撃	All-Target Attack;attack all;AoE attack;area attack
+skill	範囲攻撃	Area Attack;AoE;AoE attack
+skill	単体攻撃	Single-Target Attack;single target
+skill	連続攻撃	Multi-Hit Attack;combo attack;consecutive attack
+skill	必殺技	Special Move;special attack;finisher;ultimate;signature move
+skill	奥義	Secret Art;ultimate technique;secret technique;ultimate
+skill	カウンター	Counter;counterattack
+skill	反撃	Counterattack;counter;strike back
+skill	防御	Defend;defense;guard;block
+skill	回避	Evade;dodge;evasion;evaded
+skill	挑発	Provoke;taunt
+skill	ガード	Guard;block
+skill	蘇生	Revive;revival;resurrect;resurrection;raise
+skill	詠唱	Chant;cast;casting;incantation
+skill	魔法	Magic;spell;sorcery;spells
+skill	魔術	Sorcery;magic;arcane arts
+skill	呪文	Spell;incantation;magic
+skill	回復魔法	Healing Magic;healing spell;recovery magic;healing
+skill	攻撃魔法	Attack Magic;offensive magic;attack spell
+skill	補助魔法	Support Magic;support spell;buff magic
+skill	黒魔法	Black Magic
+skill	白魔法	White Magic
+skill	召喚	Summon;summoning;summoned
+skill	召喚魔法	Summoning Magic;summon magic;summoning
+skill	錬金術	Alchemy
+skill	魔法陣	Magic Circle;magic circle;summoning circle
+skill	結界	Barrier;ward;protective barrier
+skill	テレポート	Teleport;teleportation
+skill	ワープ	Warp;teleport
+skill	スキル	Skill;ability;abilities
+skill	アビリティ	Ability;skill
+skill	パッシブスキル	Passive Skill;passive
+skill	アクティブスキル	Active Skill
+skill	コンボ	Combo;chain
+skill	チャージ	Charge;charged;charging
+
+# ---- character classes and roles
+character	勇者	Hero;the chosen one;brave
+character	主人公	Protagonist;main character;hero
+character	戦士	Warrior;fighter
+character	魔法使い	Mage;wizard;magician;sorcerer;witch
+character	魔術師	Sorcerer;magician;mage;wizard
+character	僧侶	Priest;cleric;monk
+character	騎士	Knight
+character	聖騎士	Paladin;holy knight
+character	盗賊	Thief;bandit;rogue
+character	武闘家	Martial Artist;fighter;monk;brawler
+character	格闘家	Martial Artist;fighter;brawler
+character	弓使い	Archer;bowman
+character	狩人	Hunter
+character	召喚士	Summoner
+character	賢者	Sage
+character	商人	Merchant;trader
+character	吟遊詩人	Bard;minstrel
+character	踊り子	Dancer
+character	忍者	Ninja
+character	錬金術師	Alchemist
+character	剣士	Swordsman;swordswoman;fencer;swordfighter
+character	魔剣士	Spellblade;magic knight;spellsword
+character	冒険者	Adventurer
+character	旅人	Traveler;traveller;wanderer
+character	村人	Villager
+character	町人	Townsperson;townsfolk;townspeople;resident
+character	王様	King;Your Majesty
+character	国王	King
+character	女王	Queen
+character	王子	Prince
+character	王女	Princess
+character	お姫様	Princess
+character	兵士	Soldier;guard
+character	衛兵	Guard;sentry;guardsman
+character	門番	Gatekeeper;gate guard
+character	長老	Elder
+character	村長	Village Chief;village elder;chief;mayor
+character	町長	Mayor
+character	店主	Shopkeeper;owner;proprietor
+character	仲間	Ally;allies;companion;friend;comrade;party member;teammate;party;team	Translation varies with tone; any of these passes QA.
+character	ボス	Boss
+character	中ボス	Mini-Boss;miniboss;midboss
+character	ラスボス	Final Boss;last boss
+character	魔王	Demon King;Demon Lord;Dark Lord
+character	女神	Goddess
+character	神様	God;gods;deity
+character	精霊	Spirit;elemental;sprite
+
+# ---- monsters and creatures
+enemy	魔物	Monster;fiend;beast;creature
+enemy	モンスター	Monster;creature
+enemy	魔獣	Beast;magical beast;monster
+enemy	スライム	Slime
+enemy	ゴブリン	Goblin
+enemy	オーク	Orc
+enemy	コボルト	Kobold
+enemy	スケルトン	Skeleton
+enemy	ゾンビ	Zombie
+enemy	ゴースト	Ghost
+enemy	ドラゴン	Dragon
+enemy	ワイバーン	Wyvern
+enemy	ゴーレム	Golem
+enemy	トロール	Troll
+enemy	オーガ	Ogre
+enemy	ミノタウロス	Minotaur
+enemy	グリフォン	Griffon;gryphon;griffin
+enemy	キメラ	Chimera
+enemy	ハーピー	Harpy
+enemy	ラミア	Lamia
+enemy	ヴァンパイア;バンパイア	Vampire
+enemy	吸血鬼	Vampire
+enemy	狼男	Werewolf
+enemy	ウェアウルフ	Werewolf
+enemy	デーモン	Demon;fiend
+enemy	悪魔	Demon;devil;fiend
+enemy	魔族	Demon;demonkind;demons;fiend
+enemy	妖精	Fairy;fae;sprite;pixie
+enemy	天使	Angel
+enemy	巨人	Giant
+enemy	エルフ	Elf
+enemy	ダークエルフ	Dark Elf
+enemy	ドワーフ	Dwarf
+enemy	獣人	Beastfolk;beastman;beastmen;demi-human
+enemy	人魚	Mermaid;merfolk;merman
+enemy	山賊	Bandit;brigand
+enemy	海賊	Pirate
+enemy	大蛇	Giant Serpent;great snake;serpent
+enemy	オオカミ	Wolf
+enemy	コウモリ	Bat
+enemy	大コウモリ	Giant Bat
+enemy	クラーケン	Kraken
+enemy	ミミック	Mimic
+enemy	ガーゴイル	Gargoyle
+enemy	ヒドラ;ヒュドラ	Hydra
+enemy	バジリスク	Basilisk
+enemy	サラマンダー	Salamander
+enemy	フェニックス	Phoenix
+enemy	不死鳥	Phoenix
+enemy	ユニコーン	Unicorn
+enemy	ペガサス	Pegasus
+enemy	レイス	Wraith
+enemy	ネクロマンサー	Necromancer
+enemy	アンデッド	Undead
+
+# ---- equipment
+item	武器	Weapon;weapons;arms
+item	防具	Armor;armour;protective gear
+item	装備品	Equipment;gear
+item	アクセサリー	Accessory;accessories;trinket
+item	ソード	Sword
+item	片手剣	One-Handed Sword;one-handed sword
+item	両手剣	Two-Handed Sword;two-handed sword
+item	大剣	Greatsword;great sword;large sword
+item	短剣	Dagger;short sword;knife
+item	長剣	Longsword;long sword
+item	細剣	Rapier
+item	刀剣	Blade;sword
+item	聖剣	Holy Sword;sacred sword;legendary sword
+item	魔剣	Demon Sword;cursed sword;dark sword
+item	ランス	Lance
+item	シールド	Shield
+item	ヘルメット	Helmet;helm
+item	グローブ	Gloves;glove
+item	籠手	Gauntlets;gloves;bracers
+item	ブーツ	Boots
+item	指輪	Ring
+item	腕輪	Bracelet;bangle
+item	首飾り	Necklace;pendant;amulet
+item	ネックレス	Necklace
+item	ペンダント	Pendant
+item	お守り	Charm;amulet;talisman
+item	ローブ	Robe
+item	マント	Cloak;cape;mantle
+item	鉄の剣	Iron Sword
+item	鋼の剣	Steel Sword
+item	銀の剣	Silver Sword
+item	青銅の剣	Bronze Sword
+item	木刀	Wooden Sword
+item	木の棒	Stick;wooden stick
+item	魔法の杖	Magic Staff;magic wand;staff
+item	革の鎧;皮の鎧	Leather Armor;leather armour
+item	鉄の鎧	Iron Armor;iron armour
+item	鋼の鎧	Steel Armor;steel armour
+item	木の盾	Wooden Shield
+item	革の盾;皮の盾	Leather Shield
+item	鉄の盾	Iron Shield
+item	鉄の兜	Iron Helmet;iron helm
+item	布の服	Cloth Garb;plain clothes;clothes
+item	旅人の服	Traveler's Clothes;traveller's clothes;travel clothes
+
+# ---- items and materials
+item	アイテム	Item
+item	回復薬	Potion;healing potion;recovery potion;restorative
+item	ポーション	Potion
+item	エーテル	Ether
+item	エリクサー	Elixir
+item	薬草	Herb;medicinal herb;healing herb
+item	毒消し	Antidote;poison cure
+item	毒消し草	Antidote Herb;antidote
+item	解毒剤	Antidote
+item	万能薬	Panacea;cure-all
+item	聖水	Holy Water
+item	目薬	Eye Drops
+item	蘇生薬	Revival Potion;revive;revival medicine
+item	テント	Tent
+item	宝箱	Treasure Chest;chest
+item	宝石	Gem;jewel;gemstone
+item	財宝	Treasure;riches
+item	宝物	Treasure
+item	お宝	Treasure;loot
+item	素材	Material;ingredient
+item	鉱石	Ore
+item	魔石	Magic Stone;mana stone
+item	魔導書	Grimoire;spellbook;tome
+item	地図	Map
+item	コイン	Coin
+item	メダル	Medal
+item	大事なもの	Key Items;key item;important items
+item	貴重品	Valuables;key items
+item	消耗品	Consumables;consumable
+item	戦利品	Loot;spoils;drops
+item	ドロップアイテム	Drop;drops;dropped item
+item	食料	Food;provisions;rations
+
+# ---- places
+location	宿屋	Inn
+location	武器屋	Weapon Shop;weapons shop;weaponsmith;weapon store
+location	防具屋	Armor Shop;armour shop;armorer;armor store
+location	道具屋	Item Shop;item store;general store
+location	雑貨屋	General Store;sundries shop
+location	鍛冶屋	Blacksmith;smithy;forge
+location	酒場	Tavern;bar;pub
+location	教会	Church
+location	神殿	Temple;shrine
+location	城下町	Castle Town
+location	王都	Royal Capital;capital;royal city
+location	王国	Kingdom
+location	帝国	Empire;imperial
+location	王城	Royal Castle;castle
+location	魔王城	Demon King's Castle;Demon Lord's Castle;Dark Lord's Castle
+location	洞窟	Cave;cavern
+location	ダンジョン	Dungeon
+location	遺跡	Ruins;ruin
+location	砂漠	Desert
+location	雪原	Snowfield;snowy plains;snowfields
+location	火山	Volcano
+location	港町	Port Town;harbor town;harbour town
+location	牢屋	Jail;prison;cell
+location	闘技場	Arena;colosseum;coliseum
+location	ギルド	Guild
+location	冒険者ギルド	Adventurers' Guild;Adventurer's Guild;adventurers guild
+location	騎士団	Knights;knight order;Order of Knights
+location	拠点	Base;hub;camp;headquarters
+location	隠し部屋	Hidden Room;secret room
+location	ボス部屋	Boss Room
+location	入口	Entrance;entry
+location	出口	Exit
+location	階段	Stairs;staircase
+location	宝物庫	Treasury;vault
+location	図書館	Library
+location	魔法学院	Magic Academy;academy of magic
+location	セーブポイント	Save Point
+location	世界地図	World Map
+
+# ---- quests and story
+quest	クエスト	Quest
+quest	メインクエスト	Main Quest
+quest	サブクエスト	Side Quest;subquest;sidequest
+quest	依頼	Request;commission;job;quest
+quest	討伐	Hunt;slay;exterminate;extermination;subjugation;defeat
+quest	採取	Gathering;gather;collect;harvest
+quest	納品	Delivery;deliver;hand in
+quest	護衛	Escort;guard;bodyguard
+quest	報酬	Reward;rewards;bounty;payment
+quest	目的地	Destination;objective
+quest	ミッション	Mission
+lore	伝説	Legend;legendary
+lore	封印	Seal;sealed;seal away
+lore	予言	Prophecy;prophesied;prediction
+lore	運命	Fate;destiny
+lore	冒険	Adventure;journey;quest
+lore	プロローグ	Prologue
+lore	エピローグ	Epilogue
+lore	エンディング	Ending
+lore	オープニング	Opening;intro
+
+# ---- menus, screens and modes
+ui	メニュー	Menu
+ui	セーブ	Save;saved;saving
+ui	セーブデータ	Save Data;save file;saved data;save
+ui	オートセーブ	Autosave;auto-save;auto save
+ui	チェックポイント	Checkpoint
+ui	難易度	Difficulty
+ui	チュートリアル	Tutorial
+ui	コントローラー	Controller
+ui	ボタン	Button
+ui	インベントリ	Inventory
+ui	所持品	Inventory;belongings;items
+ui	持ち物	Inventory;belongings;items
+ui	ステータス画面	Status Screen
+ui	タイトル画面	Title Screen
+ui	ミニマップ	Minimap;mini-map
+ui	ゲームオーバー	Game Over
+ui	コンティニュー	Continue
+ui	ミニゲーム	Minigame;mini-game
+ui	実績	Achievement;achievements;trophy
+ui	トロフィー	Trophy
+ui	ランキング	Ranking;rankings;leaderboard
+ui	スコア	Score
+ui	ハイスコア	High Score;high-score;best score
+ui	ボーナス	Bonus
+ui	バトル	Battle;fight;combat
+ui	戦闘	Battle;combat;fight;fighting
+ui	パーティ;パーティー	Party;team;group
+ui	フィールド	Field;overworld;map
+ui	エリア	Area;zone;region
+ui	ステージ	Stage;level
+ui	ワールド	World
+ui	マップ	Map
+ui	ショップ	Shop;store
+ui	ガチャ	Gacha;summon;draw;pull
+ui	ログインボーナス	Login Bonus;daily bonus;login reward
+ui	デイリーミッション	Daily Mission;daily missions;daily quest
+ui	イベント	Event
+ui	フレンド	Friend
+ui	マルチプレイ	Multiplayer;multi-player;co-op;online play
+ui	オンライン	Online
+ui	オフライン	Offline
+ui	ファストトラベル	Fast Travel
+ui	字幕	Subtitles;subtitle;captions
+ui	音量	Volume
+ui	解像度	Resolution
+ui	振動	Vibration;rumble
+ui	カメラ	Camera
+system	ダウンロード	Download
+system	アップデート	Update;patch
+system	インストール	Install;installation
+system	ネットワーク	Network
+system	サーバー	Server
+system	アカウント	Account
+system	ログイン	Log In;login;sign in;signed in
+system	ログアウト	Log Out;logout;sign out
+system	ストレージ	Storage
+system	メモリーカード	Memory Card
+system	電源	Power;power supply

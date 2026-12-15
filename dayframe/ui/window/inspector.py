@@ -8,13 +8,17 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGridLayout,
     QMenu,
+    QSizePolicy,
     QTimeEdit,
+    QWidget,
 )
 from ...core import domain as D
 from ..status import status_icon
 from ..ticket_editor import TicketEditDialog
 from ..views.kanban import TicketList
-from ..widgets import button, column, ElidingLabel, FormDialog, label, row, scroll
+from ..labels import FlowLayout
+from ..theme import icon
+from ..widgets import button, column, ElidingLabel, fit_button, FormDialog, label, row, scroll
 
 
 class InspectorMixin:
@@ -46,7 +50,9 @@ class InspectorMixin:
         close.setAccessibleName("Close inspector")
         for small in (edit, close):
             small.setFixedWidth(30)
-        l.addWidget(row(label(self.ticket_key(t), "section"), None, edit, close))
+        key = ElidingLabel(self.ticket_key(t), "section")
+        key.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        l.addWidget(row(key, edit, close))
         title = label(t["title"], "inspectorTitle")
         title.setWordWrap(True)
         title.setAccessibleName("Ticket title")
@@ -68,10 +74,13 @@ class InspectorMixin:
         priority = label(t["priority"].title(), "count")
         priority.setToolTip("Priority")
         project = ElidingLabel(self.project_name(t["project_id"]), "badge")
-        project.setMaximumWidth(130)
-        l.addWidget(row(status, priority, project, None))
-        if self.blocked(t):
-            l.addWidget(label("Blocked · unfinished prerequisites", "warning"))
+        project.setMaximumWidth(160)
+        project.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        status.setMinimumWidth(0)
+        l.addWidget(row(status, priority, project))
+        note = self.blocked_note(t)
+        if note:
+            l.addWidget(label("Blocked · unfinished prerequisite" if note == "Blocked" else note, "warning"))
         facts = QGridLayout()
         facts.setHorizontalSpacing(8)
         facts.setVerticalSpacing(3)
@@ -84,6 +93,10 @@ class InspectorMixin:
             key=lambda b: (b["date"], b["start_time"]),
         )
         comments = sum(p["ticket_id"] == t["id"] and not p["archived"] for p in self.data.get("post", []))
+        files = sum(
+            f["owner_kind"] == "ticket" and f["owner_id"] == t["id"] and not f["archived"]
+            for f in self.data.get("file", [])
+        )
         rows = [
             (
                 "Due",
@@ -104,6 +117,7 @@ class InspectorMixin:
             ),
             ("Next work", (blocks[0]["date"][5:] + " " + blocks[0]["start_time"]) if blocks else "—"),
             ("Comments", str(comments) if comments else "—"),
+            ("Files", str(files) if files else "—"),
         ]
         if self.code_repo(t["project_id"]):
             rows.append(("Changesets", str(self.changeset_count(t["id"])) or "—"))
@@ -115,7 +129,13 @@ class InspectorMixin:
         facts.setColumnStretch(1, 1)
         l.addLayout(facts)
         if t["labels"]:
-            l.addWidget(row(*[label(name, "badge") for name in t["labels"][:4]], None))
+            chips = QWidget()
+            flow = FlowLayout(chips)
+            for name in t["labels"][:8]:
+                chip = ElidingLabel(name, "badge")
+                chip.setMaximumWidth(140)
+                flow.addWidget(chip)
+            l.addWidget(chips)
         summary = t["description"].strip()
         text = label(
             (summary[:260].rstrip() + "…") if len(summary) > 260 else (summary or "No description yet."),
@@ -131,11 +151,47 @@ class InspectorMixin:
             checklist = label("\n".join(steps), "muted")
             checklist.setWordWrap(True)
             l.addWidget(checklist)
+        first = self.ticket_note_line(t)
+        if first:
+            note = button(first, lambda: self.open_ticket_note(t), "brain")
+            note.setFlat(True)
+            note.setStyleSheet("text-align: left")
+            note.setToolTip("Your note on this ticket · open it in Knowledge")
+            note.setAccessibleName("Your note: " + first)
+            l.addWidget(note)
         l.addStretch()
         actions = QGridLayout()
         actions.setSpacing(5)
         more = QMenu(self)
-        more.addAction("Archive ticket", lambda: self.archive_ticket(t))
+        more.addAction(
+            icon("external-link-alt"), "Open details page", lambda: self.open_ticket_details(t["id"])
+        )
+        more.addAction(
+            icon("robot"),
+            "Ask the Assistant about it",
+            lambda: QTimer.singleShot(0, lambda: self.ask_about_ticket(t["id"])),
+        )
+        more.addAction(
+            icon("sitemap"),
+            "Add follow-ups from a template…",
+            lambda: QTimer.singleShot(
+                0, lambda: self.new_from_template(parent_ticket=t, values=self.template_values(t))
+            ),
+        )
+        more.addAction(
+            icon("brain"),
+            "Open note in Knowledge",
+            lambda: QTimer.singleShot(0, lambda: self.open_ticket_note(t)),
+        )
+        more.addAction(
+            icon("search"),
+            "Find in Knowledge",
+            lambda: QTimer.singleShot(0, lambda: self.find_in_knowledge(t)),
+        )
+        more.addAction(icon("archive"), "Archive ticket", lambda: self.archive_ticket(t))
+        more.addAction(
+            icon("trash-alt"), "Delete ticket…", lambda: QTimer.singleShot(0, lambda: self.delete_ticket(t))
+        )
         placement = next((p for p in self.data["placement"] if p["ticket_id"] == t["id"]), None)
         if placement and placement["manual"]:
             more.addAction(
@@ -145,18 +201,18 @@ class InspectorMixin:
                     {"ticket_id": t["id"], "section_id": placement["section_id"], "manual": 0},
                 ),
             )
-        more_actions = button("More", None, "ellipsis-h")
+        more_actions = fit_button("More", None, "ellipsis-h")
         more_actions.setMenu(more)
         buttons = [
-            button("Edit", lambda: self.edit_ticket(t["id"]), "pen", True),
-            button(
+            fit_button("Edit", lambda: self.edit_ticket(t["id"]), "pen", True),
+            fit_button(
                 "Track",
                 lambda: self.execute("timer.action", {"action": "start", "ticket_id": t["id"]}),
                 "play",
             ),
-            button("Details", lambda: self.open_ticket_details(t["id"]), "external-link-alt"),
-            button("Schedule", lambda: self.schedule_ticket(t), "calendar-plus"),
-            button("Code", lambda: self.open_code(t["id"]), "code"),
+            fit_button("Details", lambda: self.open_ticket_details(t["id"]), "external-link-alt"),
+            fit_button("Schedule", lambda: self.schedule_ticket(t), "calendar-plus"),
+            fit_button("Code", lambda: self.open_code(t["id"]), "code"),
             more_actions,
         ]
         buttons[4].setToolTip(
@@ -167,7 +223,7 @@ class InspectorMixin:
         for index, widget in enumerate(buttons):
             actions.addWidget(widget, index // 2, index % 2)
         l.addLayout(actions)
-        self.inspect_layout.addWidget(scroll(root), 1)
+        self.inspect_layout.addWidget(scroll(root, fit_width=True), 1)
         for lane in self.findChildren(TicketList):
             lane.viewport().update()
 
@@ -208,7 +264,9 @@ class InspectorMixin:
         if self.execute("ticket.save", {"id": t["id"], "archived": 1}):
             self.close_inspector()
 
-    def schedule_ticket(self, ticket, existing=None):
+    def schedule_ticket(self, ticket, existing=None, suggested=None):
+        # suggested holds date, start_time and end_time for a new block (the Translate page's free slot).
+        defaults = existing or suggested or {}
         if not self.leave_editor():
             return
         d = FormDialog(self, "Schedule ticket work")
@@ -218,15 +276,13 @@ class InspectorMixin:
         f.setSpacing(6)
         d.layout.addLayout(f)
         day = QDateEdit(
-            QDate.fromString(
-                (existing or {}).get("date", D.day_key(self.data["settings"]["timezone"])), "yyyy-MM-dd"
-            )
+            QDate.fromString(defaults.get("date", D.day_key(self.data["settings"]["timezone"])), "yyyy-MM-dd")
         )
         day.setDisplayFormat("yyyy-MM-dd")
         day.setCalendarPopup(True)
         f.addRow("Date", day)
-        start = QTimeEdit(QTime.fromString((existing or {}).get("start_time", "09:00"), "HH:mm"))
-        end = QTimeEdit(QTime.fromString((existing or {}).get("end_time", "10:00"), "HH:mm"))
+        start = QTimeEdit(QTime.fromString(defaults.get("start_time", "09:00"), "HH:mm"))
+        end = QTimeEdit(QTime.fromString(defaults.get("end_time", "10:00"), "HH:mm"))
         start.setDisplayFormat("HH:mm")
         end.setDisplayFormat("HH:mm")
         f.addRow("Work session", row(start, label("to", "muted"), end))
@@ -248,7 +304,18 @@ class InspectorMixin:
                 links.append(
                     button("Open in Code", lambda: jump(lambda: self.open_code(ticket["id"])), "code")
                 )
-            d.layout.addWidget(row(*links, None))
+            links += [None, button("Remove", lambda: jump(lambda: self.remove_block(existing)), "trash-alt")]
+            d.layout.addWidget(row(*links))
+            # Done work goes on the timesheet with the times above (D-112).
+            finish = button("Complete work", None, "check")
+            finish.setToolTip(
+                "Save these times, put them on the timesheet as a session of this ticket under its "
+                "codes and take the block off the calendar. A running timer gives up the overlapping "
+                "time. Ctrl+Z undoes it."
+            )
+            completing = []
+            finish.clicked.connect(lambda: (completing.append(True), d.accept()))
+            d.layout.addWidget(row(finish, label("Adds this time to the timesheet", "muted"), None))
         d.finish_form()
         if d.exec() == QDialog.Accepted:
             payload = {
@@ -259,4 +326,15 @@ class InspectorMixin:
             }
             if existing:
                 payload["id"] = existing["id"]
-            self.execute("block.save", payload)
+                before = {k: existing[k] for k in ("date", "start_time", "end_time")}
+            if self.execute("block.save", payload) and existing:
+                self.undo_action = lambda: self.execute("block.save", {"id": existing["id"], **before})
+                self.toast.setText("Work block saved · Ctrl+Z to undo")
+                if completing:
+                    self.complete_work("block", existing["id"])
+
+    def remove_block(self, block):
+        """Remove a planned work block, with Undo; it stays archived so other devices follow."""
+        if self.execute("block.save", {"id": block["id"], "archived": 1}):
+            self.undo_action = lambda: self.execute("block.save", {"id": block["id"], "archived": 0})
+            self.toast.setText("Work block removed · Ctrl+Z to undo")

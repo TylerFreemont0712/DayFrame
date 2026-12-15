@@ -3,10 +3,21 @@
 import hashlib
 
 from PySide6.QtCore import QEasingCurve, QMimeData, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation
-from PySide6.QtGui import QColor, QDrag, QFont, QFontMetricsF, QPainter, QPen, QTextLayout, QTextOption
+from PySide6.QtGui import (
+    QColor,
+    QDrag,
+    QFont,
+    QFontMetrics,
+    QFontMetricsF,
+    QPainter,
+    QPen,
+    QTextLayout,
+    QTextOption,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QStyledItemDelegate,
+    QListView,
     QListWidget,
     QListWidgetItem,
     QAbstractItemView,
@@ -17,7 +28,7 @@ from ...core import domain as D
 from ..labels import paint_label_pills
 from ..status import paint_status
 from ..dragdrop import TICKET_MIME
-from ..theme import CURRENT as C, icon
+from ..theme import CURRENT as C, due_color, due_words, icon
 
 PREVIEW_ROLE = Qt.UserRole + 2
 
@@ -142,8 +153,63 @@ class PressAnimation(QVariantAnimation):
             after()
 
 
-def card_size(ticket):
-    return QSize(140, (120 if ticket["due_date"] else 105) + (20 if ticket["labels"] else 0))
+def card_font():
+    font = QFont(QApplication.font())
+    font.setPointSizeF(max(7.5, font.pointSizeF() - 0.5))
+    return font
+
+
+def card_rows(ticket, metrics, title_lines=2):
+    """Top offsets of a card's rows (key, title, project, labels, figures, due) and its height,
+    from the card font, so larger text sizes and fonts push rows down instead of overlapping.
+    The title takes one line or two."""
+    line = metrics.height()
+    rows = {"key": 5}
+    y = 5 + line + 4
+    rows["title"] = y
+    y += title_lines * (line + 3) + 2
+    rows["project"] = y
+    y += line + 6
+    if ticket["labels"]:
+        rows["labels"] = y
+        y += line + 6
+    rows["figures"] = y
+    y += line + 3
+    if ticket["due_date"]:
+        rows["due"] = y
+        y += line + 3
+    rows["height"] = y + 6
+    return rows
+
+
+def title_lines(title, width):
+    """How many lines, one or two, a card's title takes at this width in the card's bold font."""
+    if width <= 0:
+        return 2
+    font = card_font()
+    font.setBold(True)
+    layout = QTextLayout(title or "", font)
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+    layout.setTextOption(option)
+    count = 0
+    layout.beginLayout()
+    while count < 2:
+        line = layout.createLine()
+        if not line.isValid():
+            break
+        line.setLineWidth(width)
+        count += 1
+    layout.endLayout()
+    return max(1, count)
+
+
+def card_size(ticket, metrics=None, width=0):
+    """A card's size; with the card's width, a short title takes one line instead of leaving an
+    empty second one."""
+    metrics = metrics or QFontMetrics(card_font())
+    lines = title_lines(ticket["title"], width - 20) if width else 2
+    return QSize(100, card_rows(ticket, metrics, lines)["height"] + 4)
 
 
 def paint_title(p, rect, title):
@@ -183,6 +249,14 @@ class BoardDelegate(QStyledItemDelegate):
         super().__init__(parent)
         self.window = window
 
+    def sizeHint(self, option, index):
+        ticket = index.data(Qt.UserRole + 1)
+        if not ticket:
+            return super().sizeHint(option, index)
+        lane = self.parent()
+        width = lane.viewport().width() - 2 * lane.spacing() if isinstance(lane, QListWidget) else 0
+        return card_size(ticket, width=width)
+
     def paint(self, p, option, index):
         ticket = index.data(Qt.UserRole + 1)
         if not ticket:
@@ -194,15 +268,27 @@ class BoardDelegate(QStyledItemDelegate):
             p.setOpacity(0.52)
         rect = QRectF(option.rect).adjusted(2, 2, -2, -2)
         selected = not ghost and ticket["id"] == self.window.selected
-        pen = QPen(QColor(C["accent"] if selected or ghost else C["line"]), 1.4 if selected or ghost else 0.8)
+        # Due today or overdue in red, due on the next work day in orange (D-108).
+        due = self.window.due_mark(ticket)
+        edge = C["accent"] if selected or ghost else due_color(due) if due else C["line"]
+        pen = QPen(QColor(edge), 1.4 if selected or ghost or due else 0.8)
         if ghost:
             pen.setStyle(Qt.DashLine)
         p.setPen(pen)
         p.setBrush(QColor(C["raised"]))
         p.drawRoundedRect(rect, C.get("radius", 4), C.get("radius", 4))
-        font = QFont(QApplication.font())
-        font.setPointSizeF(max(7.5, font.pointSizeF() - 0.5))
+        if due:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(due_color(due)))
+            p.drawRoundedRect(QRectF(rect.left() + 1, rect.top() + 4, 3, rect.height() - 8), 1.5, 1.5)
+        font = card_font()
         p.setFont(font)
+        # The title gets the lines its card was sized for.
+        rows = card_rows(ticket, p.fontMetrics())
+        if option.rect.height() < rows["height"] + 4:
+            rows = card_rows(ticket, p.fontMetrics(), 1)
+        lines = 2 if rows["project"] - rows["title"] > 2 * p.fontMetrics().height() else 1
+        line = p.fontMetrics().height()
         project = next((x for x in self.window.data["project"] if x["id"] == ticket["project_id"]), {})
         code = bool(self.window.code_repo(ticket["project_id"])) and not ghost
         count = self.window.changeset_count(ticket["id"]) if code else 0
@@ -210,7 +296,7 @@ class BoardDelegate(QStyledItemDelegate):
         key_right = badge.left() - 6 if code else rect.right() - 19
         paint_project_key(
             p,
-            QRectF(rect.left() + 8, rect.top() + 5, key_right - rect.left() - 8, 18),
+            QRectF(rect.left() + 8, rect.top() + rows["key"], key_right - rect.left() - 8, line + 2),
             ticket["project_id"],
             project.get("project_key", "T"),
             ticket["id"][:6].upper(),
@@ -220,7 +306,7 @@ class BoardDelegate(QStyledItemDelegate):
         ]
         p.setBrush(QColor(color))
         p.setPen(Qt.NoPen)
-        p.drawEllipse(QPointF(rect.right() - 10, rect.top() + 12), 3, 3)
+        p.drawEllipse(QPointF(rect.right() - 10, rect.top() + rows["key"] + line / 2 + 1), 3, 3)
         if code:
             lane = self.parent()
             mine = getattr(lane, "badge_ticket", None) == ticket["id"]
@@ -234,15 +320,19 @@ class BoardDelegate(QStyledItemDelegate):
         font.setBold(True)
         p.setFont(font)
         p.setPen(QColor(C["text"]))
-        paint_title(p, QRectF(rect.left() + 8, rect.top() + 25, rect.width() - 16, 32), ticket["title"])
+        paint_title(
+            p,
+            QRectF(rect.left() + 8, rect.top() + rows["title"], rect.width() - 16, lines * (line + 3) - 2),
+            ticket["title"],
+        )
         font.setBold(False)
         p.setFont(font)
         project = self.window.project_name(ticket["project_id"])
         badge = QRectF(
             rect.left() + 8,
-            rect.top() + 60,
+            rect.top() + rows["project"],
             min(rect.width() - 16, p.fontMetrics().horizontalAdvance(project) + 12),
-            16,
+            line + 2,
         )
         p.setBrush(QColor(C["panel"]))
         p.setPen(Qt.NoPen)
@@ -255,18 +345,35 @@ class BoardDelegate(QStyledItemDelegate):
         text = D.short_time(ticket["estimate_min"] * 60000) + (
             (" · " + D.short_time(tracked)) if tracked else ""
         )
-        if self.window.blocked(ticket):
-            text = "Blocked · " + text
-        p.setPen(QColor("#e1b65d" if self.window.blocked(ticket) else C["muted"]))
-        extra = 20 if ticket["labels"] else 0
-        if extra:
+        note = self.window.blocked_note(ticket)
+        if note:
+            text = note + " · " + text
+        p.setPen(QColor("#e1b65d" if note else C["muted"]))
+        if ticket["labels"]:
             paint_label_pills(
-                p, QRectF(rect.left() + 8, rect.top() + 82, rect.width() - 16, 16), ticket["labels"]
+                p,
+                QRectF(rect.left() + 8, rect.top() + rows["labels"], rect.width() - 16, line + 2),
+                ticket["labels"],
             )
-        p.drawText(rect.adjusted(8, 82 + extra, -6, -6), Qt.AlignTop, text)
+        # Elided short of the stage symbol in the bottom corner.
+        text = p.fontMetrics().elidedText(text, Qt.ElideRight, int(rect.width() - 36))
+        p.drawText(
+            QRectF(rect.left() + 8, rect.top() + rows["figures"], rect.width() - 36, line + 2),
+            Qt.AlignTop,
+            text,
+        )
         if ticket["due_date"]:
-            p.setPen(QColor(C["muted"]))
-            p.drawText(rect.adjusted(8, 99 + extra, -6, -3), Qt.AlignTop, "Due " + ticket["due_date"][5:])
+            if due:
+                font.setBold(True)
+                p.setFont(font)
+            p.setPen(QColor(due_color(due)))
+            p.drawText(
+                QRectF(rect.left() + 8, rect.top() + rows["due"], rect.width() - 36, line + 2),
+                Qt.AlignTop,
+                due_words(due, ticket["due_date"]),
+            )
+            font.setBold(False)
+            p.setFont(font)
         paint_status(p, QRectF(rect.right() - 20, rect.bottom() - 20, 14, 14), ticket["status"])
         p.restore()
 
@@ -286,15 +393,26 @@ class TicketList(QListWidget):
         self.setDropIndicatorShown(False)
         self.setSpacing(3)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # Cards are sized for their titles at the lane's width, so they are laid out again
+        # when it changes.
+        self.setResizeMode(QListView.Adjust)
+        # One click shows the ticket in the inspector; a double click opens its full page.
         self.itemClicked.connect(
             lambda item: window.select_ticket(item.data(Qt.UserRole)) if item.data(Qt.UserRole) else None
         )
+        self.itemDoubleClicked.connect(self.open_details)
         # The Code badge behaves like a small button: hover ring, animated press, open on release.
         self.badge_ticket = None
         self.badge_hover = False
         self.badge_pressed = False
         self.badge_press = PressAnimation(self.viewport().update)
         self.setMouseTracking(True)
+
+    def open_details(self, item):
+        ticket_id = item.data(Qt.UserRole) if item else None
+        if ticket_id and hasattr(self.window, "open_ticket_details"):
+            # Leave the list's own double-click handling before the page is rebuilt.
+            QTimer.singleShot(0, lambda: self.window.open_ticket_details(ticket_id))
 
     def code_hit(self, pos):
         """The ticket whose Code badge is under a viewport position, if any."""
@@ -357,7 +475,12 @@ class TicketList(QListWidget):
             return
         w, ticket_id = self.window, ticket["id"]
         menu = QMenu(self)
-        menu.addAction(icon("external-link-alt"), "Open ticket", lambda: w.select_ticket(ticket_id))
+        menu.addAction(icon("info-circle"), "Show in inspector", lambda: w.select_ticket(ticket_id))
+        menu.addAction(
+            icon("external-link-alt"),
+            "Open details page",
+            lambda: QTimer.singleShot(0, lambda: w.open_ticket_details(ticket_id)),
+        )
         if w.code_repo(ticket["project_id"]):
             menu.addAction(
                 icon("code"), "Open in Code", lambda: QTimer.singleShot(0, lambda: w.open_code(ticket_id))
@@ -368,6 +491,10 @@ class TicketList(QListWidget):
             lambda: w.execute("timer.action", {"action": "start", "ticket_id": ticket_id}),
         )
         menu.addAction(icon("calendar-plus"), "Schedule work", lambda: w.schedule_ticket(ticket))
+        menu.addSeparator()
+        menu.addAction(
+            icon("trash-alt"), "Delete ticket…", lambda: QTimer.singleShot(0, lambda: w.delete_ticket(ticket))
+        )
         menu.exec(event.globalPos())
 
     def startDrag(self, actions):
@@ -418,7 +545,6 @@ class TicketList(QListWidget):
         item.setData(Qt.UserRole + 1, {**ticket, "status": self.status})
         item.setData(PREVIEW_ROLE, True)
         item.setFlags(Qt.NoItemFlags)
-        item.setSizeHint(card_size(ticket))
         # Match the board's saved ticket order, including when filters hide cards.
         order = {t["id"]: i for i, t in enumerate(self.window.data["ticket"])}
         position = sum(

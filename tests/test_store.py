@@ -4,7 +4,7 @@ import sqlite3
 import unittest
 import uuid
 from pathlib import Path
-from dayframe.data.store import Store
+from dayframe.data.store import SCHEMA_VERSION, Store
 from dayframe.core import domain as D
 
 BASE = Path("build/test-data")
@@ -123,6 +123,7 @@ class StoreTests(unittest.TestCase):
         self.store.command("event.save", {"title": "Trip", "date": "2026-07-01"})
         self.store.command("timer.action", {"action": "start", "ticket_id": other["id"]})
         self.store.command("post.save", {"ticket_id": ticket["id"], "body": "A comment"})
+        self.store.command("file.add", {"owner_id": ticket["id"], "name": "notes.txt", "content": b"kept"})
         self.store.settings(
             {
                 "theme": "nord",
@@ -137,10 +138,17 @@ class StoreTests(unittest.TestCase):
         result = self.store.command("workspace.clear")
         self.assertEqual(result["removed"], counts)
         snapshot = self.store.snapshot()
-        for kind in D.DEFINITIONS:
+        for kind in D.SNAPSHOT_KINDS:
             self.assertEqual(snapshot[kind], [], kind)
         self.assertEqual(snapshot["pending"], 0)
-        for table in ("ticket_labels", "ticket_dependencies", "outbox", "sync_meta", "conflicts"):
+        for table in (
+            "ticket_labels",
+            "ticket_dependencies",
+            "outbox",
+            "sync_meta",
+            "conflicts",
+            "file_parts",
+        ):
             self.assertEqual(self.store.db.execute("SELECT count(*) FROM " + table).fetchone()[0], 0, table)
         # The account, its password and the look of the app stay; sync and checkout paths go.
         settings = self.store.settings()
@@ -224,7 +232,9 @@ class StoreTests(unittest.TestCase):
             old.execute("DELETE FROM schema_migrations WHERE version>=2")
         self.store = Store(root)
         self.assertTrue(self.store.restore_session())
-        self.assertEqual(self.store.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 6)
+        self.assertEqual(
+            self.store.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], SCHEMA_VERSION
+        )
         self.assertEqual(self.store.read("ticket", t["id"])["due_date"], "2026-12-20")
         self.assertEqual(self.store.snapshot()["block"], [])
 
@@ -242,7 +252,8 @@ class StoreTests(unittest.TestCase):
             self.assertFalse(imported.restore_session())
             imported.login("tester", "test-password-123")
             self.assertEqual(
-                imported.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 6
+                imported.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0],
+                SCHEMA_VERSION,
             )
             self.assertEqual(imported.read("ticket", t["id"])["due_date"], "2026-12-20")
             imported.command("block.save", {"ticket_id": t["id"], "date": "2026-11-12"})

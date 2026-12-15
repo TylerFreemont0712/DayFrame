@@ -44,7 +44,7 @@ Client timestamps are useful history, not the sole conflict winner. Prevent the 
 
 ## Conflict proposal
 
-Confirmed: merge changes to independent fields. If both sides changed the same scalar field from the same base, preserve base/local/remote and ask for resolution. Notes/descriptions preserve both versions rather than silently concatenating text. Set membership and relationships need explicit add/remove semantics, not array replacement.
+Confirmed: merge changes to independent fields. If both sides changed the same scalar field from the same base, preserve base/local/remote and ask for resolution. Notes/descriptions preserve both versions rather than silently concatenating text. Set membership and relationships need explicit add/remove semantics, not array replacement. Type-specific `details` (schema 7) merge key by key, so only the same key changed on both devices is a conflict.
 
 Map coordinates and classification fields have different meaning. A layout conflict must not accidentally overwrite ticket labels. Keep preserved manual placement and automatic rule changes explicit.
 
@@ -60,7 +60,7 @@ Preserve original timestamps and device IDs. Never rely on local wall-clock orde
 
 Sync attachment metadata with domain records and transfer bytes through a bounded content-hash protocol. Partial transfers remain incomplete and retryable, not fake-success attachments.
 
-Default to synchronizing project/ticket/event/note data and selected account preferences. Keep window bounds, machine paths, checkout locations, credentials, and display-dependent sizes device-local. Appearance preference scope is configurable.
+Default to synchronizing project/ticket/event/note data and selected account preferences. Keep window bounds, machine paths, checkout locations, credentials, and display-dependent sizes device-local. Receipts, their files, files marked device-only and the notification history never leave the device; the hub refuses device-only records. Appearance preference scope is configurable.
 
 ## Failure and recovery cases
 

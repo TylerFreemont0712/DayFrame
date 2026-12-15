@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 from calendar import monthrange
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from . import domain as D
+from . import workhours as WH
 
 EVENT_TYPES = (
     ("appointment", "Appointment", "#72b6cf"),
@@ -56,10 +57,70 @@ def event_occurrences(event, start, end):
             yield occurrence, last
 
 
+def event_end(event):
+    """When a one-off event ends, as a naive wall-clock time in the workspace zone: its end
+    time on its last day, or the end of that day when it is all day. None for a yearly event,
+    which has no last end."""
+    if event.get("recurrence") or not event.get("date"):
+        return None
+    last = date.fromisoformat(event.get("end_date") or event["date"])
+    if event.get("start_time") and event.get("end_time"):
+        return datetime.combine(last, time.fromisoformat(event["end_time"]))
+    return datetime.combine(last + timedelta(days=1), time.min)
+
+
+def event_ticket(snapshot, ticket_id):
+    """The live event an event ticket is (D-110), or None."""
+    return next(
+        (e for e in snapshot.get("event", []) if e.get("ticket_id") == ticket_id and not e.get("deleted_at")),
+        None,
+    )
+
+
+def is_day_off(snapshot, day):
+    """True on a day without work: one without hours when work hours are on (Saturday and
+    Sunday when they are off), or one covered by a Holiday event."""
+    schedule = WH.schedule_of(snapshot)
+    if schedule and schedule.get("enabled"):
+        if not WH.day_plan(schedule, day):
+            return True
+    elif day.weekday() >= 5:
+        return True
+    for event in snapshot.get("event", []):
+        if event.get("event_type") == "holiday" and not event.get("archived") and event.get("date"):
+            if any(True for _ in event_occurrences(event, day, day)):
+                return True
+    return False
+
+
+def next_work_day(snapshot, day):
+    """The first work day after day (D-108); the day after when none comes within a month."""
+    day = date.fromisoformat(day) if isinstance(day, str) else day
+    for step in range(1, 32):
+        candidate = day + timedelta(days=step)
+        if not is_day_off(snapshot, candidate):
+            return candidate
+    return day + timedelta(days=1)
+
+
+def due_mark(ticket, today, next_day):
+    """ "overdue", "today", "next" (due on the next work day, or before it on a day off) or ""
+    for an unfinished ticket's deadline. today and next_day are ISO dates."""
+    due = ticket.get("due_date")
+    if not due or ticket.get("status") == "done":
+        return ""
+    if due < today:
+        return "overdue"
+    if due == today:
+        return "today"
+    return "next" if due <= next_day else ""
+
+
 def items_between(snapshot, start, end, include_deadlines=True):
     start = date.fromisoformat(start) if isinstance(start, str) else start
     end = date.fromisoformat(end) if isinstance(end, str) else end
     result = []
+    states = work_states(snapshot)
     for e in snapshot.get("event", []):
         if e.get("archived") or not e.get("date"):
             continue
@@ -81,12 +142,13 @@ def items_between(snapshot, start, end, include_deadlines=True):
                     "description": e.get("description", ""),
                     "location": e.get("location", ""),
                     "ticket_id": "",
+                    "state": states.get(e.get("ticket_id"), "") if not e.get("recurrence") else "",
                 }
             )
     tickets = {t["id"]: t for t in snapshot.get("ticket", []) if not t["archived"]}
     for b in snapshot.get("block", []):
         ticket = tickets.get(b["ticket_id"])
-        if ticket and start.isoformat() <= b["date"] <= end.isoformat():
+        if ticket and not b.get("archived") and start.isoformat() <= b["date"] <= end.isoformat():
             result.append(
                 {
                     "key": "block:" + b["id"],
@@ -135,6 +197,43 @@ def items_between(snapshot, start, end, include_deadlines=True):
     return sorted(
         result, key=lambda item: (item["date"], not item["all_day"], item["start_time"], item["title"])
     )
+
+
+def work_states(snapshot):
+    """{ticket id: state} for the tickets work events are (D-112): "booked" when the ticket is
+    Complete and has time on the timesheet, "ended" when it is Complete without any (it
+    completed itself when the event ended), "" otherwise."""
+    booked = {e["ticket_id"] for e in snapshot.get("entry", []) if not e.get("archived")}
+    states = {}
+    for t in snapshot.get("ticket", []):
+        if t.get("ticket_type") == D.EVENT_TICKET and t.get("status") == "done" and not t.get("deleted_at"):
+            states[t["id"]] = "booked" if t["id"] in booked else "ended"
+    return states
+
+
+def bookable_events(snapshot, now):
+    """Ended, timed, one-off work events whose time is not on the timesheet yet, oldest first:
+    the ones Book past events offers. now is a naive wall-clock time in the workspace zone."""
+    booked = {e["ticket_id"] for e in snapshot.get("entry", []) if not e.get("archived")}
+    tickets = {t["id"]: t for t in snapshot.get("ticket", [])}
+    found = []
+    for e in snapshot.get("event", []):
+        if (
+            e.get("archived")
+            or e.get("deleted_at")
+            or e.get("recurrence")
+            or e.get("event_type") not in D.TICKET_EVENT_TYPES
+            or not e.get("start_time")
+            or not e.get("end_time")
+        ):
+            continue
+        ticket = tickets.get(e.get("ticket_id"))
+        if ticket and (ticket.get("deleted_at") or ticket["id"] in booked):
+            continue
+        end = event_end(e)
+        if end and end <= now:
+            found.append(e)
+    return sorted(found, key=lambda e: (e["date"], e["start_time"]))
 
 
 def segments_for_day(items, day):
@@ -194,9 +293,13 @@ def overlap_lanes(items):
 
 
 def home_groups(snapshot, day):
-    tickets = [t for t in snapshot.get("ticket", []) if not t["archived"] and t["status"] != "done"]
     timer = next((x for x in snapshot.get("timer", []) if x["id"] == "active"), None)
     active = timer.get("ticket_id") if timer and (timer["start_at"] or timer["paused"]) else None
+    tickets = [
+        t
+        for t in snapshot.get("ticket", [])
+        if not t["archived"] and t["status"] != "done" and (not D.parked_event(t) or t["id"] == active)
+    ]
     groups = []
     seen = set()
 

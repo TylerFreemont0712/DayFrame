@@ -10,8 +10,9 @@ from ...core.preferences import valid_zone
 from ..views.agenda import Agenda
 from ..views.home import WeekStrip
 from ..views.calendar import WeekCalendar
+from .. import scenery
 from ..theme import app_icon, icon
-from ..widgets import button, column, combo, fit_combo_width, fit_text_width, label
+from ..widgets import Toast, button, column, combo, fit_combo_width, fit_text_width, label
 
 
 class ShellMixin:
@@ -28,20 +29,29 @@ class ShellMixin:
         mark.setAlignment(Qt.AlignCenter)
         rl.addWidget(mark)
         self.nav = {}
-        for page, glyph in (
+        pages = [
             ("Today", "home"),
             ("Projects", "layer-group"),
             ("Tickets", "ticket-alt"),
             ("Code", "code"),
+            ("Translate", "language"),
             ("Calendar", "calendar-alt"),
             ("Time", "clock"),
-        ):
+            ("Assistant", "robot"),
+            ("Knowledge", "brain"),
+        ]
+        if self.data["settings"]["receiptsEnabled"]:
+            pages.append(("Receipts", "receipt"))
+        elif self.page == "Receipts":
+            self.page = "Today"
+        for page, glyph in pages:
             b = button("", lambda checked=False, p=page: self.navigate(p), glyph)
             b.setCheckable(True)
             b.setFixedSize(34, 34)
             b.setIconSize(QSize(17, 17))
             b.setToolTip(page)
             b.setAccessibleName(page)
+            b.setProperty("glyph", glyph)
             self.nav[page] = b
             rl.addWidget(b)
         rl.addStretch()
@@ -50,6 +60,7 @@ class ShellMixin:
         b.setCheckable(True)
         b.setToolTip("Settings")
         b.setAccessibleName("Settings")
+        b.setProperty("glyph", "cog")
         self.nav["Settings"] = b
         rl.addWidget(b)
         layout.addWidget(rail)
@@ -84,6 +95,7 @@ class ShellMixin:
         self.sync_label = label("Local", "muted")
         self.sync_label.setMaximumWidth(100)
         tl.addWidget(self.sync_label)
+        self.build_bell(tl)
         tl.addWidget(button("Add", lambda: self.quick_add(), "plus", True))
         self.options = button("", None, "ellipsis-h")
         self.options.setAccessibleName("Options")
@@ -106,6 +118,7 @@ class ShellMixin:
         self.context.setMinimumWidth(140)
         self.context.setMaximumWidth(280)
         self.workspace, self.work_layout = column(margins=9, spacing=6)
+        self.workspace.setObjectName("workspace")
         self.workspace.setMinimumWidth(410)
         self.inspector, self.inspect_layout = column()
         self.inspector.setObjectName("ticketInspector")
@@ -143,6 +156,7 @@ class ShellMixin:
         self.today_total = label("Today 0m", "section")
         fit_text_width(self.today_total, "Today 10h 59m", 4, fixed=False)
         fl.addWidget(self.today_total)
+        self.build_clock_controls(fl)
         self.world_clock = label("", "worldClock")
         self.world_clock.setAccessibleName("World clocks")
         self.world_clock.setVisible(False)
@@ -169,11 +183,15 @@ class ShellMixin:
                 self.toast.deleteLater()
             except RuntimeError:
                 pass
-        self.toast = label("Ready", "muted")
+        self.toast = Toast()
         self.statusBar().setSizeGripEnabled(True)
         self.statusBar().addWidget(self.toast, 1)
         self.statusBar().show()
         self.setCentralWidget(outer)
+        # Themes with painted art (Ukiyo-e) dress the new shell; others leave it as it is.
+        self.scenery = scenery.dress(
+            self, outer, rail, top, footer, (team, self.search), mark, self.nav, washed=(self.workspace,)
+        )
 
     def scope_changed(self):
         if self.scope.currentData() == "team":
@@ -202,15 +220,20 @@ class ShellMixin:
     def tick(self):
         if not self.data or not hasattr(self, "timer_title"):
             return
+        self.collect_reviews()
         now = int(time.time() * 1000)
         t = next((t for t in self.data["timer"] if t["id"] == "active"), None)
         ticket = self.find_ticket(t["ticket_id"]) if t else None
         active = bool(t and (t["start_at"] or t["paused"]))
         self.timer_title.setText(
-            self.ticket_key(ticket) if ticket else "Unassigned" if active else "No timer"
+            self.ticket_key(ticket) if ticket else "General work" if active else "No timer"
         )
         self.timer_title.setToolTip(
-            ticket["title"] if ticket else "Start unassigned tracking with the play button"
+            ticket["title"]
+            if ticket
+            else "General work: describe it or assign it to tickets later on the Time page"
+            if active
+            else "Start General work with the play button"
         )
         ms = (
             t["session_ms"] + max(0, now - t["start_at"])
@@ -253,6 +276,7 @@ class ShellMixin:
             strip.update()
         for week in self.findChildren(WeekCalendar):
             week.canvas.update()
+        self.work_tick()
 
     def show_world_clocks(self):
         """Current time in each configured world-clock zone, refreshed by tick()."""
@@ -269,7 +293,7 @@ class ShellMixin:
             return
         kind = self.quick_type.currentData()
         projects = [p for p in self.data["project"] if not p["archived"]]
-        project_id = self.project_id or self.filter_project
+        project_id = self.project_id
         if kind == "ticket" and (not projects or (not project_id and len(projects) > 1)):
             if self.quick_add(kind, title=title, project_id=project_id):
                 self.quick_input.clear()

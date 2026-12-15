@@ -70,6 +70,24 @@ class HomeTests(unittest.TestCase):
         APP.sendEvent(widget, event)
         self.settle()
 
+    def test_double_clicking_a_ticket_title_opens_its_page(self):
+        ticket = self.ticket(due_date=self.today)
+        w = self.window()
+
+        def title():
+            return next(b for b in w.findChildren(QPushButton) if b.text() == "Ticket" and b.isVisible())
+
+        self.click(title(), title().rect().center(), QEvent.MouseButtonPress)
+        self.click(title(), title().rect().center())
+        self.assertEqual(w.page, "Today")
+        self.assertEqual(w.selected, ticket["id"])
+        # The click rebuilt the row; the double click arrives at the new title.
+        self.click(title(), title().rect().center(), QEvent.MouseButtonDblClick)
+        self.settle()
+        self.assertEqual(w.page, "Tickets")
+        self.assertEqual(w.tickets_view, "Details")
+        self.assertEqual(w.tickets_ticket, ticket["id"])
+
     def test_relative_dates_and_event_symbols(self):
         self.assertEqual(when_text("2026-11-10", "2026-11-10"), "Today")
         self.assertEqual(when_text("2026-11-11", "2026-11-10"), "Tomorrow")

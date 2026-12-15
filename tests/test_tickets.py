@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from dayframe.core import domain as D
 from dayframe.data import demo
-from dayframe.data.store import Store
+from dayframe.data.store import SCHEMA_VERSION, Store
 from dayframe.sync.client import Sync
 from dayframe.sync.hub import Hub
 
@@ -88,7 +88,9 @@ class TicketRecordTests(unittest.TestCase):
             db.execute("DELETE FROM schema_migrations WHERE version>5")
         self.s = Store(root)
         self.assertTrue(self.s.restore_session())
-        self.assertEqual(self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 6)
+        self.assertEqual(
+            self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], SCHEMA_VERSION
+        )
         self.assertEqual(self.s.read("ticket", t["id"])["created_at"], 0)
         self.s.command("post.save", {"ticket_id": t["id"], "body": "After migration"})
 
@@ -112,6 +114,64 @@ class TicketRecordTests(unittest.TestCase):
         self.assertTrue(base64.b64decode(image["data"]).startswith(b"\x89PNG"))
         with self.assertRaisesRegex(ValueError, "empty workspace"):
             self.s.command("demo.load")
+
+
+class CurrentViewRulesTests(unittest.TestCase):
+    def ticket(self, **fields):
+        base = {
+            "id": uuid.uuid4().hex,
+            "title": "Work",
+            "status": "inbox",
+            "priority": "medium",
+            "due_date": "",
+            "dependencies": [],
+            "checklist": [],
+            "estimate_min": 0,
+            "archived": 0,
+            "created_at": 1,
+            "details": {},
+            "ticket_type": "task",
+        }
+        return {**base, **fields}
+
+    def test_groups_put_each_open_ticket_in_one_place(self):
+        from dayframe.core import ticket_stats as S
+
+        today = "2026-12-08"
+        blocker = self.ticket(status="ready")
+        tickets = [
+            blocker,
+            self.ticket(status="doing", due_date="2026-12-01"),
+            self.ticket(status="review"),
+            self.ticket(status="inbox", dependencies=[blocker["id"]]),
+            self.ticket(status="inbox", ticket_type="email", details={"state": "waiting"}),
+            self.ticket(status="inbox", due_date="2026-12-15"),
+            self.ticket(status="inbox", priority="urgent"),
+            self.ticket(status="inbox", due_date="2027-03-01"),
+            self.ticket(status="done"),
+            self.ticket(status="ready", archived=1),
+        ]
+        timer = self.ticket(status="inbox", due_date="2027-05-05")
+        tickets.append(timer)
+        groups = S.current_groups(tickets, {t["id"]: t for t in tickets}, today, timer["id"])
+        self.assertEqual([len(groups[k]) for k, _, _ in S.CURRENT_GROUPS], [3, 1, 2, 2])
+        # The timer's ticket leads, then the most urgent.
+        self.assertEqual(groups["active"][0]["id"], timer["id"])
+        self.assertEqual(groups["active"][1]["due_date"], "2026-12-01")
+
+    def test_progress_prefers_lines_then_steps_then_time(self):
+        from dayframe.core import ticket_stats as S
+
+        job = self.ticket(ticket_type="translation", details={"segments": 40, "translated": 10})
+        self.assertEqual(S.progress(job, 0), (0.25, "10 / 40 lines translated"))
+        steps = self.ticket(checklist=[{"text": "a", "done": True}, {"text": "b", "done": False}])
+        self.assertEqual(S.progress(steps, 0), (0.5, "1 / 2 steps"))
+        self.assertEqual(S.next_step(steps), "b")
+        timed = self.ticket(estimate_min=60)
+        self.assertEqual(S.progress(timed, 30 * 60000)[0], 0.5)
+        self.assertEqual(S.progress(self.ticket(), 0), (None, ""))
+        self.assertEqual(S.due_text("2026-12-06", "2026-12-08"), ("overdue", "2 days overdue"))
+        self.assertEqual(S.due_text("2026-12-08", "2026-12-08"), ("today", "Due today"))
 
 
 class DiscussionSyncTests(unittest.TestCase):
@@ -185,7 +245,19 @@ class TicketsUiTests(unittest.TestCase):
         from dayframe.ui.views.charts import BarList, ColumnChart
 
         self.assertEqual(
-            list(self.w.nav), ["Today", "Projects", "Tickets", "Code", "Calendar", "Time", "Settings"]
+            list(self.w.nav),
+            [
+                "Today",
+                "Projects",
+                "Tickets",
+                "Code",
+                "Translate",
+                "Calendar",
+                "Time",
+                "Assistant",
+                "Knowledge",
+                "Settings",
+            ],
         )
         self.w.navigate("Tickets")
         self.settle()
@@ -219,6 +291,71 @@ class TicketsUiTests(unittest.TestCase):
         self.w.ticket_table.cellDoubleClicked.emit(0, 0)
         self.settle()
         self.assertEqual((self.w.tickets_view, self.w.tickets_ticket), ("Details", first))
+
+    def test_double_clicking_a_chart_lists_the_tickets_behind_it(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+        from dayframe.core import ticket_stats as S
+        from dayframe.ui.views.charts import BarList, ColumnChart
+
+        self.w.navigate("Tickets")
+        self.w.change_tickets_view("Overview")
+        self.settle()
+        charts = self.w.workspace.findChildren(BarList)
+        stages = charts[0]  # Open by stage: the first bar list on the overview
+        row = next(i for i, (_, count) in enumerate(stages.rows) if count)
+        # A double-click on the bar itself, not a direct signal.
+        QTest.mouseDClick(stages, Qt.LeftButton, Qt.NoModifier, QPoint(20, row * BarList.ROW + 4))
+        self.settle()
+        self.assertEqual(self.w.tickets_view, "Overview")
+        expected = {
+            t["id"] for t in self.s.list("ticket") if not t["archived"] and t["status"] == S.OPEN_STAGES[row]
+        }
+        table = self.w.ticket_table
+        shown = {table.item(r, 0).data(Qt.UserRole) for r in range(table.rowCount())}
+        self.assertTrue(expected)
+        self.assertEqual(shown, expected)
+        self.assertIn("Stage:", self.w.tickets_drill["caption"])
+        # The completed-per-day chart lists the tickets finished that day.
+        completed = self.w.workspace.findChildren(ColumnChart)[0]
+        slot = next(i for i, value in enumerate(completed.series[0][1]) if value)
+        spec = ("completed_day", completed.slots[slot])
+        completed.activated.emit(slot, 0)
+        self.settle()
+        self.assertEqual(self.w.tickets_drill["spec"], spec)
+        self.assertEqual(self.w.ticket_table.rowCount(), completed.series[0][1][slot])
+        self.w.clear_chart_tickets()
+        self.settle()
+        self.assertIsNone(self.w.tickets_drill)
+
+    def test_current_view_lists_work_with_actions(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from dayframe.ui.views.current import CurrentRow
+
+        self.w.navigate("Tickets")
+        self.w.change_tickets_view("Current")
+        self.settle()
+        rows = self.w.workspace.findChildren(CurrentRow)
+        self.assertTrue(rows)
+        first = rows[0]
+        QTest.mouseClick(first, Qt.LeftButton)
+        self.settle()
+        self.assertEqual(self.w.selected, first.ticket["id"])
+        self.assertTrue(self.w.inspector.isVisible())
+        before = first.ticket["status"]
+        first.advance()
+        self.settle()
+        after = self.s.read("ticket", first.ticket["id"])["status"]
+        self.assertEqual(D.STATUSES.index(after), D.STATUSES.index(before) + 1)
+        self.w.undo()
+        self.assertEqual(self.s.read("ticket", first.ticket["id"])["status"], before)
+        self.settle()
+        row = self.w.workspace.findChildren(CurrentRow)[0]
+        ticket_id = row.ticket["id"]
+        QTest.mouseDClick(row, Qt.LeftButton)
+        self.settle()
+        self.assertEqual((self.w.tickets_view, self.w.tickets_ticket), ("Details", ticket_id))
 
     def test_activity_header_counts_time_sessions(self):
         from PySide6.QtWidgets import QLabel

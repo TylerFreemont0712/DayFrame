@@ -139,6 +139,27 @@ class Sync:
         )
         return self.connect(p)
 
+    def _with_part_data(self, rows, actor):
+        """(row, patch) for each queued change, with a file part's data read from file_parts.
+
+        The outbox names a file part without its data (see Store._save). A part removed before
+        it was sent has nothing left to send, so its queued row is dropped.
+        """
+        s = self.store
+        result = []
+        for row in rows:
+            patch = json.loads(row["patch"])
+            if row["kind"] == "file_part" and "data" not in patch:
+                part = s.db.execute(
+                    "SELECT data FROM file_parts WHERE account_id=? AND id=?", (actor, row["entity_id"])
+                ).fetchone()
+                if not part:
+                    s.db.execute("DELETE FROM outbox WHERE operation_id=?", (row["operation_id"],))
+                    continue
+                patch["data"] = part[0]
+            result.append((row, patch))
+        return result
+
     def run(self, force=False):
         if not self.store.account or not self.guard.acquire(blocking=False):
             return self.state
@@ -157,16 +178,19 @@ class Sync:
                         "SELECT * FROM outbox WHERE account_id=? AND status='pending' ORDER BY seq LIMIT 100",
                         (actor,),
                     ).fetchall()
+                    if not rows:
+                        break
+                    rows = self._with_part_data(rows, actor)
                 if not rows:
-                    break
+                    continue
                 operations, selected, size = [], [], 0
-                for row in rows:
+                for row, patch in rows:
                     op = {
                         "id": row["operation_id"],
                         "kind": row["kind"],
                         "entity_id": row["entity_id"],
                         "base": json.loads(row["base"]),
-                        "patch": json.loads(row["patch"]),
+                        "patch": patch,
                     }
                     length = len(json.dumps(op).encode())
                     if operations and size + length > 460000:

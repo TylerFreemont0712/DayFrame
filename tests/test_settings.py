@@ -61,11 +61,63 @@ class SettingsTests(unittest.TestCase):
         QTest.mouseClick(control, Qt.LeftButton)
         APP.processEvents()
 
+    def test_assistant_web_access_is_set_on_integrations(self):
+        from dayframe.integrations import web as WEB
+
+        self.section("integrations")
+        fields = self.settings.fields
+        self.assertTrue(fields["aiWeb"].isChecked())
+        self.assertEqual(fields["aiSearchEngine"].currentData(), "auto")
+        fields["aiWeb"].setChecked(False)
+        fields["aiSearchEngine"].setCurrentIndex(fields["aiSearchEngine"].findData("searxng"))
+        fields["aiSearchUrl"].setText("http://192.168.1.5:8888")
+        fields["aiSearchKey"].setText("made-up-key")
+        saved = []
+        # Never the real keyring: the key goes to a stand-in.
+        with patch.object(WEB, "save_search_key", lambda account, key: saved.append(key) or True):
+            self.click("Apply web settings")
+        self.assertEqual(saved, ["made-up-key"])
+        settings = self.store.settings()
+        self.assertEqual(
+            (settings["aiWeb"], settings["aiSearchEngine"], settings["aiSearchUrl"]),
+            (False, "searxng", "http://192.168.1.5:8888"),
+        )
+        self.assertNotIn("made-up-key", str(settings))
+
+    def test_assistant_skills_are_set_on_integrations(self):
+        from dayframe.ui.views import settings_panel as SP
+
+        def names():
+            return self.settings.pages.currentWidget().findChild(QLabel, "aiSkillNames").text()
+
+        self.section("integrations")
+        self.assertIn("knowledge-notes", names())
+        self.assertIn("presentations", names())
+        folder = (Path(self.store.root) / "skills").resolve()
+        opened = []
+        with patch.object(
+            SP.QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True
+        ):
+            self.click("Open skills folder")
+        self.assertEqual(Path(opened[0]), folder)
+        self.assertTrue(folder.is_dir())
+        (folder / "house-style").mkdir()
+        (folder / "house-style" / "SKILL.md").write_text(
+            "---\nname: house-style\ndescription: How we write memos.\n---\nShort sentences.",
+            encoding="utf-8",
+        )
+        self.assertTrue(self.settings.fields["aiSkills"].isChecked())
+        self.settings.fields["aiSkills"].setChecked(False)
+        self.click("Apply skills settings")
+        self.assertFalse(self.store.settings()["aiSkills"])
+        # Saving rebuilds the page, which looks for skills again.
+        self.assertIn("house-style (yours)", names())
+
     def test_categories_show_one_page_keep_entries_and_support_keyboard(self):
         nav = self.settings.navigation
         self.assertEqual(
             [nav.item(i).text() for i in range(nav.count())],
-            ["View", "Theme", "Local data", "Sync", "Account"],
+            ["View", "Theme", "Local data", "Sync", "Integrations", "Account"],
         )
         for i in range(nav.count() - 1):
             self.assertLess(

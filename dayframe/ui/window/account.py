@@ -102,6 +102,7 @@ class AccountMixin:
         if self.width() > screen.width() or self.height() > screen.height():
             self.resize(min(1280, screen.width() - 40), min(800, screen.height() - 60))
         self.refresh()
+        self.start_notifications()
 
     def import_database(self):
         file, _ = QFileDialog.getOpenFileName(
@@ -172,11 +173,23 @@ class AccountMixin:
         if self.jobs:
             self.toast.setText("Wait for the current operation before logging out.")
             return
+        self.keep_unfinished_answer("logout")
+        self.close_knowledge()
         try:
             self.store.logout()
         except Exception as exc:
             error(self, exc)
             return
+        self.stop_notifications()
+        self.reset_assistant()
+        self.reset_translate()
+        self.knowledge_open = ""
+        self.knowledge_query = ""
+        self.knowledge_tag = ""
+        self.knowledge_history = []
+        self.knowledge_mode = ""
+        self._summary_queue = []
+        self._review_checked = 0.0
         self.sync.token = None
         self.selected = None
         self.search_text = ""

@@ -1,0 +1,217 @@
+# LocForge starter library: system messages (translation-memory pack).
+# Columns: ja <TAB> en. Whole-line matches only; every line is generic game wording.
+
+# ---- saving and loading
+セーブしますか？	Save your progress?
+ここでセーブしますか？	Save here?
+セーブしました。	Game saved.
+セーブしました	Game saved.
+セーブが完了しました。	Save complete.
+セーブに失敗しました。	Failed to save.
+ロードしますか？	Load this save?
+ロードしました。	Game loaded.
+ロードに失敗しました。	Failed to load.
+データを上書きしますか？	Overwrite this data?
+このデータに上書きしますか？	Overwrite this save data?
+上書きしてもよろしいですか？	Are you sure you want to overwrite?
+セーブデータがありません。	No save data.
+セーブデータが見つかりません。	No save data found.
+セーブデータが破損しています。	The save data is corrupted.
+このデータを削除しますか？	Delete this data?
+削除してもよろしいですか？	Are you sure you want to delete this?
+削除しました。	Deleted.
+オートセーブ中です。電源を切らないでください。	Autosaving. Do not turn off the power.
+セーブ中です。電源を切らないでください。	Saving. Do not turn off the power.
+このアイコンが表示されている間は電源を切らないでください。	Do not turn off the power while this icon is displayed.
+セーブするスロットを選んでください。	Choose a slot to save to.
+ロードするデータを選んでください。	Choose data to load.
+チェックポイントに到達しました。	Checkpoint reached.
+
+# ---- confirmations
+本当によろしいですか？	Are you sure?
+よろしいですか？	Is this OK?
+これでよろしいですか？	Is this OK?
+ゲームを終了しますか？	Quit the game?
+ゲームを終了してもよろしいですか？	Are you sure you want to quit the game?
+タイトル画面に戻りますか？	Return to the title screen?
+タイトルに戻りますか？	Return to the title screen?
+保存されていない進行状況は失われます。	Any unsaved progress will be lost.
+セーブされていないデータは失われます。	Unsaved data will be lost.
+設定を保存しますか？	Save your settings?
+設定を保存しました。	Settings saved.
+設定を初期化しますか？	Reset settings to default?
+変更を保存しますか？	Save changes?
+変更が保存されていません。	You have unsaved changes.
+再試行しますか？	Try again?
+再接続しますか？	Reconnect?
+コンティニューしますか？	Continue?
+この先、戻ってこられません。よろしいですか？	You won't be able to come back. Is that OK?
+この先に進むと戻れません。	Once you proceed, you can't come back.
+これより先はネタバレを含みます。	Spoilers ahead.
+
+# ---- errors and connectivity
+接続エラー	Connection Error
+通信エラー	Communication Error
+通信エラーが発生しました。	A communication error occurred.
+サーバーに接続できませんでした。	Could not connect to the server.
+ネットワークに接続されていません。	Not connected to the network.
+通信に失敗しました。	Communication failed.
+タイトル画面に戻ります。	Returning to the title screen.
+エラーが発生しました。	An error has occurred.
+予期しないエラーが発生しました。	An unexpected error has occurred.
+メンテナンス中です。	Under maintenance.
+アップデートがあります。	An update is available.
+最新のバージョンにアップデートしてください。	Please update to the latest version.
+ダウンロード中…	Downloading...
+ダウンロードが完了しました。	Download complete.
+インストール中…	Installing...
+データを確認しています…	Checking data...
+コントローラーが切断されました。	Controller disconnected.
+コントローラーを接続してください。	Please connect a controller.
+ストレージの空き容量が不足しています。	There is not enough free storage space.
+空き容量が足りません。	Not enough free space.
+
+# ---- input and selection
+入力してください。	Please enter text.
+名前を入力してください。	Please enter a name.
+名前を決めてください。	Choose a name.
+この名前でよろしいですか？	Is this name OK?
+この名前は使用できません。	This name cannot be used.
+文字数が多すぎます。	Too many characters.
+対象を選んでください。	Select a target.
+ターゲットを選択してください。	Select a target.
+アイテムを選んでください。	Select an item.
+キャラクターを選択してください。	Select a character.
+スキルを選んでください。	Select a skill.
+行動を選んでください。	Choose an action.
+難易度を選択してください。	Select a difficulty.
+言語を選択してください。	Select a language.
+スロットを選んでください。	Select a slot.
+ファイルを選んでください。	Select a file.
+誰に使いますか？	Use it on whom?
+誰が装備しますか？	Who will equip it?
+誰に渡しますか？	Give it to whom?
+
+# ---- shop and inventory
+購入しますか？	Buy this?
+購入しました。	Purchase complete.
+売却しますか？	Sell this?
+売却しました。	Sold.
+いくつ買いますか？	How many would you like to buy?
+いくつ売りますか？	How many would you like to sell?
+いくつ捨てますか？	How many would you like to discard?
+本当に捨てますか？	Really discard this?
+捨てました。	Discarded.
+装備しました。	Equipped.
+装備を外しました。	Unequipped.
+装備できません。	Can't equip.
+このアイテムは使えません。	This item can't be used.
+ここでは使えません。	You can't use that here.
+今は使えません。	You can't use that right now.
+お金が足りません。	You don't have enough money.
+所持金が足りません。	You don't have enough money.
+ゴールドが足りません。	Not enough gold.
+MPが足りない！	Not enough MP!
+MPが足りません。	Not enough MP.
+SPが足りません。	Not enough SP.
+これ以上持てません。	You can't carry any more.
+アイテムがいっぱいです。	Your inventory is full.
+持ち物がいっぱいです。	Your inventory is full.
+素材が足りません。	Not enough materials.
+強化に成功しました！	Upgrade successful!
+強化に失敗しました…	Upgrade failed...
+合成に成功しました！	Synthesis successful!
+これ以上強化できません。	This can't be upgraded any further.
+最大レベルに達しました。	Maximum level reached.
+すでに所持しています。	You already have this.
+条件を満たしていません。	Requirements not met.
+レベルが足りません。	Your level is too low.
+
+# ---- field
+宝箱を開けた！	Opened the treasure chest!
+宝箱は空っぽだった。	The treasure chest was empty.
+中は空っぽだ。	It's empty.
+何もない。	There's nothing here.
+特に何もない。	Nothing in particular.
+何かを見つけた！	You found something!
+何も見つからなかった。	Found nothing.
+しかし何も見つからなかった。	But nothing was found.
+鍵がかかっている。	It's locked.
+扉に鍵がかかっている。	The door is locked.
+鍵が必要だ。	You need a key.
+鍵が開いた！	It unlocked!
+扉が開いた。	The door opened.
+扉は開かない。	The door won't open.
+ここには入れない。	You can't go in here.
+先には進めないようだ。	It seems you can't go any further.
+ここから先は危険だ。	It's dangerous beyond this point.
+ファストトラベルしますか？	Fast travel here?
+ここでは休めない。	You can't rest here.
+休憩しますか？	Take a rest?
+宿屋に泊まりますか？	Would you like to stay at the inn?
+HPが全回復した！	HP fully restored!
+HPとMPが全回復した！	HP and MP fully restored!
+全回復した！	Fully recovered!
+状態異常が回復した。	Status ailments cured.
+毒が消えた。	The poison wore off.
+スタミナが足りません。	Not enough stamina.
+スタミナが回復しました。	Stamina restored.
+
+# ---- battle
+敵が現れた！	Enemies appeared!
+戦闘開始！	Battle start!
+先制攻撃！	Preemptive strike!
+不意打ちだ！	Ambushed!
+会心の一撃！	Critical hit!
+クリティカル！	Critical!
+ミス！	Miss!
+攻撃が外れた！	The attack missed!
+効果がなかった！	It had no effect!
+弱点を突いた！	Hit a weakness!
+効いていないようだ…	It doesn't seem to be working...
+しかし何も起こらなかった。	But nothing happened.
+何も起こらなかった。	Nothing happened.
+逃げられない！	Can't escape!
+この戦闘からは逃げられない！	You can't escape from this battle!
+うまく逃げ切れた！	Got away safely!
+逃げ出した！	You ran away!
+敵を倒した！	Enemy defeated!
+敵を全滅させた！	All enemies defeated!
+勝利！	Victory!
+戦闘に勝利した！	You won the battle!
+敗北…	Defeat...
+全滅した…	Your party was wiped out...
+レベルアップ！	Level Up!
+レベルが上がった！	Level up!
+仲間が加わった！	A new ally joined!
+仲間になった！	Joined the party!
+
+# ---- progress and rewards
+新しいスキルを習得しました！	New skill learned!
+新しいアイテムを入手しました！	New item obtained!
+新しいエリアが解放されました！	New area unlocked!
+新しいクエストが追加されました。	New quest added.
+クエストを受注しました。	Quest accepted.
+クエストクリア！	Quest Complete!
+クエスト失敗…	Quest Failed...
+ミッションクリア！	Mission Complete!
+ミッション失敗	Mission Failed
+ステージクリア！	Stage Clear!
+実績を解除しました	Achievement unlocked
+トロフィーを獲得しました	Trophy earned
+新記録！	New record!
+ハイスコア更新！	New high score!
+自己ベスト更新！	New personal best!
+タイムアップ！	Time's up!
+よーい、スタート！	Ready... Go!
+スタート！	Start!
+ゴール！	Goal!
+フィニッシュ！	Finish!
+準備はいいですか？	Are you ready?
+すでに受け取り済みです。	Already claimed.
+報酬を受け取りました。	Reward claimed.
+プレゼントを受け取りました。	Gift received.
+受け取れるプレゼントはありません。	There are no gifts to claim.
+新しいお知らせがあります。	You have new announcements.
+期間限定イベント開催中！	Limited-time event now live!
+本日のログインボーナス	Today's Login Bonus

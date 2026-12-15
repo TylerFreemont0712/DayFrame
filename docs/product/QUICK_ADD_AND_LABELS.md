@@ -32,6 +32,7 @@ Quick Add and the ticket inspector use the same chip editor. Enter, a comma or t
 | improvement | Purple |
 | documentation | Blue |
 | maintenance | Amber |
+| meeting | Blue, like the Meeting event type |
 
 Custom names have a stable muted color derived from their name. Saved custom labels are discovered from this account's tickets and offered in later editors. Cancelling an unsaved ticket does not create global label records. There is no separate label-management database or per-label custom-color editor in this release.
 

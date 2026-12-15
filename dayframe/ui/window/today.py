@@ -4,13 +4,26 @@ from __future__ import annotations
 import time
 from datetime import date, timedelta
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QSizePolicy, QSplitter, QTabWidget
+from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QSizePolicy, QTabWidget
 from ...core import domain as D, planning as P
+from ..project_filter import ProjectFilterButton
 from ..status import status_label
 from ..theme import CURRENT as C, icon
 from ..views.agenda import Agenda
 from ..views.home import CountdownTiles, StatChip, WeekStrip, event_icon, time_text, tooltip, when_text
-from ..widgets import button, column, ElidingLabel, fit_text_width, label, panel, row, scroll
+from ..widgets import (
+    background_window,
+    button,
+    column,
+    DoubleClickButton,
+    ElidingLabel,
+    fit_text_width,
+    fixed_row,
+    label,
+    panel,
+    row,
+    scroll,
+)
 
 
 class TodayPage:
@@ -28,7 +41,9 @@ class TodayPage:
         check.clicked.connect(lambda checked: self.complete_ticket(t, checked))
         l.addWidget(check)
         l.addWidget(status_label(t["status"]))
-        title = button(t["title"], lambda: self.select_ticket(t["id"]))
+        title = DoubleClickButton(
+            t["title"], lambda: self.select_ticket(t["id"]), lambda: self.open_ticket_details(t["id"])
+        )
         title.setObjectName("rowTitle")
         title.setMinimumWidth(65)
         title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -93,37 +108,44 @@ class TodayPage:
         plan, pl = column(spacing=6)
         self.home_week(pl, today, day)
         timeline = self.home_timeline(today, day)
-        if mode == "wide":
-            lower = QSplitter(Qt.Horizontal)
-            lower.setHandleWidth(2)
-            lower.addWidget(timeline)
-            side = scroll(coming)
-            side.setMinimumWidth(250)
-            coming.setContentsMargins(8, 0, 0, 0)
-            lower.addWidget(side)
-            lower.setStretchFactor(0, 3)
-            lower.setStretchFactor(1, 2)
-            lower.setSizes([400, 320])
-            pl.addWidget(lower, 1)
-        elif mode == "medium":
-            # Not enough width for three columns: the timeline shares its place with Coming up.
-            pl.addWidget(
-                self.home_tabs("home_plan_tab", (("Day Agenda", timeline), ("Coming up", scroll(coming)))), 1
-            )
-        else:
+        # Each block is one background window in fixed proportions (no dividers to drag), so the
+        # margins and sizes stay as the page sets them.
+        if mode == "narrow":
             pl.addWidget(timeline, 1)
-            pages = (("Tasks", scroll(tasks)), ("Week", plan), ("Coming up", scroll(coming)))
+            pages = (
+                ("Tasks", background_window(scroll(tasks))),
+                ("Week", background_window(plan)),
+                ("Coming up", background_window(scroll(coming))),
+            )
             self.work_layout.addWidget(self.home_tabs("home_page_tab", pages), 1)
             return
-        split = QSplitter(Qt.Horizontal)
-        split.setHandleWidth(2)
-        split.addWidget(scroll(tasks))
-        plan.setContentsMargins(8, 0, 0, 0)
-        plan.setMinimumWidth(430)
-        split.addWidget(plan)
-        split.setStretchFactor(0, 2)
-        split.setStretchFactor(1, 3)
-        split.setSizes([470, 740] if mode == "wide" else [430, 480])
+        # The week strip is its own window above the timeline and Coming up.
+        week = background_window(plan)
+        right, rl = column(spacing=8)
+        right.setMinimumWidth(430)
+        if mode == "wide":
+            # Timeline and Coming up side by side under the week.
+            side = background_window(scroll(coming))
+            side.setMinimumWidth(250)
+            rl.addWidget(week)
+            rl.addWidget(fixed_row((background_window(timeline), 3), (side, 2)), 1)
+        else:
+            # Not enough width for three columns: the timeline shares its place with Coming up.
+            rl.addWidget(week)
+            rl.addWidget(
+                self.home_tabs(
+                    "home_plan_tab",
+                    (
+                        ("Day Agenda", background_window(timeline)),
+                        ("Coming up", background_window(scroll(coming))),
+                    ),
+                ),
+                1,
+            )
+        # A task row needs about 430 px at the largest text size; the window's margins sit outside that.
+        tasks_window = background_window(scroll(tasks))
+        tasks_window.setMinimumWidth(450)
+        split = fixed_row((tasks_window, 2), (right, 3))
         self.work_layout.addWidget(split, 1)
 
     def home_tabs(self, name, pages):
@@ -151,7 +173,7 @@ class TodayPage:
         line.layout().setStretch(1, 1)
         fl.addWidget(line)
         self.home_focus_update()
-        tickets = [t for t in self.data["ticket"] if not t["archived"]]
+        tickets = self.shown_tickets(t for t in self.data["ticket"] if not t["archived"])
         open_ = [t for t in tickets if t["status"] != "done"]
         start, end = D.day_bounds(today, self.data["settings"]["timezone"])
         figures = [
@@ -188,7 +210,7 @@ class TodayPage:
         if running:
             ms += max(0, int(time.time() * 1000) - timer["start_at"])
         self.home_focus_title.setText(
-            ticket["title"] if ticket and active else "Unassigned session" if active else "Start a timer"
+            ticket["title"] if ticket and active else "General work" if active else "Start a timer"
         )
         self.home_focus_title.setToolTip(ticket["title"] if ticket else "Open time tracking")
         self.home_focus_clock.setText(D.duration(ms))
@@ -203,7 +225,13 @@ class TodayPage:
             self.navigate("Tickets")
 
     def home_tasks(self, layout, today):
-        for title, group in P.home_groups(self.data, today):
+        # Projects hidden from All projects stay off Home's lists too (Projects shown).
+        hidden = self.hidden_projects()
+        data = self.shown_data()
+        if hidden:
+            count = "%d project%s hidden" % (len(hidden), "" if len(hidden) == 1 else "s")
+            layout.addWidget(row(label(count, "muted"), None, ProjectFilterButton(self)))
+        for title, group in P.home_groups(data, today):
             if not group and title in (D.STATUS_NAMES["ready"], "Recent tickets"):
                 continue
             layout.addWidget(row(label(title, "section"), label(str(len(group)), "count"), None))

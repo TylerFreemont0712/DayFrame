@@ -23,7 +23,7 @@ if (!(Test-Path -LiteralPath $python)) {
     & powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup-windows.ps1
     if ($LASTEXITCODE -ne 0) { throw 'Setup failed; see the messages above.' }
 }
-& $python -c 'import PySide6, qtawesome, keyring, cryptography, tzdata' 2>$null
+& $python -c 'import PySide6, qtawesome, keyring, cryptography, tzdata, pypdf' 2>$null
 if ($LASTEXITCODE -ne 0) {
     Write-Host 'Installing missing dependencies...'
     & $python -m pip install -r requirements.txt

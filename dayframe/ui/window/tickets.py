@@ -22,8 +22,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMenu,
     QPlainTextEdit,
     QProgressBar,
@@ -34,15 +32,32 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from ...core import domain as D
+from ...core import reminders as R
 from ...core import ticket_stats as S
+from ...core import workcodes as WC
 from ..code_dialogs import confirm
+from ..project_filter import ProjectFilterButton
 from ..status import add_status_icons, status_icon
-from ..theme import CURRENT as C, icon
+from ..theme import CURRENT as C, due_color, icon
 from ..ticket_editor import TicketEditor
 from ..views.charts import BarList, ColumnChart, stat_tile
+from ..views.current import CurrentRow
+from ..views.files import FileList
 from ..views.kanban import project_color
 from ..views.ticket_thread import MarkdownView, PasteEdit, Thumb, avatar, pending_thumb, prepare_image
-from ..widgets import ElidingLabel, button, column, combo, error, label, panel, row, scroll
+from ..widgets import (
+    ElidingLabel,
+    background_window,
+    button,
+    column,
+    combo,
+    counted_list,
+    error,
+    label,
+    panel,
+    row,
+    scroll,
+)
 
 TICKET_COLUMNS = (
     "Ticket",
@@ -118,6 +133,9 @@ class TicketsPage:
             self.tickets_status = "any"
             self.tickets_priority = "any"
             self.tickets_search = ""
+            # A chart mark's tickets, listed under the charts (double-click on a chart).
+            self.tickets_drill = None
+            self.tickets_drill_scroll = False
             self.tickets_sort = (-1, Qt.AscendingOrder)
             self.ticket_editing = False
             self.ticket_editor = None
@@ -145,79 +163,86 @@ class TicketsPage:
         l.addWidget(
             row(label("TICKETS", "section"), None, button("", self.toggle_context, "angle-double-left"))
         )
-        for view, glyph in (("Overview", "chart-bar"), ("Details", "file-alt")):
+        for view, glyph in (
+            ("Overview", "chart-bar"),
+            ("Current", "tasks"),
+            ("Details", "file-alt"),
+            ("Trash", "trash-alt"),
+        ):
             b = button(view, lambda checked=False, v=view: self.change_tickets_view(v), glyph)
             b.setCheckable(True)
             b.setChecked(self.tickets_view == view)
             l.addWidget(b)
         l.addWidget(label("VIEWS", "muted"))
-        views = QListWidget()
-        views.setObjectName("projectTree")
-        views.setAccessibleName("Ticket views")
         tickets = [t for t in self.data["ticket"] if not t["archived"]]
+        hidden = self.hidden_projects()
+        counted = self.shown_tickets(tickets) if not self.tickets_project else tickets
         by_id = {t["id"]: t for t in self.data["ticket"]}
         today = D.day_key(self.data["settings"]["timezone"])
         week_start = D.day_bounds(S.P.sunday(today).isoformat(), self.data["settings"]["timezone"])[0]
-        for key, title in S.QUICK_VIEWS:
-            count = len(S.quick_filter(key, tickets, by_id, today, week_start))
-            item = QListWidgetItem(title + "   " + str(count))
-            item.setData(Qt.UserRole, key)
-            views.addItem(item)
-            if key == self.tickets_quick:
-                item.setSelected(True)
-                views.setCurrentItem(item)
+        views = counted_list(
+            [
+                (key, title, len(S.quick_filter(key, counted, by_id, today, week_start)))
+                for key, title in S.QUICK_VIEWS
+            ],
+            self.tickets_quick,
+            "Ticket views",
+        )
         views.itemClicked.connect(lambda item: self.choose_tickets_view(item.data(Qt.UserRole)))
-        views.setMaximumHeight(len(S.QUICK_VIEWS) * 26 + 8)
         l.addWidget(views)
         l.addWidget(label("PROJECTS", "muted"))
-        projects = QListWidget()
-        projects.setObjectName("projectTree")
-        projects.setAccessibleName("Filter by project")
-        everything = QListWidgetItem(icon("layer-group"), "All projects")
-        everything.setData(Qt.UserRole, None)
-        projects.addItem(everything)
+        entries = [(None, "All projects", None, icon("layer-group"))]
         for p in self.data["project"]:
             if p["archived"]:
                 continue
             count = sum(t["project_id"] == p["id"] and t["status"] != "done" for t in tickets)
-            item = QListWidgetItem(
-                icon("folder", project_color(p["id"]).name()), p["name"] + "   " + str(count)
-            )
-            item.setData(Qt.UserRole, p["id"])
-            projects.addItem(item)
-        for i in range(projects.count()):
-            if projects.item(i).data(Qt.UserRole) == self.tickets_project:
-                projects.setCurrentRow(i)
+            # A hidden project keeps its row, so its tickets are one click away (Projects shown).
+            mark = icon("eye-slash") if p["id"] in hidden else icon("folder", project_color(p["id"]).name())
+            entries.append((p["id"], p["name"], count, mark))
+        projects = counted_list(entries, self.tickets_project, "Filter by project", grow=True)
+        for index in range(projects.count()):
+            item = projects.item(index)
+            if item.data(Qt.UserRole) in hidden:
+                item.setToolTip("Hidden from All projects · click to show its tickets")
         projects.itemClicked.connect(lambda item: self.choose_tickets_project(item.data(Qt.UserRole)))
         l.addWidget(projects, 1)
+        l.addWidget(ProjectFilterButton(self))
 
     def change_tickets_view(self, view):
         if self.tickets_view != view and self.leave_editor():
             self.tickets_view = view
+            self.tickets_drill = None
             self.ticket_editing = False
             QTimer.singleShot(0, self.refresh_page)
 
     def choose_tickets_view(self, key):
         if self.leave_editor():
             self.tickets_quick = key
-            self.tickets_view = "Overview"
+            self.tickets_drill = None
+            if self.tickets_view == "Details":
+                self.tickets_view = "Overview"
             QTimer.singleShot(0, self.refresh_page)
 
     def choose_tickets_project(self, project_id):
         if self.leave_editor():
             self.tickets_project = project_id
-            self.tickets_view = "Overview"
+            self.tickets_drill = None
+            if self.tickets_view == "Details":
+                self.tickets_view = "Overview"
             QTimer.singleShot(0, self.refresh_page)
 
     def show_tickets(self):
         self.tickets_state()
-        views = ["Overview", "Details"]
+        views = ["Overview", "Current", "Details", "Trash"]
         tabs = QTabBar()
         tabs.setExpanding(False)
         for view in views:
             tabs.addTab(view)
         tabs.setCurrentIndex(views.index(self.tickets_view))
         tabs.currentChanged.connect(lambda index: self.change_tickets_view(views[index]))
+        self.page_header.layout().addWidget(
+            button("From template…", lambda: self.new_from_template(self.tickets_project), "clone")
+        )
         self.page_header.layout().addWidget(
             button("New ticket", lambda: self.quick_add("ticket"), "plus", True)
         )
@@ -230,10 +255,88 @@ class TicketsPage:
             self.work_layout.addWidget(empty)
             self.work_layout.addStretch()
             return
-        if self.tickets_view == "Details":
+        if self.tickets_view == "Trash":
+            self.work_layout.addWidget(self.trash_view(), 1)
+        elif self.tickets_view == "Details":
             self.tickets_details()
+        elif self.tickets_view == "Current":
+            self.tickets_current()
         else:
             self.tickets_overview()
+
+    # Current ----------------------------------------------------------------------------------
+
+    def tickets_current(self):
+        """The tickets being worked on, in review, waiting and up next, with their progress."""
+        zone = self.data["settings"]["timezone"]
+        today = D.day_key(zone)
+        by_id = {t["id"]: t for t in self.data["ticket"]}
+        timer = next((x for x in self.data["timer"] if x["id"] == "active"), None)
+        running = timer["ticket_id"] if timer and timer["start_at"] else ""
+        # Event tickets show only while someone works on them (D-110).
+        tickets = [
+            t
+            for t in self.data["ticket"]
+            if not t["archived"] and (not D.parked_event(t) or t["id"] == running)
+        ]
+        if self.tickets_project:
+            tickets = [t for t in tickets if t["project_id"] == self.tickets_project]
+        else:
+            tickets = self.shown_tickets(tickets, keep=running)
+        if self.tickets_search:
+            needle = self.tickets_search.casefold()
+            tickets = [t for t in tickets if needle in self.ticket_haystack(t)]
+        groups = S.current_groups(tickets, by_id, today, running)
+        page, pl = column(spacing=8)
+        search = QLineEdit(self.tickets_search)
+        search.setPlaceholderText("Filter by key, title, label or description")
+        search.setAccessibleName("Filter current tickets")
+        search.setClearButtonEnabled(True)
+        search.setMaximumWidth(320)
+
+        def apply(text):
+            self.tickets_search = text
+            QTimer.singleShot(250, lambda: self.tickets_search == text and self.refresh_page())
+
+        search.textChanged.connect(apply)
+        scope = self.tickets_scope()
+        hidden = self.hidden_projects() if not self.tickets_project else set()
+        tracked_today = sum(
+            min(e["end_at"], int(time.time() * 1000)) - e["start_at"]
+            for e in self.data["entry"]
+            if D.day_key(zone, e["start_at"]) == today
+            and (
+                (by_id.get(e["ticket_id"]) or {}).get("project_id") == self.tickets_project
+                if self.tickets_project
+                else (by_id.get(e["ticket_id"]) or {}).get("project_id") not in hidden
+            )
+        )
+        summary = (
+            " · ".join("%d %s" % (len(groups[key]), name.lower()) for key, name, _ in S.CURRENT_GROUPS)
+            + " · "
+            + D.short_time(tracked_today)
+            + " tracked today"
+        )
+        pl.addWidget(
+            row(label(scope, "section"), label(summary, "muted"), None, ProjectFilterButton(self), search)
+        )
+        for key, name, hint in S.CURRENT_GROUPS:
+            items = groups[key]
+            pl.addWidget(
+                row(label(name, "section"), label(str(len(items)), "count"), label(hint, "muted"), None)
+            )
+            if not items:
+                pl.addWidget(label("Nothing here.", "muted"))
+                continue
+            for t in items[:40]:
+                pl.addWidget(CurrentRow(self, t, today, running == t["id"]))
+            if len(items) > 40:
+                pl.addWidget(label("+ %d more in the Overview table" % (len(items) - 40), "muted"))
+        pl.addStretch()
+        self.work_layout.addWidget(background_window(scroll(page, fit_width=True)), 1)
+        if self.tickets_search:
+            search.setFocus()
+            search.setCursorPosition(len(self.tickets_search))
 
     # Overview -------------------------------------------------------------------------------
 
@@ -246,6 +349,10 @@ class TicketsPage:
         result = S.quick_filter(self.tickets_quick, tickets, by_id, today, week_start)
         if self.tickets_project:
             result = [t for t in result if t["project_id"] == self.tickets_project]
+        else:
+            result = self.shown_tickets(result)
+        if self.tickets_drill:
+            result = S.chart_tickets(self.tickets_drill["spec"], result, self.data["entry"], zone)
         if self.tickets_status != "any":
             result = [t for t in result if t["status"] == self.tickets_status]
         if self.tickets_priority != "any":
@@ -254,6 +361,13 @@ class TicketsPage:
             needle = self.tickets_search.casefold()
             result = [t for t in result if needle in self.ticket_haystack(t)]
         return result
+
+    def tickets_scope(self):
+        """The heading for the projects shown: one project, or All projects and how many are hidden."""
+        if self.tickets_project:
+            return self.project_name(self.tickets_project)
+        hidden = len(self.hidden_projects())
+        return "All projects" + (" · %d hidden" % hidden if hidden else "")
 
     def ticket_haystack(self, t):
         return " ".join(
@@ -271,25 +385,31 @@ class TicketsPage:
         today = D.day_key(zone)
         now = int(time.time() * 1000)
         snapshot = dict(self.data)
-        if self.tickets_project:
+        hidden = self.hidden_projects()
+        if self.tickets_project or hidden:
+
+            def inside(project_id):
+                return (
+                    project_id == self.tickets_project if self.tickets_project else project_id not in hidden
+                )
+
             snapshot = {
                 **self.data,
-                "ticket": [t for t in self.data["ticket"] if t["project_id"] == self.tickets_project],
+                "ticket": [t for t in self.data["ticket"] if inside(t["project_id"])],
                 "entry": [
                     e
                     for e in self.data["entry"]
-                    if (self.find_ticket(e["ticket_id"]) or {}).get("project_id") == self.tickets_project
+                    if inside((self.find_ticket(e["ticket_id"]) or {}).get("project_id"))
                 ],
             }
         stats = S.overview(snapshot, today, zone, now)
         page, pl = column(spacing=10)
-        scope = self.project_name(self.tickets_project) if self.tickets_project else "All projects"
         pl.addWidget(
             row(
-                label(scope, "section"),
+                label(self.tickets_scope(), "section"),
                 label("week of " + stats["week_start"], "muted"),
                 None,
-                label("Personal workspace · everything is assigned to you until Teams arrive", "muted"),
+                ProjectFilterButton(self),
             )
         )
         tiles = QGridLayout()
@@ -337,71 +457,116 @@ class TicketsPage:
             return box
 
         day_label = lambda d: d[5:].replace("-", "/")  # noqa: E731
-        charts.addWidget(
-            chart_panel(
-                "Completed per day",
-                "last 14 days",
-                ColumnChart(
-                    [d for d, _ in stats["completed_days"]],
-                    [("Completed", [n for _, n in stats["completed_days"]])],
-                    slot_text=day_label,
-                ),
+
+        def listed(chart, pick):
+            """Double-clicking a mark lists the tickets behind it: pick(slot, series) gives the
+            filter spec and the caption that names it."""
+            chart.activated.connect(lambda *index: self.open_chart_tickets(*pick(*index)))
+            return chart
+
+        days = stats["completed_days"]
+        completed = listed(
+            ColumnChart(
+                [d for d, _ in days],
+                [("Completed", [n for _, n in days])],
+                slot_text=day_label,
             ),
-            0,
-            0,
-        )
-        charts.addWidget(
-            chart_panel(
-                "Tracked time per day",
-                "last 14 days",
-                ColumnChart(
-                    [d for d, _ in stats["tracked_days"]],
-                    # Plotted in hours so the axis gets round ticks (2h, 4h and so on).
-                    [("Tracked", [ms / 3_600_000 for _, ms in stats["tracked_days"]])],
-                    value_text=lambda h: hours(h * 3_600_000),
-                    slot_text=day_label,
-                    axis_text=axis_hours,
-                ),
+            lambda slot, _series: (
+                ("completed_day", days[slot][0]),
+                "Completed on " + day_label(days[slot][0]),
             ),
-            0,
-            1,
         )
-        charts.addWidget(
-            chart_panel(
-                "Created and completed",
-                "per week, Sunday start",
-                ColumnChart(
-                    [w for w, _, _ in stats["weekly"]],
-                    [
-                        ("Created", [c for _, c, _ in stats["weekly"]]),
-                        ("Completed", [d for _, _, d in stats["weekly"]]),
-                    ],
-                    slot_text=day_label,
-                ),
+        charts.addWidget(chart_panel("Completed per day", "last 14 days", completed), 0, 0)
+        days = stats["tracked_days"]
+        tracked = listed(
+            ColumnChart(
+                [d for d, _ in days],
+                # Plotted in hours so the axis gets round ticks (2h, 4h and so on).
+                [("Tracked", [ms / 3_600_000 for _, ms in days])],
+                value_text=lambda h: hours(h * 3_600_000),
+                slot_text=day_label,
+                axis_text=axis_hours,
             ),
-            0,
-            2,
-        )
-        charts.addWidget(chart_panel("Open by stage", "", BarList(stats["by_status"])), 1, 0)
-        charts.addWidget(chart_panel("Open by project", "", BarList(stats["by_project"][:7])), 1, 1)
-        charts.addWidget(
-            chart_panel(
-                "Estimate and tracked",
-                "by project",
-                BarList(
-                    [(name, (estimate, tracked)) for name, (estimate, tracked) in stats["effort"]],
-                    value_text=hours,
-                    series=("Estimate", "Tracked"),
-                ),
+            lambda slot, _series: (
+                ("tracked_day", days[slot][0]),
+                "Tracked on " + day_label(days[slot][0]),
             ),
-            1,
-            2,
         )
+        charts.addWidget(chart_panel("Tracked time per day", "last 14 days", tracked), 0, 1)
+        weeks = stats["weekly"]
+        weekly = listed(
+            ColumnChart(
+                [w for w, _, _ in weeks],
+                [
+                    ("Created", [c for _, c, _ in weeks]),
+                    ("Completed", [d for _, _, d in weeks]),
+                ],
+                slot_text=day_label,
+            ),
+            lambda slot, series: (
+                ("created_week" if series == 0 else "completed_week", weeks[slot][0]),
+                ("Created" if series == 0 else "Completed") + " in the week of " + day_label(weeks[slot][0]),
+            ),
+        )
+        charts.addWidget(chart_panel("Created and completed", "per week, Sunday start", weekly), 0, 2)
+        stages = stats["by_status"]
+        by_stage = listed(
+            BarList(stages),
+            lambda row, _series=None: (("status", S.OPEN_STAGES[row]), "Stage: " + stages[row][0]),
+        )
+        charts.addWidget(chart_panel("Open by stage", "", by_stage), 1, 0)
+        projects = stats["by_project"][:7]
+        project_ids = stats["by_project_ids"]
+        by_project = listed(
+            BarList(projects),
+            lambda row, _series=None: (
+                ("open_project", project_ids[row]),
+                "Open in " + projects[row][0],
+            ),
+        )
+        charts.addWidget(chart_panel("Open by project", "", by_project), 1, 1)
+        efforts = stats["effort"]
+        effort_ids = stats["effort_ids"]
+        effort = listed(
+            BarList(
+                [(name, (estimate, tracked)) for name, (estimate, tracked) in efforts],
+                value_text=hours,
+                series=("Estimate", "Tracked"),
+            ),
+            lambda row, _series=None: (
+                ("project", effort_ids[row]),
+                efforts[row][0] + ", all tickets",
+            ),
+        )
+        charts.addWidget(chart_panel("Estimate and tracked", "by project", effort), 1, 2)
         for column_index in range(3):
             charts.setColumnStretch(column_index, 1)
         pl.addLayout(charts)
-        pl.addWidget(self.ticket_table_panel())
-        self.work_layout.addWidget(scroll(page), 1)
+        table = self.ticket_table_panel()
+        pl.addWidget(table)
+        area = scroll(page)
+        self.work_layout.addWidget(background_window(area), 1)
+        if self.tickets_drill_scroll:
+            # A chart's list opens at the table under the charts, filtered to what was clicked.
+            self.tickets_drill_scroll = False
+            QTimer.singleShot(0, lambda: area.ensureWidgetVisible(table))
+
+    def open_chart_tickets(self, spec, caption):
+        """List the tickets behind a chart mark in the table under the charts. The quick view,
+        stage, priority and search reset so the list shows every ticket the mark counts."""
+        self.tickets_drill = {"spec": spec, "caption": caption}
+        self.tickets_quick = "all"
+        self.tickets_status = "any"
+        self.tickets_priority = "any"
+        self.tickets_search = ""
+        self.tickets_view = "Overview"
+        self.tickets_drill_scroll = True
+        # Deferred: the chart that was double-clicked is rebuilt by the refresh.
+        QTimer.singleShot(0, self.refresh_page)
+
+    def clear_chart_tickets(self):
+        self.tickets_drill = None
+        QTimer.singleShot(0, self.refresh_page)
 
     def ticket_table_panel(self):
         box, bl = panel()
@@ -419,14 +584,24 @@ class TicketsPage:
             [("any", "Any priority")] + [(p, p.title()) for p in D.PRIORITIES], self.tickets_priority
         )
         count = label(str(len(tickets)), "count")
-        bl.addWidget(row(label("Tickets · " + quick, "section"), count, None, search, status, priority))
+        drill = self.tickets_drill
+        title = label("Tickets · " + (drill["caption"] if drill else quick), "section")
+        head = [title, count, None]
+        if drill:
+            head.append(button("Show all", self.clear_chart_tickets, "times"))
+        bl.addWidget(row(*head, search, status, priority))
         table = QTableWidget(len(tickets), len(TICKET_COLUMNS))
         table.setObjectName("ticketTable")
         table.setAccessibleName("Tickets")
         table.setHorizontalHeaderLabels(TICKET_COLUMNS)
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        table.setSelectionMode(QAbstractItemView.SingleSelection)
+        table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        table.setContextMenuPolicy(Qt.CustomContextMenu)
+        table.customContextMenuRequested.connect(lambda pos: self.ticket_table_menu(table, pos))
+        QShortcut(
+            QKeySequence.Delete, table, lambda: self.delete_table_tickets(table), context=Qt.WidgetShortcut
+        )
         table.setAlternatingRowColors(True)
         table.verticalHeader().hide()
         table.verticalHeader().setDefaultSectionSize(25)
@@ -441,6 +616,7 @@ class TicketsPage:
             done = sum(bool(s["done"]) for s in t["checklist"])
             tracked = self.tracked_ms(t["id"])
             overdue = t["due_date"] and t["due_date"] < today and t["status"] != "done"
+            due = self.due_mark(t)
             cells = [
                 (self.ticket_key(t), self.ticket_key(t)),
                 (t["title"], t["title"].casefold()),
@@ -453,7 +629,20 @@ class TicketsPage:
                 ("You (" + user + ")", user),
                 (", ".join(t["labels"]), ", ".join(t["labels"])),
                 (
-                    (t["due_date"] + (" · overdue" if overdue else "")) if t["due_date"] else "",
+                    (
+                        t["due_date"]
+                        + (
+                            " · overdue"
+                            if overdue
+                            else " · today"
+                            if due == "today"
+                            else " · next work day"
+                            if due == "next"
+                            else ""
+                        )
+                    )
+                    if t["due_date"]
+                    else "",
                     t["due_date"] or "9999",
                 ),
                 (hours(t["estimate_min"] * 60000), t["estimate_min"]),
@@ -474,8 +663,8 @@ class TicketsPage:
                     item.setToolTip(t["title"])
                 if c == 3:
                     item.setIcon(status_icon(t["status"]))
-                if c == 7 and overdue:
-                    item.setForeground(QColor(C["danger"]))
+                if c == 7 and due:
+                    item.setForeground(QColor(due_color(due)))
                 table.setItem(r, c, item)
         table.setSortingEnabled(True)
         column_index, order = self.tickets_sort
@@ -520,6 +709,78 @@ class TicketsPage:
         )
         self.ticket_table = table
         return box
+
+    def template_values(self, t):
+        """Blanks a template can take from an existing ticket."""
+        details = t.get("details") or {}
+        people = details.get("with") or details.get("requester") or []
+        return {
+            "document": t["title"],
+            "subject": details.get("subject") or t["title"],
+            "client": details.get("client", "") or (people[0] if people else ""),
+            "person": people[0] if people else details.get("client", ""),
+            "title": t["title"],
+        }
+
+    def table_tickets(self, table):
+        rows = sorted({index.row() for index in table.selectedIndexes()})
+        return [t for t in (self.find_ticket(table.item(r, 0).data(Qt.UserRole)) for r in rows) if t]
+
+    def ticket_table_menu(self, table, pos):
+        picked = self.table_tickets(table)
+        if not picked:
+            return
+        menu = QMenu(table)
+        if len(picked) == 1:
+            t = picked[0]
+            menu.addAction(
+                icon("external-link-alt"), "Open ticket page", lambda: self.open_ticket_details(t["id"])
+            )
+            menu.addAction(icon("columns"), "Show on the board", lambda: self.open_ticket(t["id"]))
+            menu.addSeparator()
+        menu.addAction(
+            icon("trash-alt"),
+            "Delete %d tickets…" % len(picked) if len(picked) > 1 else "Delete ticket…",
+            lambda: QTimer.singleShot(0, lambda: self.delete_table_tickets(table, picked)),
+        )
+        menu.exec(table.viewport().mapToGlobal(pos))
+
+    def delete_table_tickets(self, table, picked=None):
+        """Delete the selected tickets together, after one confirmation; Ctrl+Z restores all."""
+        picked = picked or self.table_tickets(table)
+        if not picked:
+            return
+        if len(picked) == 1:
+            self.delete_ticket(picked[0])
+            return
+        if not confirm(
+            self,
+            "Delete tickets",
+            "Move %d tickets and their child tickets to the Trash?" % len(picked),
+            warning="They disappear from every view and from your other devices after they sync. "
+            "Restore them from the Trash, or press Ctrl+Z right away.",
+            action="Delete",
+        ):
+            return
+        done = []
+        for t in picked:
+            if t["deleted_at"] or any(t["id"] in r["tickets"] for r in done):
+                continue
+            try:
+                done.append(self.store.command("trash.delete", {"kind": "ticket", "id": t["id"]}))
+            except ValueError as exc:
+                error(self, exc)
+                break
+
+        def undo():
+            for result in reversed(done):
+                self.store.command("trash.restore", {"kind": "ticket", "id": result["id"]})
+            self.refresh()
+            self.toast.setText("Restored %d tickets" % len(done))
+
+        self.undo_action = undo
+        self.toast.setText("Moved %d tickets to the Trash · Ctrl+Z to undo" % len(done))
+        self.refresh()
 
     def set_ticket_filter(self, key, value):
         setattr(self, key, value)
@@ -589,6 +850,7 @@ class TicketsPage:
         else:
             self.ticket_opening_post(main, ticket)
             self.ticket_checklist(main, ticket)
+            self.ticket_notes_panel(main, ticket)
         self.ticket_activity(main, ticket)
         self.ticket_composer_card(main, ticket)
         main.addStretch()
@@ -614,7 +876,9 @@ class TicketsPage:
             ),
             button("Schedule", lambda: self.schedule_ticket(t), "calendar-plus"),
             button("Code", lambda: self.open_code(t["id"]), "code"),
+            button("Ask", lambda: QTimer.singleShot(0, lambda: self.ask_about_ticket(t["id"])), "robot"),
         ]
+        actions[-1].setToolTip("Ask the Assistant about this ticket: its comments, files and time")
         actions[0].setEnabled(not self.ticket_editing)
         if t["status"] == "done":
             actions.append(button("Reopen", lambda: self.set_ticket_status(t, "ready"), "undo"))
@@ -628,8 +892,33 @@ class TicketsPage:
             icon("copy"), "Copy ticket key", lambda: QGuiApplication.clipboard().setText(self.ticket_key(t))
         )
         menu.addAction(icon("plus"), "Create child ticket", lambda: self.new_child_ticket(t))
+        menu.addAction(
+            icon("sitemap"),
+            "Add follow-ups from a template…",
+            lambda: QTimer.singleShot(
+                0, lambda: self.new_from_template(parent_ticket=t, values=self.template_values(t))
+            ),
+        )
+        menu.addAction(
+            icon("bookmark"),
+            "Save as template…",
+            lambda: QTimer.singleShot(0, lambda: self.save_as_template(t)),
+        )
+        menu.addAction(
+            icon("brain"),
+            "Open note in Knowledge",
+            lambda: QTimer.singleShot(0, lambda: self.open_ticket_note(t)),
+        )
+        menu.addAction(
+            icon("search"),
+            "Find in Knowledge",
+            lambda: QTimer.singleShot(0, lambda: self.find_in_knowledge(t)),
+        )
         menu.addSeparator()
         menu.addAction(icon("archive"), "Archive ticket…", lambda: self.archive_from_page(t))
+        menu.addAction(
+            icon("trash-alt"), "Delete ticket…", lambda: QTimer.singleShot(0, lambda: self.delete_ticket(t))
+        )
         more.setMenu(menu)
         cl.addWidget(row(label(self.ticket_key(t), "badge"), project, None, *actions, more))
         heading = label(t["title"], "ticketHeading")
@@ -651,8 +940,9 @@ class TicketsPage:
         status.setMenu(status_menu)
         chips = [status, label(t["priority"].title() + " priority", "count")]
         chips += [label(name, "badge") for name in t["labels"][:6]]
-        if self.blocked(t):
-            chips.append(label("Blocked by prerequisites", "warning"))
+        note = self.blocked_note(t)
+        if note:
+            chips.append(label("Blocked by a prerequisite" if note == "Blocked" else note, "warning"))
         cl.addWidget(row(*chips, None))
         meta = ["Opened by " + self.data["account"]["username"]]
         if t["created_at"]:
@@ -843,7 +1133,33 @@ class TicketsPage:
         self.ticket_composer = composer
         main.addWidget(card)
 
+    def ticket_code_rows(self, t):
+        """("PJCD", "P100  Name (the project)") and the 業務CD a session on this ticket books
+        when it has no codes of its own; nothing while the library is empty."""
+        if not self.data.get("workcode"):
+            return []
+        found = WC.defaults(self.data, t["id"])
+        library = WC.all_codes(self.data)
+        rows = []
+        for key, name in (("pj", "PJCD"), ("task", "業務CD")):
+            code = library.get(found[key])
+            rows.append(
+                (
+                    name,
+                    WC.label(code)
+                    + (
+                        ""
+                        if found[key + "_from"] == "ticket"
+                        else "  (from " + WC.SOURCE_TEXT[found[key + "_from"]] + ")"
+                    )
+                    if code
+                    else "Not set",
+                )
+            )
+        return rows
+
     def ticket_sidebar(self, side, t):
+        self.ticket_event_panel(side, t)
         box, bl = panel("Details")
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
@@ -864,12 +1180,20 @@ class TicketsPage:
                 (t["due_date"] or "—")
                 + (" · overdue" if t["due_date"] and t["due_date"] < today and t["status"] != "done" else ""),
             ),
+            (
+                "Reminders",
+                ", ".join(R.describe(m, all_day=True) for m in sorted(t.get("reminders") or []))
+                if t["due_date"]
+                else "",
+            ),
             ("Estimate", hours(t["estimate_min"] * 60000)),
             ("Tracked", hours(tracked)),
+            *self.ticket_code_rows(t),
             ("Created", when(t["created_at"]) or "—"),
             ("Completed", when(t["completed_at"]) or "—"),
             ("Pinned", "Yes" if t["pinned"] else "No"),
         ]
+        rows = [(name, value) for name, value in rows if name != "Reminders" or value]
         for index, (name, value) in enumerate(rows):
             grid.addWidget(label(name, "muted"), index, 0, Qt.AlignTop)
             shown = label(value)
@@ -892,12 +1216,18 @@ class TicketsPage:
         children = [o for o in self.data["ticket"] if o.get("parent_id") == t["id"] and not o["archived"]]
         prerequisites = [self.find_ticket(x) for x in t["dependencies"] if self.find_ticket(x)]
         dependents = [o for o in self.data["ticket"] if t["id"] in o["dependencies"] and not o["archived"]]
+        related = [
+            self.find_ticket(x)
+            for x in D.ticket_links(self.data["ticket"], self.data.get("relation", []), t["id"], "related")
+            if self.find_ticket(x) and not self.find_ticket(x)["archived"]
+        ]
         any_link = False
         for title, records in (
             ("Parent", [parent] if parent else []),
             ("Children", children),
             ("Depends on", prerequisites),
             ("Blocks", dependents),
+            ("Related", related),
         ):
             if not records:
                 continue
@@ -915,7 +1245,17 @@ class TicketsPage:
                 link.setToolTip(other["title"] + " · " + D.STATUS_NAMES[other["status"]])
                 bl.addWidget(link)
         if not any_link:
-            bl.addWidget(label("No parent, children or dependencies.", "muted"))
+            bl.addWidget(label("No parent, children, dependencies or related tickets.", "muted"))
+        links = button("Edit links")
+        menu = QMenu(links)
+        for text, kind in (("Blockers…", "blocked_by"), ("Blocks…", "blocks"), ("Related…", "related")):
+            # Deferred: saving rebuilds this page, and with it this button and menu.
+            menu.addAction(
+                text, lambda checked=False, k=kind: QTimer.singleShot(0, lambda: self.edit_links(t, k))
+            )
+        links.setMenu(menu)
+        links.setToolTip("Choose this ticket's blockers, the tickets it blocks, or related tickets")
+        bl.addWidget(links)
         side.addWidget(box)
         box, bl = panel("Schedule")
         blocks = sorted(
@@ -936,6 +1276,8 @@ class TicketsPage:
         bl.addWidget(label(str(len(entries)) + " time sessions · " + hours(tracked), "muted"))
         bl.addWidget(row(button("Schedule work", lambda: self.schedule_ticket(t), "calendar-plus"), None))
         side.addWidget(box)
+        self.ticket_files_panel(side, t)
+        self.ticket_references_panel(side, t)
         repo = self.code_repo(t["project_id"])
         if repo:
             box, bl = panel("Code")
@@ -951,6 +1293,28 @@ class TicketsPage:
                 bl.addWidget(label("No changesets yet.", "muted"))
             bl.addWidget(row(button("Open in Code", lambda: self.open_code(t["id"]), "code"), None))
             side.addWidget(box)
+
+    def ticket_files_panel(self, side, t):
+        box, bl = panel("Files")
+        local = QCheckBox("Keep new files on this device only")
+        local.setChecked(self.files_device_only)
+        local.setToolTip(
+            "Files added while this is ticked are never sent to the sync hub or other devices.\n"
+            "Use it for work documents and receipts that must stay on this computer."
+        )
+        local.toggled.connect(self.toggle_files_device_only)
+        files = FileList(self, "ticket", t["id"], local.isChecked)
+        bl.addWidget(files)
+        bl.addWidget(local)
+        bl.addWidget(
+            row(
+                button(
+                    "Add files…", lambda: self.pick_files("ticket", t["id"], local.isChecked()), "paperclip"
+                ),
+                None,
+            )
+        )
+        side.addWidget(box)
 
     # Editing ----------------------------------------------------------------------------------
 

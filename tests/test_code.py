@@ -13,7 +13,7 @@ from dayframe.code import graph as GRAPH
 from dayframe.code.github import GitHub, GitHubError, TokenStore
 from dayframe.core import domain as D
 from dayframe.core import preferences
-from dayframe.data.store import Store
+from dayframe.data.store import SCHEMA_VERSION, Store
 from dayframe.sync.client import Sync
 from dayframe.sync.hub import Hub
 
@@ -92,7 +92,9 @@ class CodeStoreTests(unittest.TestCase):
             db.execute("DELETE FROM schema_migrations WHERE version>4")
         self.s = Store(root)
         self.assertTrue(self.s.restore_session())
-        self.assertEqual(self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], 6)
+        self.assertEqual(
+            self.s.db.execute("SELECT max(version) FROM schema_migrations").fetchone()[0], SCHEMA_VERSION
+        )
         self.assertEqual(self.s.read("ticket", self.t["id"])["title"], "Build it")
         self.s.command("repo.save", {"project_id": self.p["id"], "name": "web"})
 

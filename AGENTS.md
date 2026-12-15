@@ -12,7 +12,7 @@ Keep commit titles short and concrete, such as "Fix overlapping calendar events"
 
 Commit regularly as coherent pieces of work become complete and checked. Each commit should have one clear purpose and be independently understandable and revertible; include the tests and documentation needed for that change. Split unrelated fixes and formatting into separate commits. Avoid both large end-of-task dumps and trivial filler commits. Keep shared history intact; do not rewrite or squash published commits unless the owner asks.
 
-Follow existing session authorization for committing and pushing. These conventions do not grant new permission to publish or contact others.
+DayFrame is developed in-house on the owner's computer (D-100). Commit locally only: never push, open or merge pull requests, create GitHub issues, releases or tags, or dispatch CI. The owner uploads to GitHub personally when needed. These conventions do not grant permission to publish or contact others.
 
 ## Release cadence
 
@@ -20,7 +20,7 @@ Ordinary development changes source only. Keep useful Unreleased changelog notes
 
 At a natural completion point, suggest a release if significant unreleased work is ready, or if the last package is at least 14 calendar days old and source changes are waiting. Summarize the changes and validation first, then ask whether to prepare a release. Documentation/comment-only work does not need a release suggestion. Ask once per task; respect a deferral and wait for an explicit answer. Age or significance is a reason to ask, never permission to build. This is a check during active work, not a background reminder.
 
-Routine CI runs source tests only. Package builds and packaged smoke checks require an explicitly requested release or validation build; manual CI packaging is opt-in and must not be dispatched without that request. Keep validation builds separate from the current release. If packaging/resource changes need a packaged check, report that verification as pending until authorized rather than rebuilding automatically. Preview source changes through the source entry point; the regular launcher may still open the last packaged version.
+Run source tests locally. Package builds and packaged smoke checks require an explicitly requested release or validation build; manual CI packaging is opt-in and must not be dispatched without that request. Keep validation builds separate from the current release. If packaging/resource changes need a packaged check, report that verification as pending until authorized rather than rebuilding automatically. Preview source changes through the source entry point; the regular launcher may still open the last packaged version.
 
 ## Application rules
 
@@ -43,7 +43,9 @@ Keep the checkout focused on the current native app, current branding and useful
 the checkout. No remote deployment, publication, firewall or background-service install is
 implied by source work. Preserve provided third-party notices when packaging.
 
-The owner authorized the private TylerFreemont0712/DayFrame GitHub source repository.
+The source stays in this local checkout; any GitHub upload is the owner's own step.
+Keep workplace information (work codes, company projects and clients, company systems) in the
+local database, never in source, tests or documents; tests use made-up values.
 Follow CONTRIBUTING.md for iterations. The application package is dayframe.
 Keep established runtime paths, database filename, keyring service and sync identifiers unchanged;
 see docs/operations/BRANDING.md. Never commit live data, local sessions, private keys or generated builds.

@@ -14,6 +14,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from ..core import domain as D
 
+PULL_PAGE_BYTES = 2_500_000
+
 
 class Hub:
     def __init__(self, root, host="127.0.0.1", port=47831, setup_token="", cert=None, key=None):
@@ -146,6 +148,14 @@ CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id
                 if not isinstance(ops, list) or len(ops) > 100:
                     raise ValueError("Invalid operation batch.")
                 results = []
+
+                def find(kind, entity_id):
+                    row = self.db.execute(
+                        "SELECT data FROM entities WHERE user_id=? AND kind=? AND id=?",
+                        (uid, kind, entity_id),
+                    ).fetchone()
+                    return {"id": entity_id, **json.loads(row["data"])} if row else None
+
                 self.db.execute("BEGIN IMMEDIATE")
                 try:
                     for op in ops:
@@ -203,15 +213,17 @@ CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id
                                     raise ValueError("Invalid dependency.")
                             D.assert_acyclic(tickets, op["entity_id"], data["dependencies"])
                         if op["kind"] in ("repo", "changeset", "post", "attachment"):
-
-                            def find(kind, entity_id):
-                                row = self.db.execute(
-                                    "SELECT data FROM entities WHERE user_id=? AND kind=? AND id=?",
-                                    (uid, kind, entity_id),
-                                ).fetchone()
-                                return {"id": entity_id, **json.loads(row["data"])} if row else None
-
                             D.check_code_relations(op["kind"], data, find)
+                        if op["kind"] in D.KEYED_KINDS:
+                            D.check_record_id(op["kind"], op["entity_id"], data)
+                        if op["kind"] == "note":
+                            D.check_note_id(op["entity_id"], data)
+                        if op["kind"] in D.LINKED_KINDS:
+                            # Device-only files and receipts are never queued by a client; refuse one
+                            # that arrives anyway.
+                            if data.get("device_only"):
+                                raise ValueError("Device-only records are not synchronized.")
+                            D.check_links(op["kind"], op["entity_id"], data, find)
                         if op["kind"] in ("placement", "entry", "timer", "block"):
                             target = self.db.execute(
                                 "SELECT data FROM entities WHERE user_id=? AND kind='ticket' AND id=?",
@@ -259,6 +271,14 @@ CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id
                 rows = self.db.execute(
                     "SELECT * FROM changes WHERE user_id=? AND seq>? ORDER BY seq LIMIT 200", (uid, cursor)
                 ).fetchall()
+                # File parts and screenshots are large; stop a page early so a response stays
+                # well under the client's 4 MB limit. A page always carries at least one change.
+                page, size = [], 0
+                for r in rows:
+                    if page and size + len(r["data"]) > PULL_PAGE_BYTES:
+                        break
+                    page.append(r)
+                    size += len(r["data"])
                 return 200, {
                     "changes": [
                         {
@@ -267,10 +287,10 @@ CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT,user_id
                             "id": r["entity_id"],
                             "data": json.loads(r["data"]),
                         }
-                        for r in rows
+                        for r in page
                     ],
-                    "cursor": rows[-1]["seq"] if rows else cursor,
-                    "more": len(rows) == 200,
+                    "cursor": page[-1]["seq"] if page else cursor,
+                    "more": len(page) < len(rows) or len(rows) == 200,
                 }
             if route == "/devices":
                 return 200, {

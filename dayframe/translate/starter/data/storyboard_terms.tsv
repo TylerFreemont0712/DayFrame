@@ -1,0 +1,28 @@
+# LocForge starter library: storyboard and production terms (glossary pack).
+# Columns: category <TAB> ja[;allowed ja...] <TAB> en[;allowed en...] [<TAB> notes]
+# For storyboards (絵コンテ), cutscene scripts and animation notes read by the OCR reader.
+# Only terms that cannot match inside everyday words: 引き, 寄り, アップ, カット, オフ and
+# ナメ are left out (引き分け, お年寄り, レベルアップ, ショートカット, オフライン, ナメるな);
+# the OCR reader explains them in each line's notes instead.
+
+technical	絵コンテ	storyboard;boards
+technical	ト書き	stage direction;action line;action
+technical	口パク	lip flap;lip flaps;mouth flaps;lip sync	Mouth animation while a character speaks.
+technical	目パチ	blink;eye blink	Blink animation.
+technical	同ポ	same framing;same position	The cut reuses an earlier cut's framing.
+technical	カットイン	cut-in	An inserted close shot, or a special-attack portrait.
+technical	フレームイン	frame in;enters the frame;enters frame
+technical	フレームアウト	frame out;exits the frame;exits frame;leaves the frame
+technical	フェードイン	fade in;fade-in
+technical	フェードアウト	fade out;fade-out
+technical	ホワイトアウト	fade to white;white out
+technical	モノローグ	monologue;inner monologue
+technical	ナレーション	narration
+technical	カメラワーク	camerawork;camera work
+technical	画面ブレ;手ブレ	camera shake
+technical	T.U.	track in;push in;T.U.	Track up: the camera moves in.
+technical	T.B.	track back;pull back;T.B.	Track back: the camera moves out.
+technical	F.I.	fade in;F.I.
+technical	F.O.	fade out;F.O.
+technical	O.L.	dissolve;cross-dissolve;O.L.	Overlap: one cut dissolves into the next.
+technical	BGM	music;BGM;background music

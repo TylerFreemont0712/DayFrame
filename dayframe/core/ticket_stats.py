@@ -14,7 +14,10 @@ OPEN_STAGES = ("inbox", "ready", "doing", "review")
 
 
 def is_blocked(ticket, by_id):
-    return any(by_id.get(dep) and by_id[dep]["status"] != "done" for dep in ticket["dependencies"])
+    return any(
+        by_id.get(dep) and by_id[dep]["status"] != "done" and not by_id[dep].get("deleted_at")
+        for dep in ticket["dependencies"]
+    )
 
 
 def day_of(ms, zone):
@@ -76,8 +79,9 @@ def overview(snapshot, today, zone, now_ms):
     counts = {}
     for t in open_tickets:
         counts[t["project_id"]] = counts.get(t["project_id"], 0) + 1
-    by_project = sorted(
-        ((projects.get(pid, {}).get("name", "Project"), n) for pid, n in counts.items()),
+    # Project rows keep their ids beside their names, so a click can list that project's tickets.
+    project_rows = sorted(
+        ((projects.get(pid, {}).get("name", "Project"), n, pid) for pid, n in counts.items()),
         key=lambda x: (-x[1], x[0]),
     )
     tracked_by_ticket = {}
@@ -87,10 +91,15 @@ def overview(snapshot, today, zone, now_ms):
         )
     effort = {}
     for t in tickets:
-        name = projects.get(t["project_id"], {}).get("name", "Project")
-        estimate, tracked = effort.get(name, (0, 0))
-        effort[name] = (estimate + t["estimate_min"] * 60_000, tracked + tracked_by_ticket.get(t["id"], 0))
+        estimate, tracked = effort.get(t["project_id"], (0, 0))
+        effort[t["project_id"]] = (
+            estimate + t["estimate_min"] * 60_000,
+            tracked + tracked_by_ticket.get(t["id"], 0),
+        )
     effort_rows = sorted(effort.items(), key=lambda kv: -(kv[1][0] + kv[1][1]))[:6]
+    effort_names = [
+        (projects.get(pid, {}).get("name", "Project"), values, pid) for pid, values in effort_rows
+    ]
     return {
         "open": len(open_tickets),
         "active": sum(t["status"] in ("ready", "doing", "review") for t in open_tickets),
@@ -108,10 +117,38 @@ def overview(snapshot, today, zone, now_ms):
         "tracked_days": tracked_by_day,
         "weekly": weekly,
         "by_status": by_status,
-        "by_project": by_project,
-        "effort": effort_rows,
+        "by_project": [(name, n) for name, n, _ in project_rows],
+        "by_project_ids": [pid for _, _, pid in project_rows],
+        "effort": [(name, values) for name, values, _ in effort_names],
+        "effort_ids": [pid for _, _, pid in effort_names],
         "week_start": this_week.isoformat(),
     }
+
+
+def chart_tickets(spec, tickets, entries, zone):
+    """The tickets behind one mark of the Tickets overview. spec is (kind, value), where value is
+    a day, a week's Sunday, a stage or a project id, matching the chart it came from."""
+    kind, value = spec
+    if kind == "completed_day":
+        return [t for t in tickets if t["completed_at"] and day_of(t["completed_at"], zone) == value]
+    if kind == "tracked_day":
+        start, end = D.day_bounds(value, zone)
+        ids = {e["ticket_id"] for e in entries if overlap(e, start, end)}
+        return [t for t in tickets if t["id"] in ids]
+    if kind in ("created_week", "completed_week"):
+        start_day = date.fromisoformat(value)
+        start = D.day_bounds(start_day.isoformat(), zone)[0]
+        end = D.day_bounds((start_day + timedelta(days=7)).isoformat(), zone)[0]
+        if kind == "created_week":
+            return [t for t in tickets if t["created_at"] and start <= t["created_at"] < end]
+        return [t for t in tickets if t["completed_at"] and start <= t["completed_at"] < end]
+    if kind == "status":
+        return [t for t in tickets if t["status"] != "done" and t["status"] == value]
+    if kind == "open_project":
+        return [t for t in tickets if t["status"] != "done" and t["project_id"] == value]
+    if kind == "project":
+        return [t for t in tickets if t["project_id"] == value]
+    return []
 
 
 QUICK_VIEWS = (
@@ -142,3 +179,90 @@ def quick_filter(view, tickets, by_id, today, week_start_ms):
     }
     test = tests.get(view, tests["open"])
     return [t for t in tickets if not t["archived"] and test(t)]
+
+
+# The Current view: what is being worked on and what comes next --------------------------
+
+CURRENT_GROUPS = (
+    ("active", "Working on", "In progress or processed, most urgent first"),
+    ("review", "In review", "Finished work waiting for a check"),
+    ("waiting", "Waiting", "Blocked by unfinished tickets or waiting on a reply"),
+    ("next", "Up next", "Not started, due within two weeks or high priority"),
+)
+NEXT_DAYS = 14
+
+
+def is_waiting(ticket):
+    """A ticket waiting on someone else: an email or admin ticket marked as waiting."""
+    from .kinds import WAITING_STATES
+
+    details = ticket.get("details") or {}
+    return ticket.get("ticket_type") in ("email", "admin") and details.get("state") in WAITING_STATES
+
+
+def progress(ticket, tracked_ms):
+    """(fraction 0..1 or None, short text) for how far along a ticket is: translated lines for
+    translation jobs, then the checklist, then tracked time against the estimate."""
+    details = ticket.get("details") or {}
+    segments = details.get("segments") or 0
+    if ticket.get("ticket_type") == "translation" and isinstance(segments, (int, float)) and segments > 0:
+        done = details.get("approved") or details.get("translated") or 0
+        done = done if isinstance(done, (int, float)) else 0
+        word = "approved" if details.get("approved") else "translated"
+        return min(1.0, done / segments), "%d / %d lines %s" % (done, segments, word)
+    if ticket["checklist"]:
+        done = sum(bool(step["done"]) for step in ticket["checklist"])
+        return done / len(ticket["checklist"]), "%d / %d steps" % (done, len(ticket["checklist"]))
+    if ticket["estimate_min"]:
+        estimate = ticket["estimate_min"] * 60000
+        return min(1.0, tracked_ms / estimate), D.short_time(tracked_ms) + " of " + D.short_time(estimate)
+    if tracked_ms:
+        return None, D.short_time(tracked_ms) + " tracked"
+    return None, ""
+
+
+def next_step(ticket):
+    """The first unchecked checklist step, or ""."""
+    return next((step["text"] for step in ticket["checklist"] if not step["done"]), "")
+
+
+def due_text(due, today):
+    """("overdue" | "today" | "soon" | "later" | "", text) for a due date."""
+    if not due:
+        return "", ""
+    days = (date.fromisoformat(due) - date.fromisoformat(today)).days
+    if days < 0:
+        return "overdue", "%d day%s overdue" % (-days, "" if days == -1 else "s")
+    if days == 0:
+        return "today", "Due today"
+    if days == 1:
+        return "soon", "Due tomorrow"
+    if days < 7:
+        return "soon", "Due in %d days" % days
+    return "later", "Due " + due[5:]
+
+
+def _urgency(ticket, today):
+    order = {"urgent": 0, "high": 1, "medium": 2, "low": 3}
+    due = ticket["due_date"] or "9999-12-31"
+    return (due, order.get(ticket["priority"], 2), -ticket.get("created_at", 0))
+
+
+def current_groups(tickets, by_id, today, timer_ticket=""):
+    """{group: [ticket, ...]} for the Current view; the timer's ticket leads Working on."""
+    soon = (date.fromisoformat(today) + timedelta(days=NEXT_DAYS)).isoformat()
+    groups = {key: [] for key, _, _ in CURRENT_GROUPS}
+    for t in tickets:
+        if t["archived"] or t["status"] == "done":
+            continue
+        if t["status"] != "review" and (is_blocked(t, by_id) or is_waiting(t)):
+            groups["waiting"].append(t)
+        elif t["status"] in ("ready", "doing") or t["id"] == timer_ticket:
+            groups["active"].append(t)
+        elif t["status"] == "review":
+            groups["review"].append(t)
+        elif (t["due_date"] and t["due_date"] <= soon) or t["priority"] in ("high", "urgent"):
+            groups["next"].append(t)
+    for key, items in groups.items():
+        items.sort(key=lambda t: (t["id"] != timer_ticket, *_urgency(t, today)))
+    return groups

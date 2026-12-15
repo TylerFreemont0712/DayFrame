@@ -1,6 +1,8 @@
 """Kanban interactions keep previews separate from persisted ticket changes."""
 
+import time
 import unittest
+from datetime import date, timedelta
 import uuid
 from pathlib import Path
 from unittest.mock import patch
@@ -88,6 +90,36 @@ class KanbanTests(unittest.TestCase):
         self.assertEqual(self.store.read("ticket", tickets[1]["id"])["status"], "done")
         self.window.undo()
         self.assertEqual(self.store.read("ticket", tickets[1]["id"])["status"], "ready")
+
+    def test_complete_lane_folds_tickets_finished_over_a_day_ago(self):
+        now = int(time.time() * 1000)
+        self.assertTrue(D.recently_done({"status": "done", "completed_at": now - 3600_000}, now))
+        self.assertFalse(D.recently_done({"status": "done", "completed_at": now - 25 * 3600_000}, now))
+        self.assertFalse(D.recently_done({"status": "done", "completed_at": 0}, now))
+        self.assertFalse(D.recently_done({"status": "doing", "completed_at": now}, now))
+        fresh = self.ticket(title="Finished this morning", status="done")
+        old = self.ticket(title="Finished last week", status="done", completed_at=now - 3 * 24 * 3600_000)
+
+        def lane_ids():
+            APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            done = next(lane for lane in self.window.findChildren(TicketList) if lane.status == "done")
+            return [done.item(i).data(Qt.UserRole) for i in range(done.count())]
+
+        def badge():
+            return next(
+                b for b in self.window.workspace.findChildren(QPushButton) if b.objectName() == "olderTickets"
+            )
+
+        self.board()
+        self.assertEqual(lane_ids(), [fresh["id"]])
+        self.assertEqual(badge().text(), "1 older ticket")
+        badge().click()
+        APP.processEvents()
+        self.assertEqual(set(lane_ids()), {fresh["id"], old["id"]})
+        self.assertEqual(badge().text(), "Hide older tickets")
+        badge().click()
+        APP.processEvents()
+        self.assertEqual(lane_ids(), [fresh["id"]])
 
     def test_every_stage_has_its_own_symbol_on_lanes_menus_and_choices(self):
         from dayframe.ui.status import status_color, status_pixmap
@@ -328,3 +360,177 @@ class KanbanTests(unittest.TestCase):
             self.assertNotEqual(images[0], images[1], theme)
             self.assertEqual(images[0].copy(0, 60, 180, 45), images[1].copy(0, 60, 180, 45), theme)
         item.setData(Qt.UserRole + 1, ticket)
+
+    def test_click_shows_the_inspector_and_double_click_opens_the_details_page(self):
+        ticket = self.ticket(title="Open me")
+        lanes = self.board()
+        item = lanes["inbox"].item(0)
+        lanes["inbox"].itemClicked.emit(item)
+        APP.processEvents()
+        self.assertEqual(self.window.selected, ticket["id"])
+        self.assertEqual(self.window.page, "Projects")
+        lanes["inbox"].itemDoubleClicked.emit(item)
+        APP.processEvents()
+        self.assertEqual(self.window.page, "Tickets")
+        self.assertEqual((self.window.tickets_view, self.window.tickets_ticket), ("Details", ticket["id"]))
+
+    def test_cards_grow_with_the_text_size_instead_of_overlapping(self):
+        from PySide6.QtGui import QFontMetrics
+        from dayframe.ui.views.kanban import card_font, card_rows
+
+        ticket = self.ticket(labels=["bug"], due_date="2026-12-31")
+        try:
+            heights = []
+            for scale in (75, 140):
+                apply_theme({"theme": "graphite", "textScale": scale})
+                rows = card_rows(ticket, QFontMetrics(card_font()))
+                line = QFontMetrics(card_font()).height()
+                order = [rows[k] for k in ("key", "title", "project", "labels", "figures", "due")]
+                self.assertEqual(order, sorted(order))
+                for upper, lower in zip(order, order[1:]):
+                    self.assertGreaterEqual(lower - upper, line)
+                heights.append(rows["height"])
+            self.assertGreater(heights[1], heights[0])
+        finally:
+            apply_theme({"theme": "graphite"})
+
+
+class CardSizeTests(unittest.TestCase):
+    def test_a_short_title_takes_one_line_and_a_long_one_two(self):
+        from dayframe.ui.views.kanban import card_size, title_lines
+
+        apply_theme({"theme": "graphite"})
+        short = {"title": "Fix login", "labels": [], "due_date": ""}
+        long = {**short, "title": "Review the navigation and every screen that links to the settings page"}
+        self.assertEqual(title_lines(short["title"], 220), 1)
+        self.assertEqual(title_lines(long["title"], 220), 2)
+        # Without a known width a card keeps room for two lines.
+        self.assertEqual(title_lines(short["title"], 0), 2)
+        self.assertLess(card_size(short, width=240).height(), card_size(long, width=240).height())
+        self.assertEqual(card_size(long, width=240).height(), card_size(long).height())
+
+
+class StatusLineTests(unittest.TestCase):
+    def test_a_message_clears_itself_after_a_while(self):
+        from dayframe.ui.widgets import Toast
+
+        toast = Toast()
+        toast.SHOWN_MS = 50
+        toast.setText("Saved")
+        self.assertEqual(toast.text(), "Saved")
+        deadline = time.monotonic() + 2
+        while toast.text() and time.monotonic() < deadline:
+            APP.processEvents()
+        self.assertEqual(toast.text(), "")
+
+
+class DueMarkTests(unittest.TestCase):
+    """Due today in red, on the next work day in orange (D-108)."""
+
+    def setUp(self):
+        self.store = Store(Path("build/test-data") / uuid.uuid4().hex)
+        self.store.register("due", "tyler")
+        self.project = self.store.command("project.save", {"name": "Work", "project_key": "WRK"})
+        self.window = None
+
+    def tearDown(self):
+        if self.window:
+            self.window.close()
+            self.window.deleteLater()
+            self.window = None
+        APP.processEvents()
+        APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.store.close()
+
+    def test_next_work_day_skips_weekends_days_off_and_holidays(self):
+        friday = "2026-12-11"
+        self.assertEqual(P.next_work_day(self.store.snapshot(), friday).isoformat(), "2026-12-14")
+        self.assertEqual(P.next_work_day(self.store.snapshot(), "2026-12-09").isoformat(), "2026-12-10")
+        self.store.command(
+            "event.save",
+            {
+                "title": "Office closed",
+                "date": "2026-12-14",
+                "event_type": "holiday",
+                "start_time": "",
+                "end_time": "",
+            },
+        )
+        self.assertEqual(P.next_work_day(self.store.snapshot(), friday).isoformat(), "2026-12-15")
+        # With work hours on, their days decide: here Saturday is worked and Monday is not.
+        day = {"start": "09:00", "end": "18:00", "breaks": []}
+        self.store.command("schedule.save", {"enabled": 1, "days": [None, None, day, day, day, day, day]})
+        self.assertEqual(P.next_work_day(self.store.snapshot(), friday).isoformat(), "2026-12-12")
+
+    def test_due_marks(self):
+        ticket = {"due_date": "2026-12-14", "status": "inbox"}
+        self.assertEqual(P.due_mark(ticket, "2026-12-11", "2026-12-14"), "next")
+        self.assertEqual(P.due_mark({**ticket, "due_date": "2026-12-12"}, "2026-12-11", "2026-12-14"), "next")
+        self.assertEqual(
+            P.due_mark({**ticket, "due_date": "2026-12-11"}, "2026-12-11", "2026-12-14"), "today"
+        )
+        self.assertEqual(
+            P.due_mark({**ticket, "due_date": "2026-12-01"}, "2026-12-11", "2026-12-14"), "overdue"
+        )
+        self.assertEqual(P.due_mark({**ticket, "due_date": "2026-12-15"}, "2026-12-11", "2026-12-14"), "")
+        self.assertEqual(P.due_mark({**ticket, "status": "done"}, "2026-12-11", "2026-12-14"), "")
+        self.assertEqual(P.due_mark({"due_date": "", "status": "inbox"}, "2026-12-11", "2026-12-14"), "")
+
+    def test_cards_and_the_table_color_tickets_due_today_and_next(self):
+        from dayframe.ui.theme import due_color
+
+        today = D.day_key(self.store.settings()["timezone"])
+        following = P.next_work_day(self.store.snapshot(), today).isoformat()
+        later = (date.fromisoformat(following) + timedelta(days=9)).isoformat()
+        tickets = {
+            "today": self.store.command(
+                "ticket.save", {"project_id": self.project["id"], "title": "A", "due_date": today}
+            ),
+            "next": self.store.command(
+                "ticket.save", {"project_id": self.project["id"], "title": "B", "due_date": following}
+            ),
+            "": self.store.command(
+                "ticket.save", {"project_id": self.project["id"], "title": "C", "due_date": later}
+            ),
+        }
+        self.window = DayFrame(self.store)
+        self.window.show()
+        self.window.navigate("Projects")
+        APP.processEvents()
+        for mark, ticket in tickets.items():
+            self.assertEqual(self.window.due_mark(ticket), mark)
+        lane = next(lane for lane in self.window.findChildren(TicketList) if lane.status == "inbox")
+        option = QStyleOptionViewItem()
+        option.rect = QRect(0, 0, 240, 120)
+
+        def edge_color(ticket):
+            row = next(r for r in range(lane.count()) if lane.item(r).data(Qt.UserRole) == ticket["id"])
+            image = QImage(240, 120, QImage.Format_ARGB32)
+            image.fill(QColor(CURRENT["panel"]))
+            painter = QPainter(image)
+            lane.itemDelegate().paint(painter, option, lane.model().index(row, 0))
+            painter.end()
+            return image.pixelColor(4, 60).name()
+
+        self.assertEqual(edge_color(tickets["today"]), QColor(due_color("today")).name())
+        self.assertEqual(edge_color(tickets["next"]), QColor(due_color("next")).name())
+        self.assertNotIn(
+            edge_color(tickets[""]), (QColor(due_color("today")).name(), QColor(due_color("next")).name())
+        )
+        self.assertNotEqual(due_color("today"), due_color("next"))
+        self.window.navigate("Tickets")
+        APP.processEvents()
+        from PySide6.QtWidgets import QTableWidget
+
+        table = next(t for t in self.window.findChildren(QTableWidget) if t.columnCount() > 10)
+        found = {}
+        for r in range(table.rowCount()):
+            found[table.item(r, 1).text()] = (
+                table.item(r, 7).text(),
+                table.item(r, 7).foreground().color().name(),
+            )
+        self.assertTrue(found["A"][0].endswith("· today"))
+        self.assertEqual(found["A"][1], QColor(due_color("today")).name())
+        self.assertTrue(found["B"][0].endswith("· next work day"))
+        self.assertEqual(found["B"][1], QColor(due_color("next")).name())
+        self.assertEqual(found["C"][0], later)

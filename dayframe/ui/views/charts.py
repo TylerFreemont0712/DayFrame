@@ -9,7 +9,7 @@ on the same page carries the underlying values.
 """
 
 import math
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPainterPath
 from PySide6.QtWidgets import QFrame, QToolTip, QVBoxLayout, QWidget
 from ..theme import CURRENT as C
@@ -68,7 +68,10 @@ def series_colors(count):
 
 
 class ColumnChart(QWidget):
-    """Columns over labelled slots, one or two series sharing one axis."""
+    """Columns over labelled slots, one or two series sharing one axis. Double-clicking a column
+    emits activated(slot, series) so the page can list the tickets behind it."""
+
+    activated = Signal(int, int)
 
     def __init__(self, slots, series, value_text=str, slot_text=None, axis_text=None):
         super().__init__()
@@ -154,22 +157,42 @@ class ColumnChart(QWidget):
                 x += 14 + metrics.horizontalAdvance(name) + 14
         p.end()
 
-    def mouseMoveEvent(self, event):
+    def hit(self, position):
+        """(slot, series) under a point of the chart, or (None, None) between the columns."""
         plot, _ = self.geometry_()
         slot = plot.width() / max(1, len(self.slots))
-        index = int((event.position().x() - plot.left()) // slot) if slot else -1
-        if not 0 <= index < len(self.slots) or not plot.adjusted(0, -10, 0, 20).contains(event.position()):
-            index = None
+        index = int((position.x() - plot.left()) // slot) if slot else -1
+        if not 0 <= index < len(self.slots) or not plot.adjusted(0, -10, 0, 20).contains(position):
+            return None, None
+        count = len(self.series)
+        bar = min(BAR_MAX, (slot * 0.7 - 2 * (count - 1)) / count)
+        group = bar * count + 2 * (count - 1)
+        start = plot.left() + slot * index + (slot - group) / 2
+        number = int((position.x() - start) // (bar + 2)) if bar > 0 else 0
+        return index, min(max(number, 0), count - 1)
+
+    def mouseMoveEvent(self, event):
+        index, _ = self.hit(event.position())
         if index != self.hover:
             self.hover = index
             self.update()
         if index is None:
+            self.setCursor(Qt.ArrowCursor)
             QToolTip.hideText()
             return
+        self.setCursor(Qt.PointingHandCursor)
         lines = [self.slot_text(self.slots[index])]
         for name, values in self.series:
             lines.append(name + ": " + self.value_text(values[index] if index < len(values) else 0))
+        lines.append("Double-click to list these tickets")
         QToolTip.showText(event.globalPosition().toPoint(), "\n".join(lines), self)
+
+    def mouseDoubleClickEvent(self, event):
+        index, number = self.hit(event.position())
+        if index is not None:
+            self.activated.emit(index, number)
+        else:
+            super().mouseDoubleClickEvent(event)
 
     def leaveEvent(self, event):
         self.hover = None
@@ -178,9 +201,11 @@ class ColumnChart(QWidget):
 
 
 class BarList(QWidget):
-    """Horizontal bars: name, bar and value per row, one series or two (with a legend)."""
+    """Horizontal bars: name, bar and value per row, one series or two (with a legend). Double-
+    clicking a row emits activated(row) so the page can list the tickets behind it."""
 
     ROW = 22
+    activated = Signal(int)
 
     def __init__(self, rows, value_text=str, series=("Value",)):
         super().__init__()
@@ -264,21 +289,35 @@ class BarList(QWidget):
             )
         p.end()
 
-    def mouseMoveEvent(self, event):
+    def row_at(self, position):
         top = 22 if len(self.series) > 1 else 0
-        index = int((event.position().y() - top) // self.ROW)
-        if not 0 <= index < len(self.rows):
-            index = None
+        if position.y() < top:
+            return None
+        index = int((position.y() - top) // self.ROW)
+        return index if 0 <= index < len(self.rows) else None
+
+    def mouseMoveEvent(self, event):
+        index = self.row_at(event.position())
         if index != self.hover:
             self.hover = index
             self.update()
         if index is None:
+            self.setCursor(Qt.ArrowCursor)
             QToolTip.hideText()
             return
+        self.setCursor(Qt.PointingHandCursor)
         row = self.rows[index]
         values = self.values(row)
         lines = [row[0]] + [name + ": " + self.value_text(v) for name, v in zip(self.series, values)]
+        lines.append("Double-click to list these tickets")
         QToolTip.showText(event.globalPosition().toPoint(), "\n".join(lines), self)
+
+    def mouseDoubleClickEvent(self, event):
+        index = self.row_at(event.position())
+        if index is not None:
+            self.activated.emit(index)
+        else:
+            super().mouseDoubleClickEvent(event)
 
     def leaveEvent(self, event):
         self.hover = None

@@ -11,7 +11,7 @@ data="${XDG_DATA_HOME:-$HOME/.local/share}"
 real="$data/TimeManager"
 preview="$data/TimeManager-preview"
 [ -x .venv/bin/python ] || sh scripts/setup-linux.sh
-.venv/bin/python -c 'import PySide6, qtawesome, keyring, cryptography, tzdata' 2>/dev/null \
+.venv/bin/python -c 'import PySide6, qtawesome, keyring, cryptography, tzdata, pypdf' 2>/dev/null \
     || .venv/bin/python -m pip install -r requirements.txt
 command -v git >/dev/null 2>&1 || echo 'Warning: git is not on PATH; the Code page needs it.' >&2
 for option in "$@"; do

@@ -5,13 +5,19 @@
       "name",
       "project_key",
       "description",
-      "archived"
+      "archived",
+      "pj_code",
+      "task_code",
+      "deleted_at"
     ],
     "defaults": {
       "name": "",
       "project_key": "PROJ",
       "description": "",
-      "archived": 0
+      "archived": 0,
+      "pj_code": "",
+      "task_code": "",
+      "deleted_at": 0
     }
   },
   "ticket": {
@@ -33,10 +39,20 @@
       "dependencies",
       "parent_id",
       "created_at",
-      "completed_at"
+      "completed_at",
+      "ticket_type",
+      "details",
+      "reminders",
+      "task_code",
+      "deleted_at",
+      "pj_code",
+      "refs"
     ],
     "json": [
-      "checklist"
+      "checklist",
+      "details",
+      "reminders",
+      "refs"
     ],
     "virtual": [
       "labels",
@@ -59,7 +75,14 @@
       "dependencies": [],
       "parent_id": "",
       "created_at": 0,
-      "completed_at": 0
+      "completed_at": 0,
+      "ticket_type": "task",
+      "details": {},
+      "reminders": [],
+      "task_code": "",
+      "deleted_at": 0,
+      "pj_code": "",
+      "refs": []
     }
   },
   "event": {
@@ -77,7 +100,11 @@
       "location",
       "color",
       "recurrence",
-      "archived"
+      "archived",
+      "details",
+      "reminders",
+      "deleted_at",
+      "ticket_id"
     ],
     "defaults": {
       "title": "",
@@ -92,21 +119,64 @@
       "location": "",
       "color": "",
       "recurrence": "",
-      "archived": 0
-    }
+      "archived": 0,
+      "details": {},
+      "reminders": [],
+      "deleted_at": 0,
+      "ticket_id": ""
+    },
+    "json": [
+      "details",
+      "reminders"
+    ]
   },
   "note": {
     "table": "notes",
     "fields": [
       "title",
       "body",
-      "project_id"
+      "project_id",
+      "note_type",
+      "folder",
+      "tags",
+      "subject_id",
+      "date",
+      "summary",
+      "details",
+      "private",
+      "pinned",
+      "inbox",
+      "created_at",
+      "updated_at",
+      "archived",
+      "deleted_at"
+    ],
+    "json": [
+      "tags",
+      "details"
     ],
     "defaults": {
       "title": "",
       "body": "",
-      "project_id": ""
-    }
+      "project_id": "",
+      "note_type": "note",
+      "folder": "",
+      "tags": [],
+      "subject_id": "",
+      "date": "",
+      "summary": "",
+      "details": {},
+      "private": 0,
+      "pinned": 0,
+      "inbox": 0,
+      "created_at": 0,
+      "updated_at": 0,
+      "archived": 0,
+      "deleted_at": 0
+    },
+    "heavy": [
+      "body"
+    ]
   },
   "section": {
     "table": "map_sections",
@@ -117,7 +187,14 @@
       "rule_value",
       "sort_order",
       "parent_id",
-      "predecessor_ids"
+      "predecessor_ids",
+      "x",
+      "y",
+      "width",
+      "height",
+      "placed",
+      "color",
+      "archived"
     ],
     "defaults": {
       "project_id": "",
@@ -126,7 +203,14 @@
       "rule_value": "",
       "sort_order": 0,
       "parent_id": "",
-      "predecessor_ids": []
+      "predecessor_ids": [],
+      "x": 0,
+      "y": 0,
+      "width": 0,
+      "height": 0,
+      "placed": 0,
+      "color": "",
+      "archived": 0
     },
     "json": [
       "predecessor_ids"
@@ -156,14 +240,20 @@
       "start_at",
       "end_at",
       "device_id",
-      "note"
+      "note",
+      "archived",
+      "pj_code",
+      "task_code"
     ],
     "defaults": {
       "ticket_id": "",
       "start_at": 0,
       "end_at": 0,
       "device_id": "",
-      "note": ""
+      "note": "",
+      "archived": 0,
+      "pj_code": "",
+      "task_code": ""
     }
   },
   "block": {
@@ -172,13 +262,15 @@
       "ticket_id",
       "date",
       "start_time",
-      "end_time"
+      "end_time",
+      "archived"
     ],
     "defaults": {
       "ticket_id": "",
       "date": "",
       "start_time": "09:00",
-      "end_time": "10:00"
+      "end_time": "10:00",
+      "archived": 0
     }
   },
   "timer": {
@@ -295,5 +387,298 @@
     "heavy": [
       "data"
     ]
+  },
+  "relation": {
+    "table": "ticket_relations",
+    "fields": [
+      "ticket_id",
+      "other_id",
+      "archived"
+    ],
+    "defaults": {
+      "ticket_id": "",
+      "other_id": "",
+      "archived": 0
+    }
+  },
+  "template": {
+    "table": "ticket_templates",
+    "fields": [
+      "project_id",
+      "name",
+      "ticket_type",
+      "title",
+      "description",
+      "priority",
+      "labels",
+      "estimate_min",
+      "checklist",
+      "details",
+      "children",
+      "archived"
+    ],
+    "defaults": {
+      "project_id": "",
+      "name": "",
+      "ticket_type": "task",
+      "title": "",
+      "description": "",
+      "priority": "medium",
+      "labels": [],
+      "estimate_min": 0,
+      "checklist": [],
+      "details": {},
+      "children": [],
+      "archived": 0
+    },
+    "json": [
+      "labels",
+      "checklist",
+      "details",
+      "children"
+    ]
+  },
+  "file": {
+    "table": "files",
+    "fields": [
+      "owner_kind",
+      "owner_id",
+      "post_id",
+      "name",
+      "media_type",
+      "size",
+      "sha256",
+      "parts",
+      "role",
+      "version_of",
+      "created_at",
+      "device_only",
+      "archived"
+    ],
+    "defaults": {
+      "owner_kind": "ticket",
+      "owner_id": "",
+      "post_id": "",
+      "name": "",
+      "media_type": "application/octet-stream",
+      "size": 0,
+      "sha256": "",
+      "parts": 0,
+      "role": "other",
+      "version_of": "",
+      "created_at": 0,
+      "device_only": 0,
+      "archived": 0
+    }
+  },
+  "file_part": {
+    "table": "file_parts",
+    "fields": [
+      "sha256",
+      "idx",
+      "data",
+      "device_only"
+    ],
+    "defaults": {
+      "sha256": "",
+      "idx": 0,
+      "data": "",
+      "device_only": 0
+    },
+    "heavy": [
+      "data"
+    ],
+    "snapshot": false
+  },
+  "receipt": {
+    "table": "receipts",
+    "fields": [
+      "date",
+      "amount",
+      "payee",
+      "category",
+      "purpose",
+      "invoice_number",
+      "payment",
+      "notes",
+      "link_kind",
+      "link_id",
+      "state",
+      "slip_number",
+      "submitted_on",
+      "created_at",
+      "device_only",
+      "archived"
+    ],
+    "defaults": {
+      "date": "",
+      "amount": 0,
+      "payee": "",
+      "category": "",
+      "purpose": "",
+      "invoice_number": "",
+      "payment": "",
+      "notes": "",
+      "link_kind": "",
+      "link_id": "",
+      "state": "to_submit",
+      "slip_number": "",
+      "submitted_on": "",
+      "created_at": 0,
+      "device_only": 1,
+      "archived": 0
+    }
+  },
+  "schedule": {
+    "table": "work_schedules",
+    "fields": [
+      "enabled",
+      "days",
+      "hard_stop",
+      "warn_minutes",
+      "auto_stop"
+    ],
+    "defaults": {
+      "enabled": 0,
+      "days": [
+        null,
+        {
+          "start": "09:00",
+          "end": "18:00",
+          "breaks": [
+            [
+              "12:00",
+              "13:00"
+            ]
+          ]
+        },
+        {
+          "start": "09:00",
+          "end": "18:00",
+          "breaks": [
+            [
+              "12:00",
+              "13:00"
+            ]
+          ]
+        },
+        {
+          "start": "09:00",
+          "end": "18:00",
+          "breaks": [
+            [
+              "12:00",
+              "13:00"
+            ]
+          ]
+        },
+        {
+          "start": "09:00",
+          "end": "18:00",
+          "breaks": [
+            [
+              "12:00",
+              "13:00"
+            ]
+          ]
+        },
+        {
+          "start": "09:00",
+          "end": "18:00",
+          "breaks": [
+            [
+              "12:00",
+              "13:00"
+            ]
+          ]
+        },
+        null
+      ],
+      "hard_stop": "22:00",
+      "warn_minutes": 10,
+      "auto_stop": 1
+    },
+    "json": [
+      "days"
+    ]
+  },
+  "workday": {
+    "table": "work_days",
+    "fields": [
+      "date",
+      "spans",
+      "late",
+      "auto_out",
+      "note"
+    ],
+    "defaults": {
+      "date": "",
+      "spans": [],
+      "late": 0,
+      "auto_out": 0,
+      "note": ""
+    },
+    "json": [
+      "spans"
+    ]
+  },
+  "workweek": {
+    "table": "work_weeks",
+    "fields": [
+      "week_start",
+      "summary",
+      "updated_at"
+    ],
+    "defaults": {
+      "week_start": "",
+      "summary": "",
+      "updated_at": 0
+    }
+  },
+  "workcode": {
+    "table": "work_codes",
+    "fields": [
+      "code_type",
+      "code",
+      "name",
+      "note",
+      "variant",
+      "work_type",
+      "pinned",
+      "archived",
+      "labels"
+    ],
+    "defaults": {
+      "code_type": "task",
+      "code": "",
+      "name": "",
+      "note": "",
+      "variant": "",
+      "work_type": "",
+      "pinned": 0,
+      "archived": 0,
+      "labels": []
+    },
+    "json": [
+      "labels"
+    ]
+  },
+  "activity": {
+    "table": "activity",
+    "fields": [
+      "ticket_id",
+      "at",
+      "field",
+      "old_value",
+      "new_value"
+    ],
+    "defaults": {
+      "ticket_id": "",
+      "at": 0,
+      "field": "",
+      "old_value": "",
+      "new_value": ""
+    },
+    "snapshot": false
   }
 }
