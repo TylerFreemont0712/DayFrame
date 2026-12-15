@@ -901,6 +901,67 @@ def png(width=60, height=40):
     return bytes(data)
 
 
+class AssistantFitTests(FitWorkbenchCase):
+    """measure_layout and fit_layout as the Translation mode calls them on a job."""
+
+    def setUp(self):
+        super().setUp()
+        from dayframe.data.store import Store
+        from dayframe.integrations import assistant as A
+        from dayframe.translate.workbench import Workbench, ai_actor
+
+        self.A = A
+        self.wb.approve(
+            self.line["id"], base_revision=self.wb.rows(self.pid, document_id=self.doc)[0]["revision"],
+            target="Mina picked up the legendary Flame Sword from the ground and laughed out loud with joy.",
+        )  # fmt: skip
+        self.s = Store(self.root / "profile")
+        self.addCleanup(self.s.close)
+        self.s.register("owner", "pw")
+        project = self.s.command("project.save", {"name": "Translation", "project_key": "TR"})
+        details = {"direction": "ja>en", "locforge_project_id": self.pid, "locforge_document": self.doc}
+        ticket = {
+            "project_id": project["id"],
+            "title": "Deck",
+            "ticket_type": "translation",
+            "details": details,
+        }
+        job = self.s.command("ticket.capture", {"ticket": ticket})
+        path, pictures = self.root / "translation.db", self.root / "pictures"
+
+        class Access:
+            def __init__(self):
+                self.pictures = pictures
+
+            def open(self):
+                return Workbench(path, ai_actor("qwen3"), create=False)
+
+        self.ctx = A.Context(self.s.snapshot(), translation=Access())
+        self.key = self.ctx.key(self.ctx.ticket(job["id"]))
+        office = FakePowerPoint()
+        for name, value in (("run", office.run), ("available", lambda _fmt: True)):
+            patcher = mock.patch.object(officefit, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_measure_then_fit_a_job_from_the_assistant(self):
+        measured = self.A.run_tool(self.ctx, "measure_layout", {"job": self.key})
+        self.assertEqual(measured["format"], "pptx")
+        (problem,) = measured["problems"]
+        self.assertEqual(problem["where"], "S1.sh%d" % self.shape)
+        self.assertEqual(problem["lines"], [self.line["id"]])
+        fitted = self.A.run_tool(self.ctx, "fit_layout", {"job": self.key})
+        self.assertEqual(fitted["still_not_fitting"], [])
+        self.assertGreater(fitted["changes"], 0)
+        self.assertEqual(fitted["waits_in"], "Translate > Fit")
+        rows = self.wb.fit_changes(self.doc)
+        self.assertTrue(rows and all(r["status"] == "pending" for r in rows))
+        # Accepting is the owner's: the AI's workbench refuses it.
+        ai = self.wb.acting_as("ai:qwen3")
+        with self.assertRaises(Exception):
+            ai.accept_fit([rows[0]["id"]])
+
+
 class PicturePowerPoint(FakePowerPoint):
     def run(self, fmt, files):
         answers = super().run(fmt, files)

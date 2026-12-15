@@ -628,9 +628,9 @@ class AssistantPage:
             )
             if A.mode_of(chat) == "code":
                 intro.setText(
-                    "The local AI reads, searches and changes the code in the folder above. It reads "
-                    "freely; every edit and command waits as a card with its changes, for you to apply "
-                    "or skip, and applied edits can be undone."
+                    "The local AI reads, searches and changes the code in the folder above, and files and "
+                    "updates tickets. It reads freely; every edit, command and ticket change waits as a "
+                    "card with its changes, for you to apply or skip, and applied edits can be undone."
                 )
             intro.setWordWrap(True)
             body.addWidget(intro)
@@ -2232,10 +2232,10 @@ class AssistantPage:
         auto = A.AUTO_TOOLS if settings["aiAutoApply"] else ()
         camera = self.screen_camera() if settings["aiScreenshots"] else None
         skill_folders = self.skill_folders() if settings["aiSkills"] else []
-        # The Translation mode reads and proposes in the translation workbench (D-132).
+        # The Translation and General modes read and propose in the translation workbench (D-132).
         translation_setup = (
             (self.store.root, dict(self.store.account))
-            if mode == "translation" and self.translate_supported() and self.workbench_ready()
+            if mode in ("translation", "general") and self.translate_supported() and self.workbench_ready()
             else None
         )
         web_setup = (

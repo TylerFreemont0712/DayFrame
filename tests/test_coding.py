@@ -257,6 +257,48 @@ class AssistantCodingTests(unittest.TestCase):
     def tearDown(self):
         self.s.close()
 
+    def test_the_coding_mode_files_tickets_like_any_other(self):
+        project = self.s.command("project.save", {"name": "DayFrame", "project_key": "DF"})
+
+        class Scripted:
+            def __init__(self):
+                self.tools = []
+                self.steps = [
+                    [
+                        (
+                            "create_ticket",
+                            {"project": "DF", "title": "Fix the off-by-one in calc", "priority": "high"},
+                        )
+                    ],
+                    [],
+                ]
+
+            def chat(self, messages, tools=None, **_):
+                self.tools.append([t["function"]["name"] for t in tools or ()])
+                calls = [{"id": "c0", "name": n, "arguments": a} for n, a in self.steps.pop(0)]
+                return {"content": "" if calls else "Filed it.", "tool_calls": calls, "reasoning": ""}
+
+        client = Scripted()
+        result = A.answer(
+            client, [{"role": "user", "content": "File a ticket for the bug"}], self.s.snapshot(), NOW,
+            tools=A.mode_tools("code"), code=CG.Folder(self.root),
+        )  # fmt: skip
+        (proposal,) = result["proposals"]
+        self.assertEqual(proposal["method"], "ticket.capture")
+        self.assertEqual(proposal["payload"]["ticket"]["project_id"], project["id"])
+        sent = client.tools[0]
+        for name in (
+            "create_ticket",
+            "update_ticket",
+            "add_comment",
+            "create_project",
+            "archive",
+            "templates",
+        ):
+            self.assertIn(name, sent)
+        # No workbench was given, so the translation tools are left out.
+        self.assertNotIn("translation_lines", sent)
+
     def test_coding_tools_need_a_folder_and_propose_every_change(self):
         ctx = A.Context(self.s.snapshot(), NOW)
         self.assertIn("no coding folder", A.run_tool(ctx, "read_code", {"path": "calc.py"})["error"])

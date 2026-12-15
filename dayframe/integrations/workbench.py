@@ -108,6 +108,7 @@ class AssistantAccess:
     def __init__(self, root, account, model):
         self.path = database_path(root, account["id"])
         self.actor = ai_actor(model)
+        self.pictures = fit_pictures(root, account["id"])
 
     def open(self):
         if not self.path.exists():

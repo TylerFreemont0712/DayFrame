@@ -26,7 +26,11 @@ from ..core import templates as TP
 from ..core import translation as TR
 from ..core import workcodes as WC
 from ..core import workhours as WH
+from ..translate.fit import measure as FM
 from . import coding as CG
+from . import drafts as DR
+from . import fitting as FT
+from . import officefit as OF
 from . import filetext as F
 from . import llm
 from . import ocr as OCR
@@ -177,6 +181,16 @@ TOOL_VERBS = {
     "git_info": "Asking git",
     "take_screenshot": "Taking a screenshot",
     "use_skill": "Reading a skill",
+    "translation_lines": "Reading a job's lines",
+    "translation_line": "Reading a line",
+    "translation_lookup": "Searching memory and terms",
+    "translation_scene": "Reading the scene",
+    "translation_proposals": "Reading Proposals",
+    "translation_learning": "Reading how Translate is learning",
+    "character_profiles": "Reading the character profiles",
+    "translation_phrases": "Reading the saved phrases",
+    "measure_layout": "Measuring the layout in Office",
+    "fit_layout": "Fitting the layout in Office",
 }
 
 
@@ -252,6 +266,7 @@ class Context:
         # The translation workbench (workbench.AssistantAccess) where Translate runs; None
         # elsewhere. Its tools read lines, memory and terms and propose into Proposals (D-132).
         self.translation = translation
+        self.client = None
         # Skills (D-129): every one found, and the few that fit the owner's request, which the
         # system message names.
         self.skills = list(skills)
@@ -1299,7 +1314,12 @@ def translation_jobs(ctx, args):
     jobs = TR.visible(ctx.records("ticket"), "all" if args.get("include_delivered") else "open")
     if args.get("client"):
         client = str(args["client"]).strip().casefold()
-        jobs = [j for j in jobs if client in (j.get("details") or {}).get("client", "").casefold()]
+        jobs = [
+            j
+            for j in jobs
+            if client in (j.get("details") or {}).get("client", "").casefold()
+            or client in j["title"].casefold()
+        ]
     limit = max(1, min(MAX_LIST, int(args.get("limit") or DEFAULT_LIST)))
     found = []
     for job in jobs[:limit]:
@@ -1438,6 +1458,24 @@ def translation_line(ctx, args):
     line["flags"] = [f["flag"] for f in bundle["flags"]]
     line["questions"] = [q["question"] for q in bundle["queries"] if q["status"] != "closed"]
     line["drafts_waiting"] = len(bundle["proposals"])
+    brief = DR.line_brief(bundle)
+    for field in ("note", "speaker_profile", "phrases"):
+        if brief.get(field):
+            line[field] = brief[field]
+    wb = workbench_of(ctx)
+    try:
+        room = DR.RoomFinder(wb)(seg)
+        scene = wb.scene_lines(seg["document_id"], seg["id"])
+    finally:
+        wb.close()
+    if room:
+        line["room"] = room
+    if scene["count"] > 1:
+        line["scene"] = "%s (%d of %d; translation_scene reads it)" % (
+            scene["label"],
+            scene["index"] + 1,
+            scene["count"],
+        )
     return line
 
 
@@ -1525,6 +1563,269 @@ def propose_term(ctx, args):
     finally:
         wb.close()
     return {"proposal": proposal["id"], "waits_in": "Translate > Proposals"}
+
+
+def job_project(ctx, reference):
+    """The translation project of a job, or None for every project."""
+    if not reference:
+        return None
+    job = ctx.ticket(reference, archived=True)
+    details = job.get("details") or {}
+    if job.get("ticket_type") != TR.KIND or not details.get("locforge_project_id"):
+        raise ToolError(ctx.key(job) + " is not a translation job in Translate.")
+    return int(details["locforge_project_id"])
+
+
+def proposal_summary(p):
+    payload = p.get("payload") or {}
+    if p["kind"] == "translation":
+        return payload.get("target", "")
+    if p["kind"] == "term":
+        return "%s → %s" % (payload.get("ja", ""), payload.get("en", ""))
+    return preview(json.dumps(payload, ensure_ascii=False), 200)
+
+
+@tool(
+    "translation_proposals",
+    "What waits for the owner in Translate's Proposals: drafts, terms and what the learning loop "
+    "found, with the line's source, the author and confidence. Read-only: only the owner accepts "
+    "or rejects. job limits it to that job's project; kind is translation, term, term_change, "
+    "pattern_rule, substitution or context.",
+    {"job": TICKET, "kind": TEXT, "limit": {"type": "integer"}},
+)
+def translation_proposals(ctx, args):
+    project = job_project(ctx, args.get("job"))
+    limit = max(1, min(MAX_LIST, int(args.get("limit") or DEFAULT_LIST)))
+    wb = workbench_of(ctx)
+    try:
+        rows = wb.list_proposals(project, kind=str(args.get("kind") or "").strip() or None, limit=limit)
+        counts = wb.count_pending(project)
+        found = []
+        for p in rows:
+            item = {"id": p["id"], "kind": p["kind"], "proposal": proposal_summary(p), "author": p["author"]}
+            if p["kind"] == "translation" and p["entity_id"]:
+                item["line"] = p["entity_id"]
+                item["source"] = wb.get_segment(p["entity_id"])["source_raw"]
+            if p.get("confidence") is not None:
+                item["confidence"] = p["confidence"]
+            issues = [i["message"] for i in (p.get("qa") or {}).get("issues", [])]
+            if issues:
+                item["issues"] = issues[:4]
+            found.append(item)
+    finally:
+        wb.close()
+    return {"waiting": counts, "proposals": found}
+
+
+@tool(
+    "translation_learning",
+    "How Translate is learning in a job's project: lines approved week by week and how many the "
+    "owner had to correct, how much was filled by memory or the AI, each author's acceptance, the "
+    "term candidates found and what the owner accepted from the learning loop.",
+    {"job": TICKET},
+    required=("job",),
+)
+def translation_learning(ctx, args):
+    project = job_project(ctx, args.get("job"))
+    wb = workbench_of(ctx)
+    try:
+        trend = wb.trend(project, weeks=8)
+        progress = wb.progress(project)
+        candidates = wb.term_candidates(project, limit=10)
+        learned = wb.learned(project, limit=10)
+    finally:
+        wb.close()
+    keep = (
+        "segments",
+        "translated",
+        "approved",
+        "auto_filled_share",
+        "ai_share",
+        "trust",
+        "glossary_concepts",
+        "tm_units",
+    )
+    return {
+        "weeks": trend,
+        "progress": {k: progress.get(k) for k in keep if k in progress},
+        "term_candidates": [
+            {
+                k: c.get(k)
+                for k in ("text", "lang", "frequency", "proposed_target")
+                if c.get(k) not in (None, "")
+            }
+            for c in candidates
+        ],
+        "learned": [{"kind": p["kind"], "what": proposal_summary(p)} for p in learned],
+    }
+
+
+@tool(
+    "translation_scene",
+    "The scene a line belongs to (its slide, storyboard cut, sheet or script scene), read in order: "
+    "each line's speaker, source, translation and status, with the speakers' character profiles. "
+    "Read it before drafting or shortening a line so the scene reads as one.",
+    {"line": LINE},
+    required=("line",),
+)
+def translation_scene(ctx, args):
+    segment_id = int(args.get("line"))
+    wb = workbench_of(ctx)
+    try:
+        seg = wb.get_segment(segment_id)
+        scene = wb.scene_lines(seg["document_id"], segment_id)
+        project_id = wb.get_document(seg["document_id"])["project_id"]
+        speakers = {}
+        for line in scene["lines"]:
+            name = line.get("speaker")
+            if name and name not in speakers:
+                profile = wb.profile_for(project_id, name)
+                speakers[name] = profile_brief(profile) if profile else None
+    finally:
+        wb.close()
+    lines = []
+    for line in scene["lines"][:80]:
+        item = {"id": line["id"], "source": line["source"], "status": line["status"] or "untranslated"}
+        for field in ("speaker", "target"):
+            if line.get(field):
+                item["translation" if field == "target" else field] = line[field]
+        lines.append(item)
+    return {
+        "scene": scene["label"], "number": scene["index"] + 1, "scenes": scene["count"], "lines": lines,
+        "speakers": {k: v for k, v in speakers.items() if v},
+    }  # fmt: skip
+
+
+def profile_brief(profile):
+    fields = ("name", "first_person", "addresses", "register", "pronouns", "voice", "notes")
+    brief = {k: profile[k] for k in fields if profile.get(k)}
+    if profile.get("samples"):
+        brief["sample_lines"] = list(profile["samples"])[:3]
+    return brief
+
+
+@tool(
+    "character_profiles",
+    "The speakers in a translation job's project with how many lines each has, and the character "
+    "profile the owner keeps for them (first person, how they address others, register, voice).",
+    {"job": TICKET},
+    required=("job",),
+)
+def character_profiles(ctx, args):
+    project = job_project(ctx, args.get("job"))
+    wb = workbench_of(ctx)
+    try:
+        speakers = wb.speakers(project)
+        profiles = {p["id"]: p for p in wb.list_profiles(project)}
+    finally:
+        wb.close()
+    out = []
+    for s in speakers[:MAX_LIST]:
+        item = {"speaker": s["speaker"], "lines": s["lines"]}
+        if s.get("profile_id") in profiles:
+            item["profile"] = profile_brief(profiles[s["profile_id"]])
+        out.append(item)
+    return {"speakers": out, "profiles": len(profiles)}
+
+
+@tool(
+    "translation_phrases",
+    "The phrase pairs the owner saved by aligning approved lines in a job's project (source phrase, "
+    "its translation, how often); search narrows them to a word or phrase in either language.",
+    {"job": TICKET, "search": TEXT},
+    required=("job",),
+)
+def translation_phrases(ctx, args):
+    project = job_project(ctx, args.get("job"))
+    wb = workbench_of(ctx)
+    try:
+        rows = wb.phrase_table(project, search=str(args.get("search") or "").strip() or None, limit=40)
+    finally:
+        wb.close()
+    return {
+        "phrases": [
+            {k: r.get(k) for k in ("source", "target", "count", "source_lang") if r.get(k) not in (None, "")}
+            for r in rows
+        ]
+    }
+
+
+def fit_job_document(ctx, reference):
+    project_id, document_id = job_document(ctx, reference)
+    wb = workbench_of(ctx)
+    try:
+        fmt = wb.fit_format(document_id)
+    finally:
+        wb.close()
+    if fmt is None:
+        raise ToolError("Only PowerPoint, Word and Excel documents have a layout to fit.")
+    if not OF.available(fmt):
+        raise ToolError("Measuring needs %s on this computer." % OF.FORMATS[fmt])
+    return project_id, document_id, fmt
+
+
+def container_brief(c):
+    item = {"where": c["key"], "problem": c["problem"], "note": c["note"], "lines": c["segments"]}
+    if c.get("room") and c.get("need"):
+        item["room_pt"] = [round(v, 1) for v in c["room"]]
+        item["need_pt"] = [round(v, 1) for v in c["need"]]
+    return item
+
+
+@tool(
+    "measure_layout",
+    "Measure a PowerPoint, Word or Excel translation job in Office with its translations and the "
+    "drafts waiting in Proposals: which slide shapes, text boxes, table rows and cells overflow, "
+    "would shrink or run off the slide, with the room each has and what its text needs (points) "
+    "and the lines in it. Changes nothing; takes a few seconds.",
+    {"job": TICKET},
+    required=("job",),
+)
+def measure_layout(ctx, args):
+    _project, document_id, fmt = fit_job_document(ctx, args.get("job"))
+    wb = workbench_of(ctx)
+    try:
+        m = FT.Measurer(wb, document_id, wb.fit_limits(_project))
+        found, _drawn = m.measure(wb.fit_drafts(document_id), [])
+    finally:
+        wb.close()
+    problems = [container_brief(c.to_dict()) for c in FM.problems(found)]
+    notices = [container_brief(c.to_dict()) for c in FM.notices(found)]
+    return {"format": fmt, "measured": len(found), "problems": problems, "notices": notices}
+
+
+@tool(
+    "fit_layout",
+    "Fit a PowerPoint, Word or Excel translation job to its layout, as the Fit tab does: Office "
+    "measures it, then line spacing, margins, boxes and font sizes change within the project's "
+    "limits, and with shorten the lines that still do not fit get shorter wording (from you, a "
+    "scene at a time). Every change waits on Translate's Fit tab, with pictures before and after, "
+    "for the owner to accept or undo. Use measure_layout first to see what does not fit. Takes from "
+    "seconds to a few minutes.",
+    {"job": TICKET, "shorten": {"type": "boolean"}},
+    required=("job",),
+)
+def fit_layout(ctx, args):
+    _project, document_id, _fmt = fit_job_document(ctx, args.get("job"))
+    client = ctx.client if args.get("shorten") else None
+    wb = workbench_of(ctx)
+    try:
+        summary = FT.fit_document(
+            wb,
+            document_id,
+            client=client,
+            pictures_dir=getattr(ctx.translation, "pictures", None),
+            use_drafts=True,
+        )
+    finally:
+        wb.close()
+    return {
+        "report": FT.report(summary),
+        "changes": summary.get("changes", 0),
+        "shorter_wording": summary.get("wording", 0),
+        "still_not_fitting": [container_brief(c) for c in summary.get("left") or []],
+        "waits_in": "Translate > Fit",
+    }
 
 
 CODE = {"type": "string", "description": 'A code such as T100 or P1000; "default" to follow the defaults'}
@@ -3639,6 +3940,7 @@ MODES = {
             "add_comment",
             "create_from_template",
             "schedule_work_block",
+            "remove_work_block",
             "archive",
             "delete",
             "restore",
@@ -3666,6 +3968,13 @@ MODES = {
             "translation_lines",
             "translation_line",
             "translation_lookup",
+            "translation_scene",
+            "translation_proposals",
+            "translation_learning",
+            "character_profiles",
+            "translation_phrases",
+            "measure_layout",
+            "fit_layout",
             "propose_translation",
             "propose_term",
             "find_tickets",
@@ -3686,17 +3995,23 @@ MODES = {
             "read_web_page",
         ),
         "notes": "Mode: translation. Focus on translation jobs and their progress in Translate, deadlines "
-        "and work time. Read a job's lines with translation_lines and translation_line, and look up "
-        "past translations and terms with translation_lookup. Drafts and terms you propose wait in "
-        "Translate's Proposals for the owner; you never approve a line yourself. Use the Translation "
+        "and work time. Read a job's lines with translation_lines and translation_line (its room on "
+        "the page, speaker profile and saved phrases), read its scene with translation_scene before "
+        "drafting so the scene reads as one, and look up past translations and terms with "
+        "translation_lookup, the owner's phrase pairs with translation_phrases and speakers with "
+        "character_profiles. Drafts and terms you propose wait in Translate's Proposals "
+        "(translation_proposals lists them); you never approve a line yourself. For PowerPoint, Word "
+        "and Excel jobs, measure_layout shows what does not fit and fit_layout fixes it within the "
+        "project's limits, shortening wording when asked; its changes wait on the Fit tab. "
+        "translation_learning shows how the memory and drafts are improving. Use the Translation "
         "templates for reviews, deliveries and waiting for client feedback (create_from_template with "
         "parent set to the job). Look up terminology and client notes with search_notes before answering "
         "questions about them.",
         "suggestions": (
             "Which translation jobs are due soon?",
-            "Add delivery and feedback tickets for my latest job",
-            "How far along is each translation job?",
-            "What do my notes say about this client?",
+            "Does my latest slide job fit its layout?",
+            "What waits for me in Proposals?",
+            "Draft the untranslated lines of this scene: ",
         ),
     },
     "admin": {
@@ -3715,8 +4030,11 @@ MODES = {
             "update_ticket",
             "add_comment",
             "create_from_template",
+            "schedule_work_block",
             "archive",
             "delete",
+            "restore",
+            "trash",
             "search_notes",
             "read_note",
             "write_note",
@@ -3754,6 +4072,10 @@ MODES = {
             "set_default_codes",
             "timer",
             "save_week_summary",
+            "remove_work_code",
+            "schedule_work_block",
+            "remove_work_block",
+            "get_ticket",
             "calendar",
         ),
         "notes": "Mode: time and timesheet. Help with recorded sessions, the weekly What I did sheet, "
@@ -3781,6 +4103,7 @@ MODES = {
             "read_file",
             "view_image",
             "create_ticket",
+            "update_ticket",
             "update_project",
             "add_comment",
             "overview",
@@ -3801,19 +4124,58 @@ MODES = {
 }
 
 
+# The tools that work in Translate's workbench; sent only when it can be opened.
+TRANSLATION_TOOLS = (
+    "translation_lines",
+    "translation_line",
+    "translation_lookup",
+    "translation_scene",
+    "translation_proposals",
+    "translation_learning",
+    "character_profiles",
+    "translation_phrases",
+    "measure_layout",
+    "fit_layout",
+    "propose_translation",
+    "propose_term",
+)
+
+# Everything about tickets and projects, for a mode that is about something else.
+TICKET_TOOLS = (
+    "overview",
+    "find_tickets",
+    "get_ticket",
+    "read_file",
+    "view_image",
+    "calendar",
+    "sections",
+    "templates",
+    "trash",
+    "create_project",
+    "update_project",
+    "create_ticket",
+    "update_ticket",
+    "add_comment",
+    "create_from_template",
+    "schedule_work_block",
+    "remove_work_block",
+    "archive",
+    "delete",
+    "restore",
+    "run_command",
+)
+
+
 MODES["code"] = {
     "name": "Coding",
     "glyph": "code",
-    "about": "Read, search and change code in a folder on this computer. Safe mode: edits, moves, "
-    "deletions and commands wait for you to apply or run them.",
+    "about": "Read, search and change code in a folder on this computer, and file and update tickets. "
+    "Safe mode: edits, moves, deletions, commands and ticket changes wait for you to apply them.",
     "tools": (
         *CODE_TOOLS,
         "web_search",
         "read_web_page",
-        "find_tickets",
-        "get_ticket",
-        "read_file",
-        "add_comment",
+        *TICKET_TOOLS,
     ),
     "rounds": 30,
     "notes": "Mode: coding. Work like a careful senior engineer in the coding folder. Look before you "
@@ -3824,6 +4186,10 @@ MODES["code"] = {
     "in the folder. After changing code, propose the project's tests or linter with run_shell; commits "
     "and other git changes are run_shell commands too, proposed only when the owner asks. Never claim a change is made or a test passed before the owner applied it "
     "and you saw the output. Check names, functions and APIs in the code instead of guessing them. "
+    "You have the whole ticket system: find_tickets and get_ticket to read the work, create_ticket, "
+    "update_ticket and add_comment to file bugs, follow-ups and progress (with a checklist and a "
+    "priority, in the right project and section), and create_project, templates and work blocks "
+    "when the owner asks. "
     "End with a short account of what you changed and why.",
     "suggestions": (
         "How is this project laid out?",
@@ -3937,6 +4303,29 @@ def activity_line(name, arguments, output):
         return "Listed notes (%d)" % output.get("count", 0)
     if name == "translation_jobs":
         return "Looked up translation jobs (%d found)" % output.get("count", 0)
+    if name == "translation_lines":
+        return "Read %d lines of %s" % (output.get("count", 0), output.get("document", "a document"))
+    if name == "translation_line":
+        return "Read line %s" % output.get("id", arguments.get("line", ""))
+    if name == "translation_scene":
+        return "Read %s (%d lines)" % (output.get("scene", "the scene"), len(output.get("lines", [])))
+    if name == "translation_proposals":
+        return "Read Proposals (%d shown)" % len(output.get("proposals", []))
+    if name == "translation_lookup":
+        return "Looked up “%s” in memory and terms" % arguments.get("text", "")
+    if name == "measure_layout":
+        return "Measured the layout in Office (%d not fitting)" % len(output.get("problems", []))
+    if name == "fit_layout":
+        return "Fitted the layout: " + output.get("report", "")
+    if name == "propose_translation":
+        return "Proposed a translation for line %s" % arguments.get("line", "")
+    if name in ("translation_learning", "character_profiles", "translation_phrases", "propose_term"):
+        return {
+            "translation_learning": "Read how Translate is learning",
+            "character_profiles": "Read the character profiles",
+            "translation_phrases": "Read the saved phrases (%d)" % len(output.get("phrases", [])),
+            "propose_term": "Proposed a glossary term",
+        }[name]
     if name == "work_codes":
         return "Read the work codes (%d)" % len(output.get("codes", []))
     if name == "timesheet":
@@ -4132,6 +4521,7 @@ def answer(
     ctx = Context(
         snapshot, now_ms, knowledge, files, vision, web, ocr, code, auto, camera, skills, translation
     )
+    ctx.client = client
     if ctx.skills:
         ctx.suggested = SK.relevant(ctx.skills, owner_texts(history), used=used_skills(history))
     names = [
@@ -4143,6 +4533,7 @@ def answer(
         and (code is not None or n not in CODE_TOOLS)
         and (camera is not None or n != "take_screenshot")
         and (ctx.skills or n != "use_skill")
+        and (translation is not None or n not in TRANSLATION_TOOLS)
     ]
     tool_list = schemas(names)
     system = system_message(ctx, notes)

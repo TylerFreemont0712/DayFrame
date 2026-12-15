@@ -423,6 +423,36 @@ class AssistantToolTests(unittest.TestCase):
         self.assertIn("translation_lines", A.MODES["translation"]["tools"])
         self.assertIn("error", A.run_tool(A.Context(self.s.snapshot()), "translation_lines", {"job": key}))
 
+    def test_it_sees_the_scene_proposals_learning_profiles_and_phrases(self):
+        key = self.ctx.key(self.ctx.ticket(self.job["id"]))
+        wb = W.open_workbench(self.s.root, self.s.account)
+        try:
+            project = wb.list_projects()[0]["id"]
+            wb.create_profile(project, name="Mina", first_person="I", register="casual")
+        finally:
+            wb.close()
+        line = A.run_tool(self.ctx, "translation_lines", {"job": key})["lines"][0]
+        scene = A.run_tool(self.ctx, "translation_scene", {"line": line["id"]})
+        self.assertEqual([x["source"] for x in scene["lines"]], ["港町の朝。", "船が出る。"])
+        A.run_tool(
+            self.ctx, "propose_translation", {"line": line["id"], "translation": "Morning in the port town."}
+        )
+        waiting = A.run_tool(self.ctx, "translation_proposals", {"job": key})
+        (draft,) = waiting["proposals"]
+        self.assertEqual((draft["line"], draft["source"]), (line["id"], "港町の朝。"))
+        self.assertEqual(draft["author"], "ai:qwen3")
+        learning = A.run_tool(self.ctx, "translation_learning", {"job": key})
+        self.assertIn("ai:qwen3", learning["progress"]["trust"])
+        profiles = A.run_tool(self.ctx, "character_profiles", {"job": key})
+        self.assertEqual(profiles["profiles"], 1)
+        self.assertEqual(A.run_tool(self.ctx, "translation_phrases", {"job": key}), {"phrases": []})
+        # A CSV has no layout to fit.
+        self.assertIn("error", A.run_tool(self.ctx, "measure_layout", {"job": key}))
+        for name in ("translation_scene", "translation_proposals", "measure_layout", "fit_layout"):
+            self.assertIn(name, A.MODES["translation"]["tools"])
+        # Accepting stays with the owner: there is no tool for it.
+        self.assertFalse([n for n in A.TOOLS if "accept" in n or "approve" in n])
+
 
 class Router:
     """LLMLauncher's router as ModelAside sees it: models with their states."""
